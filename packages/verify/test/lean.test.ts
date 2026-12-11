@@ -35,6 +35,12 @@ describe("Lean statements", () => {
     expect(st).toContain("(hbuilt0 : (({ line_id := line_id, sku := sku, quantity := quantity, unit_price := unit_price } : OrderLine)).Valid)");
     expect(st).toContain("(hreq0 : (self.guard_is_open))");
     expect(st.endsWith(".inv_discount_within_subtotal := by")).toBe(true);
+    // An Integer is a safe integer (SEMANTICS.integer): in every Valid, and for every Integer argument.
+    const range = (v: string) => `(-9007199254740991 : Int) ≤ ${v} ∧ ${v} ≤ (9007199254740991 : Int)`;
+    const valid = file.slice(file.indexOf("def OrderLine.Valid"));
+    expect(valid.slice(0, valid.indexOf("\n\n"))).toContain(range("self.quantity"));
+    expect(st).toContain(`(harg0 : ${range("line_id")})`);
+    expect(st).toContain(`(harg2 : ${range("quantity")})`);
     expect(p.files["lean-toolchain"]).toMatch(/^leanprover\/lean4:v4\.\d+\.\d+\n$/);
     expect(leanName("at")).toBe("«at»");
     expect(leanName("line_id")).toBe("line_id");

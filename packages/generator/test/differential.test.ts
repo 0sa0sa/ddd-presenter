@@ -5,7 +5,8 @@
  * and `details.rule` of an invariant, `details.model` and the issue path of a field constraint, the message of a
  * division by zero. A proof bounded to lists of N elements is only held to calls whose state and arguments have no
  * longer list. The property tests' numbers stay within ±1000; here an Integer or a Decimal without bounds also reaches
- * many digits (max_digits, decimal_places of large values, far bounds), digit boundaries (9999, 10000) included.
+ * many digits (max_digits, decimal_places of large values, far bounds), digit boundaries (9999, 10000) included, and an
+ * Integer the ends of its range (±(2^53 - 1)).
  */
 import { describe, expect, test } from "bun:test";
 import { validateModelText, type ContextAnalysis, type ModelIR, type ProofResult } from "@ddd/core";
@@ -28,6 +29,7 @@ const MODELS: [string, string][] = [
   ["len (length() counts code points)", read("packages/verify/test/fixtures/len.ddd.yaml")],
   ["digits (max_digits, with and without decimal_places)", read("packages/verify/test/fixtures/digits.ddd.yaml")],
   ["pattern (a pattern on parameters, literals and copied values)", read("packages/verify/test/fixtures/pattern.ddd.yaml")],
+  ["integers (sums past the Integer range: the state, a list, a value object built for an event)", read("packages/verify/test/fixtures/integers.ddd.yaml")],
   ["ordering (entities, lists, Decimal arithmetic, guards)", read("packages/generator/test/fixtures/ordering.ddd.yaml")],
   ["kitchen-sink (lists, entities, decimals, dates, max_digits)", read("packages/generator/test/fixtures/kitchen-sink.ddd.yaml")],
   ["the example model", read("examples/cleaning-platform/model.ddd.yaml")],
@@ -71,11 +73,16 @@ function digitEdges(digits: number, places: number): bigint[] {
   return Array.from({ length: digits + 1 }, (_, k) => 10n ** BigInt(k + places)).flatMap((n) => [n, n - 1n, -n, 1n - n]);
 }
 
-/** An Integer in [lo, hi]; an end at the property tests' ±1000 reaches ±10^9 instead. */
+/**
+ * An Integer in [lo, hi]; an end at the property tests' ±1000 reaches ±10^9 instead, and the end of the Integer range
+ * on that side (±(2^53 - 1), and one unit nearer 0).
+ */
 function wideInteger(lo: number, hi: number): fc.Arbitrary<number> {
   const [a, b] = [lo === -1000 ? -1e9 : lo, hi === 1000 ? 1e9 : hi];
   const edges = digitEdges(9, 0).map(Number).filter((n) => n >= a && n <= b);
-  return fc.oneof(fc.integer({ min: lo, max: hi }), fc.integer({ min: a, max: b }), ...(edges.length ? [fc.constantFrom(...edges)] : []));
+  const max = Number.MAX_SAFE_INTEGER;
+  const far = [...(lo === -1000 ? [-max, 1 - max] : []), ...(hi === 1000 ? [max, max - 1] : [])];
+  return fc.oneof(fc.integer({ min: lo, max: hi }), fc.integer({ min: a, max: b }), ...(edges.length ? [fc.constantFrom(...edges)] : []), ...(far.length ? [fc.constantFrom(...far)] : []));
 }
 
 /** A Decimal's text with \`places\` places, lo..hi in units of the last place; an end at ±1000 reaches ±10^15 instead. */

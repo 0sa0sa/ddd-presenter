@@ -1,0 +1,53 @@
+schema_version: 1
+project: integers
+generation:
+  package: integers
+contexts:
+  - name: I
+    value_objects:
+      - name: Score
+        fields:
+          - { name: points, type: Integer }
+    errors:
+      - { name: OutOfRange, code: out_of_range, message: out of range }
+    aggregates:
+      - name: Counter
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: count, type: Integer }
+          - { name: total, type: Integer, constraints: { min: 0 } }
+          - { name: history, type: "List[Integer]" }
+        state_guards:
+          - name: small
+            parameters: [{ name: x, type: Integer }]
+            expression: x >= -1000 and x <= 1000
+            error: OutOfRange
+          - name: non_negative
+            parameters: [{ name: x, type: Integer }]
+            expression: x >= 0
+            error: OutOfRange
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, count: 0, total: 0, history: "[]" }
+        operations:
+          - name: bump
+            changes: { count: count + 1 }
+          - name: set
+            parameters: [{ name: x, type: Integer }]
+            changes: { count: x }
+          - name: add
+            parameters: [{ name: x, type: Integer }]
+            require: ["non_negative(x)"]
+            changes: { total: total + x }
+          - name: double_small
+            parameters: [{ name: x, type: Integer }]
+            require: ["small(x)"]
+            changes: { count: x * 2 }
+          - name: record
+            changes: { history: "append(history, count * 2)" }
+          - name: score
+            emits:
+              - name: Scored
+                fields: [{ name: score, value: "Score(points=count + 1)" }]
