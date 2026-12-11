@@ -4,48 +4,29 @@
  *
  * Design and sources: docs/09 §19; DSL: docs/10 §10; contract: docs/05 §9.
  */
-import type { DiagnosticBag, Path } from "./diagnostics.ts";
+import type { Path } from "./diagnostics.ts";
 import {
   MAX_PAGE_SIZE_LIMIT,
   PG_TRGM_DEFAULT_THRESHOLD,
   RELEVANCE,
   RESERVED_QUERY_PARAMS,
-  TENANT_FIELD,
   type AggregateIR,
-  type ContextIR,
-  type FieldIR,
   type QueryFilterIR,
   type QueryIR,
   type QueryScenarioIR,
-  type ScenarioPrincipalIR,
   type SecurityIR,
 } from "./ir.ts";
+import { checkGivenPrincipal, checkRecord, checkValue } from "./scenarios.ts";
+import type { ContextValidator } from "./validate.ts";
 import { toSnake } from "./names.ts";
 import { columnAt, MAX_IDENTIFIER_LENGTH, tableOf, VERSION_COLUMN, type ColumnIR } from "./sql.ts";
-import { assignable, closest, nonOptional, resolveType, sameType, T, typeToString, type Type } from "./types.ts";
-import { aggregateScope, checkRateLimitUse, checkRoles, checkTenantRateLimit, isTenantScoped, principalMembers, satisfies, scenarioPrincipal } from "./security.ts";
+import { assignable, closest, nonOptional, sameType, T, typeToString, type Type } from "./types.ts";
+import { aggregateScope, checkRateLimitUse, checkRoles, checkTenantRateLimit, principalMembers, satisfies, scenarioPrincipal } from "./security.ts";
 
 
 // ---------------------------------------------------------------------------
 // Validation (called from the context validator)
 // ---------------------------------------------------------------------------
-
-/** What the query checks need from the context validator (structurally satisfied by it). */
-export interface QueryValidationHost {
-  readonly bag: DiagnosticBag;
-  readonly ctx: ContextIR;
-  readonly fieldTypes: Map<string, Map<string, Type>>;
-  readonly typeNames: Map<string, { kind: string; path: Path }>;
-  el(...parts: (string | undefined)[]): string;
-  checkSnake(name: string, what: string, path: Path, element?: string): void;
-  checkValue(value: unknown, t: Type, path: Path, el: string, aggregate?: string): void;
-  checkRecord(rec: Record<string, unknown>, fields: Map<string, Type>, path: Path, el: string, owner: string, complete: boolean): void;
-  checkFields(ownerName: string, fields: FieldIR[], opts: { aggregate?: string; element: string; firstNumber?: number }): Map<string, Type>;
-  /** `security` of the model (undefined when not declared). */
-  readonly security?: SecurityIR;
-  /** Checks a scenario's `given.principal` (declared roles, id and claim types). */
-  checkGivenPrincipal(p: ScenarioPrincipalIR, el: string): void;
-}
 
 /** Names of the generated classes / types of a query (`SearchInvitations` + suffix). */
 export function queryClassNames(name: string): string[] {
@@ -67,7 +48,7 @@ const RESERVED_QUERY_NAMES = new Set(["policies", "invariants", "api", "persiste
 
 const ORDERABLE_FOR_RANGE = new Set(["String", "Integer", "Decimal", "DateTime", "Date"]);
 
-export function checkQueries(h: QueryValidationHost): void {
+export function checkQueries(h: ContextValidator): void {
   const ctx = h.ctx;
   const queries = ctx.queries ?? [];
   if (!queries.length) return;
@@ -102,7 +83,7 @@ export function checkQueries(h: QueryValidationHost): void {
   for (const ag of ctx.aggregates) checkTable(h, ag);
 }
 
-function checkTable(h: QueryValidationHost, ag: AggregateIR): void {
+function checkTable(h: ContextValidator, ag: AggregateIR): void {
   const table = tableOf(h.ctx, h.fieldTypes, ag, h.security);
   const el = h.el(ag.name);
   const byName = new Map<string, string>();
@@ -125,7 +106,7 @@ function checkTable(h: QueryValidationHost, ag: AggregateIR): void {
   }
 }
 
-function checkQuery(h: QueryValidationHost, q: QueryIR, el: string): void {
+function checkQuery(h: ContextValidator, q: QueryIR, el: string): void {
   const ctx = h.ctx;
   const ag = ctx.aggregates.find((a) => a.name === q.from);
   if (q.description !== undefined && !q.description.trim()) h.bag.warning("empty-description", "description is empty", [...q.path, "description"], { element: el });
@@ -224,7 +205,7 @@ function checkQuery(h: QueryValidationHost, q: QueryIR, el: string): void {
         h.bag.error("type-mismatch", `Parameter ${f.param} is ${typeToString(nonOptional(pt))}, but ${f.field} is ${typeToString(ft)}`, [...f.path, "param"], { element: el });
       }
     } else if (f.value !== undefined) {
-      h.checkValue(f.value, ft, [...f.path, "value"], el);
+      checkValue(h, f.value, ft, [...f.path, "value"], el);
     } else if (f.principal !== undefined && members) {
       checkPrincipalFilter(h, f, ft, members, el);
     }
@@ -332,14 +313,14 @@ function checkQuery(h: QueryValidationHost, q: QueryIR, el: string): void {
         h.bag.error("invalid-scenario", `Query ${q.name} reads ${ag.name}; given.aggregates can only hold ${ag.name} (got ${a.type})`, a.path, { element: sel, hint: "Remove type (it defaults to the query's aggregate)" });
         continue;
       }
-      h.checkRecord(a.fields, aggFields, a.path, sel, ag.name, true);
+      checkRecord(h, a.fields, aggFields, a.path, sel, ag.name, true);
       const id = a.fields[ag.identity];
       const key = typeof id === "string" ? id.toLowerCase() : JSON.stringify(id);
       if (id !== undefined && ids.has(key)) h.bag.error("invalid-scenario", `Two given aggregates have the identity ${JSON.stringify(id)}`, a.path, { element: sel });
       ids.add(key);
     }
     checkQueryScenarioPrincipal(h, q, sc, sel);
-    h.checkRecord(sc.when.params, paramTypes, [...sc.when.path, "params"], sel, `${q.name} params`, true);
+    checkRecord(h, sc.when.params, paramTypes, [...sc.when.path, "params"], sel, `${q.name} params`, true);
     if (sc.when.limit !== undefined && (sc.when.limit < 1 || sc.when.limit > pg.maxSize)) {
       h.bag.error("invalid-value", `when.limit must be between 1 and page.max_size (${pg.maxSize}), got ${sc.when.limit}`, [...sc.when.path, "limit"], { element: sel });
     }
@@ -349,10 +330,10 @@ function checkQuery(h: QueryValidationHost, q: QueryIR, el: string): void {
     }
     (sc.then.items ?? []).forEach((it, i) => {
       const p = [...sc.then.path, "items", i];
-      if (it !== null && typeof it === "object" && !Array.isArray(it)) h.checkRecord(it as Record<string, unknown>, returned, p, sel, `${q.name} item`, false);
+      if (it !== null && typeof it === "object" && !Array.isArray(it)) checkRecord(h, it as Record<string, unknown>, returned, p, sel, `${q.name} item`, false);
       else if (!returned.has(ag.identity)) {
         h.bag.error("invalid-scenario", `Items of ${q.name} do not include the identity ${ag.identity}; expect partial items ({ field: value }) instead`, p, { element: sel, hint: `Or add ${ag.identity} to returns` });
-      } else if (idType) h.checkValue(it, idType, p, sel);
+      } else if (idType) checkValue(h, it, idType, p, sel);
     });
   }
 }
@@ -376,7 +357,7 @@ export function queryScope(q: QueryIR): string[] {
  * who may run it. `internal` and `allow_if` do not apply (a query is a read endpoint; a per-row rule would break the
  * keyset paging). Returns the members principal filters may use when they are allowed at all.
  */
-function checkQueryAccess(h: QueryValidationHost, q: QueryIR, el: string): Map<string, Type> | undefined {
+function checkQueryAccess(h: ContextValidator, q: QueryIR, el: string): Map<string, Type> | undefined {
   const sec = h.security;
   if (!sec) return undefined;
   const scoped = q.where.filter((f) => f.principal !== undefined);
@@ -415,7 +396,7 @@ function checkQueryAccess(h: QueryValidationHost, q: QueryIR, el: string): Map<s
 }
 
 /** `where: { field, op, principal: <id or claim> }`: the member exists and has the field's type. */
-function checkPrincipalFilter(h: QueryValidationHost, f: QueryFilterIR, field: Type, members: Map<string, Type>, el: string): void {
+function checkPrincipalFilter(h: ContextValidator, f: QueryFilterIR, field: Type, members: Map<string, Type>, el: string): void {
   const name = f.principal!;
   const p = [...f.path, "principal"];
   const t = members.get(name);
@@ -445,7 +426,7 @@ function checkPrincipalFilter(h: QueryValidationHost, f: QueryFilterIR, field: T
 }
 
 /** `given.principal` of a query scenario: protected queries run as it (default: their roles, claims defaulted). */
-function checkQueryScenarioPrincipal(h: QueryValidationHost, q: QueryIR, sc: QueryScenarioIR, el: string): void {
+function checkQueryScenarioPrincipal(h: ContextValidator, q: QueryIR, sc: QueryScenarioIR, el: string): void {
   const sec = h.security;
   const p = sc.given.principal;
   if (!sec || !q.authorize) return;
@@ -457,7 +438,7 @@ function checkQueryScenarioPrincipal(h: QueryValidationHost, q: QueryIR, sc: Que
     h.bag.error("invalid-scenario", `${q.name} needs an authenticated principal; an anonymous caller raises Unauthenticated (the generated tests check that)`, p.path, { element: el, hint: "Give a principal with a required role, or leave given.principal out" });
     return;
   }
-  if (p) h.checkGivenPrincipal(p, el);
+  if (p) checkGivenPrincipal(h, p, el);
   const resolved = scenarioPrincipal(sec, q, sc);
   const roles = q.authorize.roles;
   const from = h.ctx.aggregates.find((x) => x.name === q.from);

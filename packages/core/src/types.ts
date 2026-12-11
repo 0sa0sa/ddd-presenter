@@ -254,3 +254,13 @@ function levenshtein(a: string, b: string): number {
   }
   return dp[b.length]!;
 }
+
+export function hasDuration(t: Type): boolean {
+  return unwrap(t).k === "duration";
+}
+
+export function unwrap(t: Type): Type {
+  if (t.k === "optional") return unwrap(t.inner);
+  if (t.k === "list") return unwrap(t.item);
+  return t;
+}
