@@ -27,6 +27,7 @@ const steps: [string, string[]][] = [
   ["vscode build", ["sh", "-c", "cd packages/vscode && bun run build"]],
   ["test", ["bun", "test", "packages", "--reporter=junit", `--reporter-outfile=${junit}`]],
   ["example (Python)", ["bun", "run", "verify:example"]],
+  ["Python runtime (ruff, mypy)", ["bun", "scripts/check-python-runtime.ts"]],
   ["example (TypeScript)", ["bun", "run", "verify:example:ts"]],
 ];
 
