@@ -6,12 +6,7 @@
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
 import {
-  makePrincipal,
-  otherRoles,
-  planQuery,
   queryParamsOwner,
-  scenarioPrincipal,
-  tableOf,
   type ColumnIR,
   type QueryPlan,
   type QueryScenarioIR,
@@ -27,20 +22,9 @@ import { fieldLines, type PyFile } from "./domain.ts";
 import { repoAttr } from "./application.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, toSnake, type ValueContext } from "./support.ts";
-import { otherPrincipalId, otherValue, protectedQuery, requirementText, scopeMembers, spaced, valueKind } from "../shared.ts";
+import { contextQueryPlans, contextTables, protectedQuery, requirementText, scopeMembers, valueKind } from "../shared.ts";
+import { queryTestPlan, sampleAggregates, type QueryCall } from "../test-plan.ts";
 
-
-export function pyContextPlans(L: Layout): QueryPlan[] {
-  return (L.ca.ir.queries ?? []).map((q) => planQuery(L.ca.ir, L.ca.fieldTypes, q, L.model.security)!);
-}
-
-export function pyHasQueries(L: Layout): boolean {
-  return (L.ca.ir.queries ?? []).length > 0;
-}
-
-function tables(L: Layout): TableIR[] {
-  return L.ca.ir.aggregates.map((a) => tableOf(L.ca.ir, L.ca.fieldTypes, a, L.model.security));
-}
 
 const Q = (plan: QueryPlan) => pascal(plan.query.name);
 const queryClass = (plan: QueryPlan) => `${Q(plan)}Query`;
@@ -101,7 +85,7 @@ export function pyQueriesFile(L: Layout): PyFile {
   imp.from("typing", "Final", "Protocol");
   imp.from(L.runtime, "DomainModel");
   imp.from(L.persistenceRuntime, "CursorCodec", "KeySpec", "Page", "QueryRequest", "QueryResult", "QuerySpec", "run_query");
-  for (const plan of pyContextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     const q = plan.query;
     const ag = plan.aggregate;
     // Input.
@@ -320,7 +304,7 @@ export function pyRowsFile(L: Layout): PyFile {
   const c = new Code();
   imp.from("typing", "Any", "Final");
   imp.from("collections.abc", "Mapping");
-  for (const t of tables(L)) {
+  for (const t of contextTables(L)) {
     const ag = t.aggregate;
     imp.from(L.mod("aggregates"), ag);
     c.line().line();
@@ -364,7 +348,7 @@ export function pyRowsFile(L: Layout): PyFile {
       c.line(")");
     });
   }
-  for (const plan of pyContextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     imp.from(L.queries, itemName(plan));
     if (plan.table.columns.some((x) => x.sql === "jsonb" && plan.returns.includes(x.path[0]!))) imp.from(L.persistenceRuntime, "sql_json");
     c.line().line();
@@ -430,7 +414,7 @@ export function pyPostgresFile(L: Layout): PyFile {
   const c = new Code();
   imp.from("typing", "Final");
   imp.from(L.persistenceRuntime, "SqlConnection");
-  for (const t of tables(L)) {
+  for (const t of contextTables(L)) {
     const ag = t.aggregate;
     const agIr = L.ca.ir.aggregates.find((a) => a.name === ag)!;
     const idType = pyType(L.fieldTypes(ag).get(agIr.identity)!, imp, L.typeModule, { field: false });
@@ -491,7 +475,7 @@ export function pyPostgresFile(L: Layout): PyFile {
   }
   postgresUnitOfWork(L, c, imp);
   const KEYS: Record<string, string> = { first: "first", next: "next", searchFirst: "search_first", searchNext: "search_next" };
-  for (const plan of pyContextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     const inTenant = !!plan.table.tenant && !!L.model.security?.tenancy?.rls;
     imp.from(L.persistenceRuntime, "QueryRequest", "QueryResult", "QueryStatements", "SqlStatement", inTenant ? "read_sql_in_tenant" : "read_sql");
     imp.from(L.queries, specName(plan), itemName(plan));
@@ -590,7 +574,7 @@ function postgresUnitOfWork(L: Layout, c: Code, imp: Imports): void {
 // ---------------------------------------------------------------------------
 
 export function pyInMemoryReaders(L: Layout, c: Code, imp: Imports): void {
-  for (const plan of pyContextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     const ag = plan.aggregate.name;
     imp.from(L.persistenceRuntime, "QueryRequest", "QueryResult", "read_rows");
     imp.from(L.queries, specName(plan), itemName(plan));
@@ -642,10 +626,9 @@ function inputCall(L: Layout, plan: QueryPlan, params: Record<string, unknown>, 
   return `${inputName(plan)}(${parts.join(", ")})`;
 }
 
-/** `otherValue` as a Python expression. */
-function otherInput(L: Layout, t: Type, avoid: unknown, imp: Imports): string {
+/** A value from `otherValue` as a Python expression. */
+function otherInput(L: Layout, t: Type, value: unknown, imp: Imports): string {
   const b = t.k === "optional" ? t.inner : t;
-  const value = otherValue(L, t, avoid);
   if (value === null) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
   if (typeof value === "number") return String(value);
@@ -662,36 +645,32 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
   const q = plan.query;
   const ag = plan.aggregate;
   const givens = new Givens();
-  const idProjected = plan.returns.includes(ag.identity);
+  const tp = queryTestPlan(L, plan);
   const idType = L.fieldTypes(ag.name).get(ag.identity)!;
   imp.from(L.persistenceRuntime, "HmacCursorCodec", "Page");
   imp.from(L.queries, queryClass(plan), inputName(plan), itemName(plan));
   imp.from(L.testing, `InMemory${ag.name}Repository`, `InMemory${readerName(plan)}`);
   imp.from(L.mod("aggregates"), ag.name);
-  const sec = L.model.security;
-  const secured = protectedQuery(L, plan);
+  const secured = tp.secured;
   /** `query.execute(params)`, plus the test's principal for a protected query. */
   const exec = (query: string, input: string) => `${query}.execute(${input}${secured ? ", principal" : ""})`;
-  /** Declares `principal` (the caller of a scenario) for a protected query. */
-  const caller = (sc: QueryScenarioIR | undefined) => {
-    if (secured) body.line(`principal = ${principalPy(L, scenarioPrincipal(sec!, q, sc ?? { given: {} }), imp)}`);
+  /** Declares `principal` (the caller) for a protected query. */
+  const caller = (call: QueryCall) => {
+    if (call.principal) body.line(`principal = ${principalPy(L, call.principal, imp)}`);
   };
-  for (const sc of q.scenarios) {
-    const data = givens.name(sc.given.aggregates);
+  for (const { scenario: sc, doc, call } of tp.scenarios) {
+    const data = givens.name(call.given);
     body.line().line();
     body.line(`def test_${sc.name}() -> None:`);
     body.indent(() => {
-      const then: string[] = [];
-      if (sc.then.items) then.push(`items ${spaced(sc.then.items)}`);
-      if (sc.then.nextCursor) then.push(`next_cursor ${sc.then.nextCursor}`);
-      body.docstring([sc.description ?? "Scenario generated from the model.", "", `Given: ${sc.given.aggregates.length} ${ag.name}`, `When: ${spaced(sc.when.params)}${sc.when.limit ? `, limit ${sc.when.limit}` : ""}, ${sc.when.pages} page(s)`, `Then: ${then.join("; ")}`].join("\n"));
+      body.docstring(doc);
       const extra = sc.when.limit !== undefined ? [`limit=${sc.when.limit}`] : [];
-      caller(sc);
-      body.line(`pages = _fetch_pages(_setup(${data}), ${inputCall(L, plan, sc.when.params, imp, extra)}, ${sc.when.pages}${secured ? ", principal" : ""})`);
+      caller(call);
+      body.line(`pages = _fetch_pages(_setup(${data}), ${inputCall(L, plan, call.params, imp, extra)}, ${sc.when.pages}${secured ? ", principal" : ""})`);
       body.line("items = [item for page in pages for item in page.items]");
       const items = sc.then.items;
       if (items) {
-        if (items.every((it) => typeof it !== "object" || it === null) && idProjected) {
+        if (items.every((it) => typeof it !== "object" || it === null) && tp.idProjected) {
           body.line(`assert [item.${ag.identity} for item in items] == [${items.map((it) => pyValue(it, idType, vctxOf(L, imp))).join(", ")}]`);
         } else {
           body.line(`assert len(items) == ${items.length}`);
@@ -706,95 +685,93 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
       if (sc.then.nextCursor === "present") body.line("assert pages[-1].next_cursor is not None");
     });
   }
-  const sample = q.scenarios.find((sc) => (sc.then.items?.length ?? 0) >= 2);
-  const params = sample?.when.params ?? q.scenarios[0]?.when.params ?? {};
-  const clampData = givens.name(sample?.given.aggregates ?? q.scenarios[0]?.given.aggregates ?? []);
+  const clamp = tp.clamp;
+  const clampData = givens.name(clamp.given);
   imp.import("pytest");
   imp.from(L.runtime, "ConstraintViolation");
   body.line().line();
   body.line("def test_limit_is_clamped_to_the_maximum_page_size() -> None:");
   body.indent(() => {
     body.docstring(`\`limit\` above the maximum page size (${q.page.maxSize}) is clamped, not rejected; below 1 it is a ConstraintViolation.`);
-    caller(sample ?? q.scenarios[0]);
-    body.line(`page = ${exec(`_setup(${clampData})`, inputCall(L, plan, params, imp, [`limit=${q.page.maxSize + 1}`]))}`);
+    caller(clamp);
+    body.line(`page = ${exec(`_setup(${clampData})`, inputCall(L, plan, clamp.params, imp, [`limit=${q.page.maxSize + 1}`]))}`);
     body.line(`assert len(page.items) <= ${q.page.maxSize}`);
     body.line("with pytest.raises(ConstraintViolation):");
-    body.indent(() => body.line(`${inputCall(L, plan, params, imp, ["limit=0"])}`));
+    body.indent(() => body.line(`${inputCall(L, plan, clamp.params, imp, ["limit=0"])}`));
   });
-  if (plan.table.tenant) {
-    const sc = sample ?? q.scenarios[0];
-    const data = givens.name(sc?.given.aggregates ?? []);
+  const isolation = tp.tenantIsolation;
+  if (isolation) {
+    const data = givens.name(isolation.given);
     body.line().line();
     body.line("def test_tenancy_another_tenants_rows_are_not_read() -> None:");
     body.indent(() => {
       body.docstring(`Tenant isolation: the same data stored in another tenant (${otherTenantPy(L)}) is never read for a caller of ${defaultTenantPy(L)}.`);
-      caller(sc);
+      caller(isolation);
       body.line(`elsewhere = tuple(a.model_copy(update={"tenant_id": ${tenantPy(L, imp, otherTenantPy(L))}}) for a in ${data})`);
-      body.line(`page = ${exec("_setup(elsewhere)", inputCall(L, plan, sc?.when.params ?? {}, imp))}`);
+      body.line(`page = ${exec("_setup(elsewhere)", inputCall(L, plan, isolation.params, imp))}`);
       body.line("assert page.items == ()");
       body.line("assert page.next_cursor is None");
     });
   }
-  if (secured && (q.scenarios[0] || !plan.params.some((p) => p.type.k !== "optional"))) {
-    const auth = q.authorize!;
-    const base = scenarioPrincipal(sec!, q, q.scenarios[0] ?? { given: {} });
-    const lacking = auth.roles.length || auth.permissions?.length ? otherRoles(sec!, auth) : undefined;
-    const tenant = !!plan.table.tenant;
-    const missing = scopeMembers(L, plan).filter((m) => m.optional);
+  const refusals = tp.refusals;
+  if (refusals) {
+    const { lacking, unscoped, tenantless } = refusals;
     const secMod = securityModule(L.model);
     imp.from(secMod, "Unauthenticated");
-    if (lacking || missing.length) imp.from(secMod, "NotAuthorized");
+    if (lacking || unscoped.length) imp.from(secMod, "NotAuthorized");
     body.line().line();
     body.line("def test_authorization_is_refused_before_anything_is_read() -> None:");
     body.indent(() => {
       body.docstring(
         [
-          `${q.name} checks the caller first: without a principal Unauthenticated${tenant ? ", without an active tenant Unauthenticated" : ""}${lacking ? `, without ${[...auth.roles, ...(auth.permissions ?? [])].join(" / ")} NotAuthorized` : ""}${missing.length ? `, without ${missing.map((m) => `principal.${m.member}`).join(" / ")} (the rows are scoped by it) NotAuthorized` : ""}.`,
+          `${q.name} checks the caller first: without a principal Unauthenticated${tenantless ? ", without an active tenant Unauthenticated" : ""}${lacking ? `, without ${[...lacking.roles, ...lacking.permissions].join(" / ")} NotAuthorized` : ""}${unscoped.length ? `, without ${unscoped.map((m) => `principal.${m.member}`).join(" / ")} (the rows are scoped by it) NotAuthorized` : ""}.`,
           "",
           "Nothing is read before: the reader fails the test when called.",
         ].join("\n"),
       );
       body.line(`query = ${queryClass(plan)}(reader=_UnreadableReader(), cursors=CURSORS)`);
-      body.line(`params = ${inputCall(L, plan, q.scenarios[0]?.when.params ?? {}, imp)}`);
+      body.line(`params = ${inputCall(L, plan, refusals.params, imp)}`);
       body.line("with pytest.raises(Unauthenticated) as anonymous:");
       body.indent(() => body.line("query.execute(params, None)"));
       body.line(`assert anonymous.value.details == {"action": ${pyString(q.name)}}`);
-      if (tenant) {
-        body.line(`tenantless = ${principalPy(L, { ...base, tenant: null }, imp)}`);
+      if (tenantless) {
+        body.line(`tenantless = ${principalPy(L, tenantless, imp)}`);
         body.line("with pytest.raises(Unauthenticated) as no_tenant:");
         body.indent(() => body.line("query.execute(params, tenantless)"));
         body.line(`assert no_tenant.value.details == {"action": ${pyString(q.name)}, "error": "missing_tenant"}`);
       }
       if (lacking) {
-        body.line(`lacking = ${principalPy(L, makePrincipal(sec!, { id: base.id, roles: lacking, claims: base.claims, ...(base.tenant !== undefined ? { tenant: base.tenant } : {}) }), imp)}`);
+        body.line(`lacking = ${principalPy(L, lacking.principal, imp)}`);
         body.line("with pytest.raises(NotAuthorized) as refused:");
         body.indent(() => body.line("query.execute(params, lacking)"));
         body.line(`assert refused.value.details == {`);
         body.indent(() => {
           body.line(`"action": ${pyString(q.name)},`);
-          if (auth.roles.length) body.line(`"required_roles": [${auth.roles.map(pyString).join(", ")}],`);
-          if (auth.permissions?.length) body.line(`"required_permissions": [${auth.permissions.map(pyString).join(", ")}],`);
+          if (lacking.roles.length) body.line(`"required_roles": [${lacking.roles.map(pyString).join(", ")}],`);
+          if (lacking.permissions.length) body.line(`"required_permissions": [${lacking.permissions.map(pyString).join(", ")}],`);
         });
         body.line("}");
       }
-      missing.forEach((m) => {
-        const p = makePrincipal(sec!, { id: base.id, roles: base.roles, claims: { ...base.claims, [m.member]: null }, ...(base.tenant !== undefined ? { tenant: base.tenant } : {}) });
-        body.line(`unscoped = ${principalPy(L, p, imp)}`);
+      unscoped.forEach((m) => {
+        body.line(`unscoped = ${principalPy(L, m.principal, imp)}`);
         body.line("with pytest.raises(NotAuthorized) as missing:");
         body.indent(() => body.line("query.execute(params, unscoped)"));
         body.line(`assert missing.value.details == {"action": ${pyString(q.name)}, "missing_claim": ${pyString(m.member)}}`);
       });
     });
   }
-  if (sample) {
-    const data = givens.name(sample.given.aggregates);
+  const paging = tp.paging;
+  if (paging) {
+    const { sample, call } = paging;
+    const params = call.params;
+    const data = givens.name(call.given);
     imp.from(L.persistenceRuntime, "InvalidCursor");
     body.line().line();
     body.line("def test_pages_of_one_item_cover_the_whole_result_in_order() -> None:");
     body.indent(() => {
       body.docstring(`Paging through ${sample.name}'s data one item at a time gives exactly the single-page result: same items, same order, nothing twice, nothing missing.`);
       body.line(`query = _setup(${data})`);
-      caller(sample);
+      caller(call);
       body.line(`whole = ${exec("query", inputCall(L, plan, params, imp, [`limit=${q.page.maxSize}`]))}`);
       body.line("assert whole.next_cursor is None");
       body.line(`pages = _fetch_pages(query, ${inputCall(L, plan, params, imp, ["limit=1"])}, len(whole.items) + 1${secured ? ", principal" : ""})`);
@@ -802,14 +779,14 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
       body.line("assert pages[-1].next_cursor is None");
       body.line("paged = [item for page in pages for item in page.items]");
       body.line("assert [item.model_dump() for item in paged] == [item.model_dump() for item in whole.items]");
-      if (idProjected) body.line(`assert len({item.${ag.identity} for item in paged}) == len(paged)`);
+      if (tp.idProjected) body.line(`assert len({item.${ag.identity} for item in paged}) == len(paged)`);
     });
     body.line().line();
     body.line("def test_a_tampered_cursor_is_rejected() -> None:");
     body.indent(() => {
       body.docstring("A cursor whose payload or signature was changed is rejected (it is signed with HMAC-SHA256).");
       body.line(`query = _setup(${data})`);
-      caller(sample);
+      caller(call);
       body.line(`cursor = ${exec("query", inputCall(L, plan, params, imp, ["limit=1"]))}.next_cursor`);
       body.line("assert cursor is not None");
       body.line('tampered = ("f" if cursor.startswith("e") else "e") + cursor[1:]');
@@ -820,51 +797,48 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
         body.indent(() => body.line(exec("query", inputCall(L, plan, params, imp, ["cursor=bad"]))));
       });
     });
-    let changed: string | undefined;
-    if (plan.search) changed = inputCall(L, plan, { ...params, [plan.search.ir.param]: `${typeof params[plan.search.ir.param] === "string" ? String(params[plan.search.ir.param]) : ""}zz` }, imp, ["cursor=cursor"]);
-    else if (plan.params[0]) {
-      const p = plan.params[0];
-      const rest = Object.fromEntries(Object.entries(params).filter(([k]) => k !== p.field.name));
-      changed = inputCall(L, plan, rest, imp, [`${p.field.name}=${otherInput(L, p.type, params[p.field.name], imp)}`, "cursor=cursor"]);
-    }
-    if (changed) {
+    const change = paging.change;
+    if (change) {
+      const changed =
+        change.kind === "search"
+          ? inputCall(L, plan, change.params, imp, ["cursor=cursor"])
+          : inputCall(L, plan, change.rest, imp, [`${change.param.field.name}=${otherInput(L, change.param.type, change.value, imp)}`, "cursor=cursor"]);
       body.line().line();
       body.line("def test_a_cursor_reused_with_other_parameters_is_rejected() -> None:");
       body.indent(() => {
         body.docstring("A cursor only continues the query it was made for: with other parameters (or search text) it is rejected instead of returning a wrong page.");
         body.line(`query = _setup(${data})`);
-        caller(sample);
+        caller(call);
         body.line(`cursor = ${exec("query", inputCall(L, plan, params, imp, ["limit=1"]))}.next_cursor`);
         body.line("assert cursor is not None");
         body.line("with pytest.raises(InvalidCursor):");
-        body.indent(() => body.line(exec("query", changed!)));
+        body.indent(() => body.line(exec("query", changed)));
         body.line(`assert len(${exec("query", inputCall(L, plan, params, imp, ["cursor=cursor", "limit=1"]))}.items) == 1`);
       });
     }
-    if (plan.table.tenant) {
-      const p = scenarioPrincipal(sec!, q, sample);
+    const otherTenant = paging.otherTenant;
+    if (otherTenant) {
       body.line().line();
       body.line("def test_tenancy_a_cursor_is_rejected_in_another_tenant() -> None:");
       body.indent(() => {
         body.docstring("A cursor is bound to the tenant it was issued in: the same principal acting in another tenant gets InvalidCursor.");
         body.line(`query = _setup(${data})`);
-        caller(sample);
+        caller(call);
         body.line(`cursor = ${exec("query", inputCall(L, plan, params, imp, ["limit=1"]))}.next_cursor`);
         body.line("assert cursor is not None");
-        body.line(`elsewhere = ${principalPy(L, { ...p, tenant: otherTenantPy(L) }, imp)}`);
+        body.line(`elsewhere = ${principalPy(L, otherTenant, imp)}`);
         body.line("with pytest.raises(InvalidCursor):");
         body.indent(() => body.line(`query.execute(${inputCall(L, plan, params, imp, ["cursor=cursor"])}, elsewhere)`));
       });
     }
-    if (secured) {
-      const p = scenarioPrincipal(sec!, q, sample);
-      const other = makePrincipal(sec!, { id: otherPrincipalId(sec!, p.id), roles: p.roles, claims: p.claims, ...(p.tenant !== undefined ? { tenant: p.tenant } : {}), ...(p.platformRoles ? { platformRoles: p.platformRoles } : {}) });
+    const other = paging.otherPrincipal;
+    if (other) {
       body.line().line();
       body.line("def test_a_cursor_is_bound_to_the_principal_it_was_issued_to() -> None:");
       body.indent(() => {
         body.docstring("Another caller (same roles and claims, another id) gets InvalidCursor: a leaked cursor cannot page through someone else's result.");
         body.line(`query = _setup(${data})`);
-        caller(sample);
+        caller(call);
         body.line(`cursor = ${exec("query", inputCall(L, plan, params, imp, ["limit=1"]))}.next_cursor`);
         body.line("assert cursor is not None");
         body.line(`other = ${principalPy(L, other, imp)}`);
@@ -930,15 +904,6 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
   });
   c.lines_(body.toString().split("\n"));
   return { path: L.testPath(q.name), content: assemble(L.model, `Query ${q.name} (${L.ca.ir.name}): scenarios and keyset paging over the in-memory reader.`, imp, c.toString(), { exports: false }) };
-}
-
-/** Field values of every aggregate the context's scenarios mention (for the row mapping tests). */
-function samples(L: Layout): Map<string, Record<string, unknown>> {
-  const out = new Map<string, Record<string, unknown>>();
-  for (const q of L.ca.ir.queries ?? []) for (const sc of q.scenarios) for (const a of sc.given.aggregates) if (!out.has(q.from)) out.set(q.from, a.fields);
-  for (const uc of L.ca.ir.useCases) for (const sc of uc.scenarios) for (const a of sc.given.aggregates) if (!out.has(a.type)) out.set(a.type, a.fields);
-  for (const ag of L.ca.ir.aggregates) for (const sc of ag.scenarios) if (sc.given && !out.has(ag.name)) out.set(ag.name, sc.given.aggregate);
-  return out;
 }
 
 /**
@@ -1016,7 +981,7 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
   imp.import("pytest");
   imp.from(L.persistenceRuntime, "ConcurrencyConflict", "HmacCursorCodec", "InvalidCursor", "similarity", "trigrams");
   const c = new Code();
-  const data = samples(L);
+  const data = sampleAggregates(L);
   c.line().line();
   c.line("class _Cursor:");
   c.indent(() => {
@@ -1087,7 +1052,7 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
     });
     c.line("return out");
   });
-  for (const t of tables(L)) {
+  for (const t of contextTables(L)) {
     const ag = t.aggregate;
     const rec = data.get(ag);
     if (!rec) continue;
@@ -1181,7 +1146,7 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
  * loaded (a stale save conflicts instead of overwriting the other block's commit), and only commit() commits.
  */
 function unitOfWorkTest(L: Layout, c: Code, imp: Imports, data: Map<string, Record<string, unknown>>): void {
-  const t = tables(L).find((x) => data.has(x.aggregate));
+  const t = contextTables(L).find((x) => data.has(x.aggregate));
   if (!t) return;
   const ag = t.aggregate;
   const agIr = L.ca.ir.aggregates.find((a) => a.name === ag)!;

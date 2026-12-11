@@ -18,13 +18,13 @@ import {
   type UseCaseScenarioIR,
 } from "@ddd/core";
 
-import { depParams, repoAttr, resolveReturn, useCaseAuthorization, useCaseDeps } from "./application.ts";
+import { depParams, repoAttr, resolveReturn, useCaseDeps } from "./application.ts";
 import { securityModule } from "./security.ts";
 import { paramTypes, type PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { pyInMemoryReaders } from "./queries.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
-import { describeThen, scenarioDoc } from "../shared.ts";
+import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
 
 // ---------------------------------------------------------------------------
 // testing.py — in-memory adapters for the generated ports

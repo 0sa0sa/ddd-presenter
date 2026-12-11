@@ -15,7 +15,8 @@ import { securityTestFile } from "./python/security-tests.ts";
 import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "./output.ts";
 import { generateTypeScript } from "./typescript/index.ts";
 import { persistenceRuntime } from "./python/persistence.ts";
-import { pyContextPlans, pyHasQueries, pyPersistenceTestFile, pyPostgresFile, pyQueriesFile, pyQueryTestFile, pyRowsFile } from "./python/queries.ts";
+import { pyPersistenceTestFile, pyPostgresFile, pyQueriesFile, pyQueryTestFile, pyRowsFile } from "./python/queries.ts";
+import { contextQueryPlans, hasQueries } from "./shared.ts";
 import { contextSqlFile } from "./sql.ts";
 
 export * from "./plan.ts";
@@ -106,9 +107,9 @@ export function generatePython(analysis: Analysis, modelText: string): Generatio
       scaffold(`${src}/${pkg}/extensions/${L.ctxModule}/extensions.py`, extensionsScaffold(L));
     }
     // Read side and PostgreSQL persistence: only for contexts that declare queries (docs/09 §19).
-    if (pyHasQueries(L)) {
+    if (hasQueries(L)) {
       gen(`${dir}/persistence/__init__.py`, initPy(`PostgreSQL adapters of ${ca.ir.name} (repositories with optimistic locking, query readers).`));
-      for (const f of [pyQueriesFile(L), pyRowsFile(L), pyPostgresFile(L), pyPersistenceTestFile(L), ...pyContextPlans(L).map((p) => pyQueryTestFile(L, p))]) gen(f.path, f.content);
+      for (const f of [pyQueriesFile(L), pyRowsFile(L), pyPostgresFile(L), pyPersistenceTestFile(L), ...contextQueryPlans(L).map((p) => pyQueryTestFile(L, p))]) gen(f.path, f.content);
       const sql = contextSqlFile(model, ca);
       if (sql) gen(sql.path, sql.content);
       withQueries = true;

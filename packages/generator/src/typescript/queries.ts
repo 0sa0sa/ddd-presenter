@@ -11,16 +11,11 @@
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
 import {
-  makePrincipal,
-  otherRoles,
-  planQuery,
   queryParamsOwner,
-  scenarioPrincipal,
   type ColumnIR,
   type QueryPlan,
   type QueryScenarioIR,
   type TableIR,
-  tableOf,
   type Type,
   usesPermissions,
 } from "@ddd/core";
@@ -49,24 +44,12 @@ function method(c: Code, name: string, params: string[], result: string, body: (
   c.block(`): ${result}`, body);
 }
 import { canonicalInstant, expectEqual, inputValue, record } from "./values.ts";
-import { otherPrincipalId, otherValue, protectedQuery, requirementText, scopeMembers, spaced, valueKind } from "../shared.ts";
+import { contextQueryPlans, contextTables, protectedQuery, requirementText, scopeMembers, valueKind } from "../shared.ts";
+import { queryTestPlan, sampleAggregates, type QueryCall, type QueryRefusals } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------
-
-export function contextPlans(L: TsLayout): QueryPlan[] {
-  return (L.ca.ir.queries ?? []).map((q) => planQuery(L.ca.ir, L.ca.fieldTypes, q, L.model.security)!);
-}
-
-export function hasQueries(L: TsLayout): boolean {
-  return (L.ca.ir.queries ?? []).length > 0;
-}
-
-/** Tables of every aggregate of the context (a context with queries persists all of them). */
-export function contextTables(L: TsLayout): TableIR[] {
-  return L.ca.ir.aggregates.map((a) => tableOf(L.ca.ir, L.ca.fieldTypes, a, L.model.security));
-}
 
 /** Row level security is generated (tenancy with `rls: on`): repositories and readers set the tenant per transaction. */
 function rls(L: TsLayout): boolean {
@@ -116,7 +99,7 @@ export function applicationQueriesFile(L: TsLayout): TsFile {
   const imp = new TsImports(mod);
   const c = new Code();
   imp.value("zod", "z");
-  for (const plan of contextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     const q = plan.query;
     const ag = plan.aggregate;
     // Input: parameters, search text, cursor, limit.
@@ -465,7 +448,7 @@ export function rowsFile(L: TsLayout): TsFile {
     });
   }
   // Items.
-  for (const plan of contextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     imp.value(L.queries, `${itemName(plan)}Schema`);
     imp.type(L.queries, itemName(plan));
     imp.value(L.runtime, "parseWith");
@@ -591,7 +574,7 @@ export function postgresFile(L: TsLayout): TsFile {
       c.block(`save(aggregate: ${ag}): Promise<void>`, () => c.line("return this.#store.save(aggregate);"));
     });
   }
-  for (const plan of contextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     const st = queryStatements(plan);
     imp.type(L.persistenceRuntime, "QueryStatements", "QueryRequest", "QueryResult");
     if (!(plan.table.tenant && rls(L))) imp.value(L.persistenceRuntime, "readSql");
@@ -647,7 +630,7 @@ export function postgresFile(L: TsLayout): TsFile {
 // ---------------------------------------------------------------------------
 
 export function inMemoryReaders(L: TsLayout, c: Code, imp: TsImports): void {
-  for (const plan of contextPlans(L)) {
+  for (const plan of contextQueryPlans(L)) {
     const ag = plan.aggregate.name;
     imp.value(L.persistenceRuntime, "readRows");
     imp.type(L.persistenceRuntime, "QueryRequest", "QueryResult");
@@ -711,10 +694,9 @@ function givenType(L: TsLayout, aggregate: string): string {
   return L.tenantScoped(L.aggregate(aggregate)!) ? `Omit<${aggregate}Input, "tenantId">` : `${aggregate}Input`;
 }
 
-/** `otherValue` as TypeScript input. */
-function otherInput(L: TsLayout, t: Type, avoid: unknown, imp: TsImports): string {
+/** A value from `otherValue` as TypeScript input. */
+function otherInput(L: TsLayout, t: Type, value: unknown, imp: TsImports): string {
   const b = t.k === "optional" ? t.inner : t;
-  const value = otherValue(L, t, avoid);
   if (b.k === "enum") return inputValue(value, b, imp, L);
   if (value === null || typeof value === "number" || typeof value === "boolean") return String(value);
   return tsString(String(value));
@@ -743,33 +725,29 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
   imp.type(L.mod("aggregates"), `${ag.name}Input`);
   imp.type(L.queries, pageName(plan), inputName(plan));
   const body = new Code();
-  const idProjected = plan.returns.includes(ag.identity);
-  const sec = L.model.security;
-  const secured = protectedQuery(L, plan);
+  const tp = queryTestPlan(L, plan);
+  const secured = tp.secured;
   /** `query.execute(input)`, plus the test's principal for a protected query. */
   const exec = (input: string) => `query.execute(${input}${secured ? ", principal" : ""})`;
-  /** Declares `principal` (the caller of a scenario) for a protected query. */
-  const caller = (sc: QueryScenarioIR | undefined) => {
-    if (secured) body.line(`const principal = ${principalLiteral(L, scenarioPrincipal(sec!, q, sc ?? { given: {} }), imp)};`);
+  /** Declares `principal` (the caller) for a protected query. */
+  const caller = (call: QueryCall) => {
+    if (call.principal) body.line(`const principal = ${principalLiteral(L, call.principal, imp)};`);
   };
   body.line();
   body.block(`describe(${tsString(q.name)}, () =>`, () => {
-    q.scenarios.forEach((sc, i) => {
+    tp.scenarios.forEach(({ scenario: sc, doc, call }, i) => {
       if (i) body.line();
-      const data = given.name(sc.given.aggregates);
-      const then: string[] = [];
-      if (sc.then.items) then.push(`items ${spaced(sc.then.items)}`);
-      if (sc.then.nextCursor) then.push(`next_cursor ${sc.then.nextCursor}`);
-      body.doc([sc.description ?? "Scenario generated from the model.", "", `Given: ${sc.given.aggregates.length} ${ag.name}`, `When: ${spaced(sc.when.params)}${sc.when.limit ? `, limit ${sc.when.limit}` : ""}, ${sc.when.pages} page(s)`, `Then: ${then.join("; ")}`].join("\n"));
+      const data = given.name(call.given);
+      body.doc(doc);
       body.block(`test(${tsString(sc.name)}, async () =>`, () => {
         body.line(`const query = setup(${data});`);
-        caller(sc);
+        caller(call);
         const extra = sc.when.limit !== undefined ? [`limit: ${sc.when.limit}`] : [];
-        body.line(`const pages = await fetchPages(query, ${inputObject(L, plan, sc.when.params, imp, extra)}, ${sc.when.pages}${secured ? ", principal" : ""});`);
+        body.line(`const pages = await fetchPages(query, ${inputObject(L, plan, call.params, imp, extra)}, ${sc.when.pages}${secured ? ", principal" : ""});`);
         body.line("const items = pages.flatMap((page) => page.items);");
         if (sc.then.items) {
           const items = sc.then.items;
-          if (items.every((it) => typeof it !== "object" || it === null) && idProjected) {
+          if (items.every((it) => typeof it !== "object" || it === null) && tp.idProjected) {
             body.line(`expect(items.map((item) => String(item.${prop(ag.identity)}))).toEqual([${items.map((it) => inputValue(it, L.tsFieldType(ag.name, ag.identity)!, imp, L)).join(", ")}]);`);
           } else {
             body.line(`expect(items).toHaveLength(${items.length});`);
@@ -784,43 +762,41 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
         if (sc.then.nextCursor === "present") body.line(`expect(typeof pages.at(-1)?.nextCursor).toBe("string");`);
       }, ");");
     });
-    // Paging properties over the data of a scenario that returns at least two items.
-    const sample = q.scenarios.find((sc) => (sc.then.items?.length ?? 0) >= 2);
     if (!q.scenarios.length) body.comment("No scenarios: add one with at least two results to generate the paging tests.");
+    const clamp = tp.clamp;
     body.line();
     body.doc(`\`limit\` above the maximum page size (${q.page.maxSize}) is clamped, not rejected; below 1 it is a ConstraintViolation.`);
     body.block(`test("limit is clamped to the maximum page size", async () =>`, () => {
-      const data = given.name(sample?.given.aggregates ?? q.scenarios[0]?.given.aggregates ?? []);
-      const params = sample?.when.params ?? q.scenarios[0]?.when.params ?? {};
-      body.line(`const query = setup(${data});`);
-      caller(sample ?? q.scenarios[0]);
-      body.line(`const page = await ${exec(inputObject(L, plan, params, imp, [`limit: ${q.page.maxSize + 1}`]))};`);
+      body.line(`const query = setup(${given.name(clamp.given)});`);
+      caller(clamp);
+      body.line(`const page = await ${exec(inputObject(L, plan, clamp.params, imp, [`limit: ${q.page.maxSize + 1}`]))};`);
       body.line(`expect(page.items.length).toBeLessThanOrEqual(${q.page.maxSize});`);
       imp.value(L.contextTesting, "expectRejects");
       imp.value(L.runtime, "ConstraintViolation");
-      body.line(`await expectRejects(() => ${exec(inputObject(L, plan, params, imp, ["limit: 0"]))}, ConstraintViolation);`);
+      body.line(`await expectRejects(() => ${exec(inputObject(L, plan, clamp.params, imp, ["limit: 0"]))}, ConstraintViolation);`);
     }, ");");
-    if (secured) authorizationTests(L, plan, body, imp, q.scenarios[0]);
-    if (plan.table.tenant) {
-      const sc = sample ?? q.scenarios[0];
-      const data = given.name(sc?.given.aggregates ?? []);
+    if (tp.refusals) authorizationTests(L, plan, body, imp, tp.refusals);
+    const isolation = tp.tenantIsolation;
+    if (isolation) {
+      const data = given.name(isolation.given);
       body.line();
       body.doc(`Tenant isolation: the same data stored in another tenant (${otherTenant(L)}) is never read for a caller of ${defaultTenant(L)}.`);
       body.block(`test("tenancy: another tenant's rows are not read", async () =>`, () => {
         body.line(`const query = setup(${data}, ${tsString(otherTenant(L))});`);
-        caller(sc);
-        body.line(`const page = await ${exec(inputObject(L, plan, sc?.when.params ?? {}, imp))};`);
+        caller(isolation);
+        body.line(`const page = await ${exec(inputObject(L, plan, isolation.params, imp))};`);
         body.line("expect(page.items).toEqual([]);");
         body.line("expect(page.nextCursor).toBeNull();");
       }, ");");
     }
-    if (!sample) {
+    const paging = tp.paging;
+    if (!paging) {
       body.comment("No scenario expects two or more items: the cursor tests need at least two results.");
       return;
     }
-    const data = given.name(sample.given.aggregates);
-    const params = sample.when.params;
-    const input = inputObject(L, plan, params, imp);
+    const { sample, call } = paging;
+    const data = given.name(call.given);
+    const params = call.params;
     const withCursor = (cursor: string) => inputObject(L, plan, params, imp, [`cursor: ${cursor}`]);
     body.line();
     body.doc(
@@ -829,14 +805,14 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
     body.block(`test("pages of one item cover the whole result in order", async () =>`, () => {
       imp.value(L.contextTesting, "plain");
       body.line(`const query = setup(${data});`);
-      caller(sample);
+      caller(call);
       body.line(`const whole = await ${exec(inputObject(L, plan, params, imp, [`limit: ${q.page.maxSize}`]))};`);
       body.line("expect(whole.nextCursor).toBeNull();");
       body.line(`const pages = await fetchPages(query, ${inputObject(L, plan, params, imp, ["limit: 1"])}, whole.items.length + 1${secured ? ", principal" : ""});`);
       body.line("expect(pages.every((page) => page.items.length === 1)).toBe(true);");
       body.line("expect(pages.at(-1)?.nextCursor).toBeNull();");
       body.line("expect(plain(pages.flatMap((page) => page.items))).toEqual(plain(whole.items));");
-      if (idProjected) {
+      if (tp.idProjected) {
         body.line(`const ids = pages.flatMap((page) => page.items.map((item) => String(item.${prop(ag.identity)})));`);
         body.line("expect(new Set(ids).size).toBe(ids.length);");
       }
@@ -847,7 +823,7 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
       imp.value(L.contextTesting, "expectRejects", "expectPresent");
       imp.value(L.persistenceRuntime, "InvalidCursor");
       body.line(`const query = setup(${data});`);
-      caller(sample);
+      caller(call);
       body.line(`const first = await ${exec(inputObject(L, plan, params, imp, ["limit: 1"]))};`);
       body.line(`const cursor = expectPresent(first.nextCursor, "nextCursor");`);
       body.line(`const tampered = (cursor.startsWith("e") ? "f" : "e") + cursor.slice(1);`);
@@ -856,56 +832,53 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
       body.line(`await expectRejects(() => ${exec(withCursor("resigned"))}, InvalidCursor);`);
       body.line(`await expectRejects(() => ${exec(withCursor('"not-a-cursor"'))}, InvalidCursor);`);
     }, ");");
-    // Another parameter value.
-    let changed: string | undefined;
-    if (plan.search) changed = inputObject(L, plan, { ...params, [plan.search.ir.param]: `${typeof params[plan.search.ir.param] === "string" ? String(params[plan.search.ir.param]) : ""}zz` }, imp, ["cursor"]);
-    else {
-      const p = plan.params[0];
-      if (p) {
-        const parts = plan.params.filter((x) => x !== p && x.field.name in params).map((x) => `${prop(x.field.name)}: ${inputValue(params[x.field.name], x.type, imp, L)}`);
-        changed = `{ ${[...parts, `${prop(p.field.name)}: ${otherInput(L, p.type, params[p.field.name], imp)}`, "cursor"].join(", ")} }`;
+    const change = paging.change;
+    if (change) {
+      let changed: string;
+      if (change.kind === "search") changed = inputObject(L, plan, change.params, imp, ["cursor"]);
+      else {
+        const p = change.param;
+        const parts = plan.params.filter((x) => x !== p && x.field.name in change.rest).map((x) => `${prop(x.field.name)}: ${inputValue(change.rest[x.field.name], x.type, imp, L)}`);
+        changed = `{ ${[...parts, `${prop(p.field.name)}: ${otherInput(L, p.type, change.value, imp)}`, "cursor"].join(", ")} }`;
       }
-    }
-    if (changed) {
       body.line();
       body.doc("A cursor only continues the query it was made for: with other parameters (or search text) it is rejected instead of returning a wrong page.");
       body.block(`test("a cursor reused with other parameters is rejected", async () =>`, () => {
         imp.value(L.contextTesting, "expectRejects", "expectPresent");
         imp.value(L.persistenceRuntime, "InvalidCursor");
         body.line(`const query = setup(${data});`);
-        caller(sample);
+        caller(call);
         body.line(`const first = await ${exec(inputObject(L, plan, params, imp, ["limit: 1"]))};`);
         body.line(`const cursor = expectPresent(first.nextCursor, "nextCursor");`);
-        body.line(`await expectRejects(() => ${exec(changed!)}, InvalidCursor);`);
+        body.line(`await expectRejects(() => ${exec(changed)}, InvalidCursor);`);
         body.line(`const next = await ${exec(inputObject(L, plan, params, imp, ["cursor", "limit: 1"]))};`);
         body.line("expect(next.items).toHaveLength(1);");
       }, ");");
     }
-    if (plan.table.tenant) {
-      const p = scenarioPrincipal(sec!, q, sample);
+    const elsewhere = paging.otherTenant;
+    if (elsewhere) {
       imp.value(L.contextTesting, "expectRejects", "expectPresent");
       imp.value(L.persistenceRuntime, "InvalidCursor");
       body.line();
       body.doc("A cursor is bound to the tenant it was issued in: the same principal acting in another tenant gets InvalidCursor.");
       body.block(`test("tenancy: a cursor is rejected in another tenant", async () =>`, () => {
         body.line(`const query = setup(${data});`);
-        caller(sample);
+        caller(call);
         body.line(`const first = await ${exec(inputObject(L, plan, params, imp, ["limit: 1"]))};`);
         body.line(`const cursor = expectPresent(first.nextCursor, "nextCursor");`);
-        body.line(`const elsewhere = ${principalLiteral(L, { ...p, tenant: otherTenant(L) }, imp)};`);
+        body.line(`const elsewhere = ${principalLiteral(L, elsewhere, imp)};`);
         body.line(`await expectRejects(() => query.execute(${inputObject(L, plan, params, imp, ["cursor"])}, elsewhere), InvalidCursor);`);
       }, ");");
     }
-    if (secured) {
-      const p = scenarioPrincipal(sec!, q, sample);
-      const other = makePrincipal(sec!, { id: otherPrincipalId(sec!, p.id), roles: p.roles, claims: p.claims, ...(p.tenant !== undefined ? { tenant: p.tenant } : {}), ...(p.platformRoles ? { platformRoles: p.platformRoles } : {}) });
+    const other = paging.otherPrincipal;
+    if (other) {
       imp.value(L.contextTesting, "expectRejects", "expectPresent");
       imp.value(L.persistenceRuntime, "InvalidCursor");
       body.line();
       body.doc("A cursor only continues the query for the principal it was issued to: another caller (same roles and claims, another id) gets InvalidCursor, so a leaked cursor cannot page through someone else's result.");
       body.block(`test("a cursor is bound to the principal it was issued to", async () =>`, () => {
         body.line(`const query = setup(${data});`);
-        caller(sample);
+        caller(call);
         body.line(`const first = await ${exec(inputObject(L, plan, params, imp, ["limit: 1"]))};`);
         body.line(`const cursor = expectPresent(first.nextCursor, "nextCursor");`);
         body.line(`const other = ${principalLiteral(L, other, imp)};`);
@@ -914,7 +887,6 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
         body.line("expect(next.items).toHaveLength(1);");
       }, ");");
     }
-    void input;
   }, ");");
   // Module-level helpers (after the body is known, so the given constants are complete).
   c.line();
@@ -973,63 +945,45 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
  * NotAuthorized naming them, a principal without a claim the rows are scoped by → NotAuthorized naming it; all before
  * the reader is called (it fails the test when read).
  */
-function authorizationTests(L: TsLayout, plan: QueryPlan, c: Code, imp: TsImports, sample: QueryScenarioIR | undefined): void {
-  const sec = L.model.security!;
+function authorizationTests(L: TsLayout, plan: QueryPlan, c: Code, imp: TsImports, refusals: QueryRefusals): void {
   const q = plan.query;
-  const auth = q.authorize!;
-  if (!sample && plan.params.some((p) => p.type.k !== "optional")) return;
-  const base = scenarioPrincipal(sec, q, sample ?? { given: {} });
+  const { lacking, unscoped, tenantless } = refusals;
   const action = tsString(q.name);
   imp.value(L.contextTesting, "expectRejects");
   imp.value(L.security, "Unauthenticated");
   imp.value(L.queries, queryClass(plan));
   c.line();
-  const lacking = auth.roles.length || auth.permissions?.length ? otherRoles(sec, auth) : undefined;
-  const missing = scopeMembers(L, plan).filter((m) => m.optional);
-  const tenant = !!plan.table.tenant;
   c.doc(
     [
-      `${q.name} checks the caller first: without a principal Unauthenticated${tenant ? ", without an active tenant Unauthenticated" : ""}${lacking ? `, without ${[...auth.roles, ...(auth.permissions ?? [])].join(" / ")} NotAuthorized` : ""}${missing.length ? `, without ${missing.map((m) => `principal.${prop(m.member)}`).join(" / ")} (the rows are scoped by it) NotAuthorized` : ""}.`,
+      `${q.name} checks the caller first: without a principal Unauthenticated${tenantless ? ", without an active tenant Unauthenticated" : ""}${lacking ? `, without ${[...lacking.roles, ...lacking.permissions].join(" / ")} NotAuthorized` : ""}${unscoped.length ? `, without ${unscoped.map((m) => `principal.${prop(m.member)}`).join(" / ")} (the rows are scoped by it) NotAuthorized` : ""}.`,
       "Nothing is read before: the reader fails the test when called.",
     ].join("\n"),
   );
   c.block(`test("authorization: refused before anything is read", async () =>`, () => {
     c.block("const reader =", () => c.block("read: (): never =>", () => c.line('throw new Error("read before authorization");'), ","), ";");
     c.line(`const query = new ${queryClass(plan)}({ reader, cursors });`);
-    c.line(`const input = ${inputObject(L, plan, sample?.when.params ?? {}, imp)};`);
+    c.line(`const input = ${inputObject(L, plan, refusals.params, imp)};`);
     c.line("const anonymous = await expectRejects(() => query.execute(input, null), Unauthenticated);");
     c.line(`expect(anonymous.details).toEqual({ action: ${action} });`);
-    if (tenant) {
-      c.line(`const tenantless = ${principalLiteral(L, { ...base, tenant: null }, imp)};`);
+    if (tenantless) {
+      c.line(`const tenantless = ${principalLiteral(L, tenantless, imp)};`);
       c.line("const noTenant = await expectRejects(() => query.execute(input, tenantless), Unauthenticated);");
       c.line(`expect(noTenant.details).toEqual({ action: ${action}, error: "missing_tenant" });`);
     }
-    if (lacking || missing.length) imp.value(L.security, "NotAuthorized");
+    if (lacking || unscoped.length) imp.value(L.security, "NotAuthorized");
     if (lacking) {
-      const p = makePrincipal(sec, { id: base.id, roles: lacking, claims: base.claims, ...(base.tenant !== undefined ? { tenant: base.tenant } : {}) });
-      c.line(`const lacking = ${principalLiteral(L, p, imp)};`);
+      c.line(`const lacking = ${principalLiteral(L, lacking.principal, imp)};`);
       c.line("const refused = await expectRejects(() => query.execute(input, lacking), NotAuthorized);");
-      const required = [...(auth.roles.length ? [`requiredRoles: ${rolesLiteral(auth.roles)}`] : []), ...(auth.permissions?.length ? [`requiredPermissions: ${rolesLiteral(auth.permissions)}`] : [])];
+      const required = [...(lacking.roles.length ? [`requiredRoles: ${rolesLiteral(lacking.roles)}`] : []), ...(lacking.permissions.length ? [`requiredPermissions: ${rolesLiteral(lacking.permissions)}`] : [])];
       c.line(`expect(refused.details).toEqual({ action: ${action}, ${required.join(", ")} });`);
     }
-    missing.forEach((m, i) => {
-      const claims = { ...base.claims, [m.member]: null };
-      const p = makePrincipal(sec, { id: base.id, roles: base.roles, claims, ...(base.tenant !== undefined ? { tenant: base.tenant } : {}) });
-      const v = `unscoped${missing.length > 1 ? String(i + 1) : ""}`;
-      c.line(`const ${v} = ${principalLiteral(L, p, imp)};`);
+    unscoped.forEach((m, i) => {
+      const v = `unscoped${unscoped.length > 1 ? String(i + 1) : ""}`;
+      c.line(`const ${v} = ${principalLiteral(L, m.principal, imp)};`);
       c.line(`const ${v}Error = await expectRejects(() => query.execute(input, ${v}), NotAuthorized);`);
       c.line(`expect(${v}Error.details).toEqual({ action: ${action}, missingClaim: ${tsString(m.member)} });`);
     });
   }, ");");
-}
-
-/** Field values of every aggregate the context's scenarios mention (for the row mapping tests). */
-function sampleAggregates(L: TsLayout): Map<string, Record<string, unknown>> {
-  const out = new Map<string, Record<string, unknown>>();
-  for (const q of L.ca.ir.queries ?? []) for (const sc of q.scenarios) for (const a of sc.given.aggregates) if (!out.has(q.from)) out.set(q.from, a.fields);
-  for (const uc of L.ca.ir.useCases) for (const sc of uc.scenarios) for (const a of sc.given.aggregates) if (!out.has(a.type)) out.set(a.type, a.fields);
-  for (const ag of L.ca.ir.aggregates) for (const sc of ag.scenarios) if (sc.given && !out.has(ag.name)) out.set(ag.name, sc.given.aggregate);
-  return out;
 }
 
 export function persistenceTestFile(L: TsLayout): TsFile {

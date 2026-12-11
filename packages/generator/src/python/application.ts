@@ -1,10 +1,10 @@
-import { formatPath, leadingLoads, requiresPrincipal, resolveType, usesPermissions, walkExpr, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { formatPath, resolveType, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import { paramTypes, type PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, EXIT_PARAMS, comment, emitAs, emitExpr, MAX_LINE, pascal, pyString, pyType, toSnake, type ExprContext, type Imports } from "./support.ts";
 
 import { accessCtx, requirementKwargs, rolesTuple, securityModule } from "./security.ts";
-import { bindings, requirementText } from "../shared.ts";
+import { bindings, requirementText, useCaseAuthorization } from "../shared.ts";
 
 export function repoAttr(aggregate: string): string {
   return `${toSnake(aggregate)}_repository`;
@@ -569,32 +569,6 @@ function emitSteps(
 
 function usesEmitted(steps: StepIR[]): boolean {
   return steps.some((s) => s.kind === "create" || s.kind === "invoke" || s.kind === "publish" || (s.kind === "if" && (usesEmitted(s.then) || usesEmitted(s.else))));
-}
-
-/** How a use case is authorized (only when `security` is declared and it needs a principal). */
-export interface UseCaseAuthorization {
-  roles: string[];
-  /** Permissions any of which admits the principal (map-form roles). */
-  permissions: string[];
-  rule?: TExpr;
-  /** The leading load after which `allow_if` runs; undefined → first. */
-  after?: StepIR;
-}
-
-export function useCaseAuthorization(L: Layout, uc: UseCaseIR): UseCaseAuthorization | undefined {
-  if (!L.model.security || !requiresPrincipal(uc)) return undefined;
-  const a = uc.authorize!;
-  const permissions = a.permissions ?? [];
-  if (a.allowIf === undefined) return { roles: a.roles, permissions };
-  const rule = L.ca.exprs.get(formatPath([...a.path, "allow_if"]));
-  if (!rule) throw new Error(`missing typed allow_if of ${uc.name}`);
-  const used = new Set<string>();
-  walkExpr(rule, (n) => {
-    if (n.t === "local") used.add(n.name);
-  });
-  let after: StepIR | undefined;
-  for (const l of leadingLoads(uc.steps)) if (used.has(l.as)) after = l;
-  return { roles: a.roles, permissions, rule, ...(after ? { after } : {}) };
 }
 
 /** Whether a use case calls a repository of a tenant-scoped aggregate or creates one (it needs its tenant). */

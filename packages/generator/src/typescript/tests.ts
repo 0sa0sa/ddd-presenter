@@ -18,7 +18,7 @@ import {
   type UseCaseScenarioIR,
 } from "@ddd/core";
 
-import { depParams, repoName, useCaseAuthorization, useCaseClass, useCaseDeps } from "./application.ts";
+import { depParams, repoName, useCaseClass, useCaseDeps } from "./application.ts";
 import { assemble, Code, header, relativeSpecifier, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
@@ -26,7 +26,7 @@ import { prop } from "./names.ts";
 import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
-import { describeThen, scenarioDoc } from "../shared.ts";
+import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
 
 // ---------------------------------------------------------------------------
 // testing.ts — in-memory adapters for the ports of one context

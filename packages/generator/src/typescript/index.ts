@@ -19,9 +19,10 @@ import API_RUNTIME_TS from "./templates/api-runtime.ts.txt" with { type: "text" 
 import API_CONNECT_RUNTIME_TS from "./templates/api-connect-runtime.ts.txt" with { type: "text" };
 import { connectFiles, connectTestFile } from "./connect.ts";
 import { connectPlan } from "../connect-plan.ts";
+import { contextQueryPlans, hasQueries } from "../shared.ts";
 import PERSISTENCE_TS from "./templates/persistence.ts.txt" with { type: "text" };
 import RUNTIME_TS from "./templates/runtime.ts.txt" with { type: "text" };
-import { applicationQueriesFile, contextPlans, hasQueries, persistenceTestFile, postgresFile, queryTestFile, rowsFile } from "./queries.ts";
+import { applicationQueriesFile, persistenceTestFile, postgresFile, queryTestFile, rowsFile } from "./queries.ts";
 import { contextSqlFile } from "../sql.ts";
 import TESTING_TS from "./templates/testing.ts.txt" with { type: "text" };
 import { aggregateTestFile, invariantTestFile, testingFile, useCaseTestFile } from "./tests.ts";
@@ -164,7 +165,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     }
     // Read side and PostgreSQL persistence: only for contexts that declare queries (docs/09 §19).
     if (hasQueries(L)) {
-      for (const f of [applicationQueriesFile(L), rowsFile(L), postgresFile(L), persistenceTestFile(L), ...contextPlans(L).map((p) => queryTestFile(L, p))]) gen(f.path, f.content);
+      for (const f of [applicationQueriesFile(L), rowsFile(L), postgresFile(L), persistenceTestFile(L), ...contextQueryPlans(L).map((p) => queryTestFile(L, p))]) gen(f.path, f.content);
       const sql = contextSqlFile(model, ca);
       if (sql) gen(sql.path, sql.content);
     }

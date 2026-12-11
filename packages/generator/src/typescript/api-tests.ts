@@ -15,10 +15,10 @@ import { kebab, prop, toSnake } from "./names.ts";
 import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, scenarioTenant, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
 
 import { expectEqual, record, typedValue } from "./values.ts";
-import { contextPlans, inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
+import { inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
 import type { QueryPlan } from "@ddd/core";
 import { queryKey, queryPath } from "./api.ts";
-import { protectedQuery } from "../shared.ts";
+import { contextQueryPlans, protectedQuery } from "../shared.ts";
 
 const ORIGIN = "http://localhost";
 
@@ -163,7 +163,7 @@ export function apiTestFile(L: TsLayout): TsFile | undefined {
       sep();
       keyMatchTest(L, c, ag);
     }
-    for (const plan of contextPlans(L)) {
+    for (const plan of contextQueryPlans(L)) {
       sep();
       queryApiTest(L, c, plan, imp);
     }
@@ -807,7 +807,7 @@ function querySecurityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => voi
   const sec = L.model.security!;
   const api = L.model.generation.typescript.api!;
   const key = contextKey(L);
-  const plans = contextPlans(L);
+  const plans = contextQueryPlans(L);
   const pq = plans.find((p) => protectedQuery(L, p));
   if (pq) {
     const ag = pq.aggregate;

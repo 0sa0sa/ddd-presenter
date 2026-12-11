@@ -1,4 +1,4 @@
-import { formatPath, leadingLoads, requiresPrincipal, usesPermissions, walkExpr, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { formatPath, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 
 import { Code, relativeSpecifier, TsImports, tsString, unparen } from "./code.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
@@ -8,7 +8,7 @@ import type { TsLayout } from "./layout.ts";
 import { camel, ident, pascal, prop, toSnake } from "./names.ts";
 import { rolesLiteral } from "./security.ts";
 import { tsType } from "./types.ts";
-import { bindings, requirementText } from "../shared.ts";
+import { bindings, requirementText, useCaseAuthorization, type UseCaseAuthorization } from "../shared.ts";
 
 export function repoName(aggregate: string): string {
   return `${camel(toSnake(aggregate))}Repository`;
@@ -506,34 +506,6 @@ function emitSteps(
       }
     }
   }
-}
-
-/** How a use case is authorized (only when `security` is declared and it needs a principal). */
-export interface UseCaseAuthorization {
-  roles: string[];
-  /** Permissions any of which admits the principal (map-form roles). */
-  permissions: string[];
-  /** The typed `allow_if`, if any. */
-  rule?: TExpr;
-  /** The leading load after which `allow_if` runs; undefined → first, before any step. */
-  after?: StepIR;
-}
-
-export function useCaseAuthorization(L: TsLayout | { model: TsLayout["model"]; ca: TsLayout["ca"] }, uc: UseCaseIR): UseCaseAuthorization | undefined {
-  if (!L.model.security || !requiresPrincipal(uc)) return undefined;
-  const a = uc.authorize!;
-  const permissions = a.permissions ?? [];
-  if (a.allowIf === undefined) return { roles: a.roles, permissions };
-  const rule = L.ca.exprs.get(formatPath([...a.path, "allow_if"]));
-  if (!rule) throw new Error(`missing typed allow_if of ${uc.name}`);
-  const used = new Set<string>();
-  walkExpr(rule, (n) => {
-    if (n.t === "local") used.add(n.name);
-  });
-  const leading = leadingLoads(uc.steps);
-  let after: StepIR | undefined;
-  for (const l of leading) if (used.has(l.as)) after = l;
-  return { roles: a.roles, permissions, rule, ...(after ? { after } : {}) };
 }
 
 /** `{ roles: ["admin"], permissions: ["invitation.read"] }`: the requirement argument of the authorize checks. */
