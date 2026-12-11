@@ -8,7 +8,7 @@ import { computePlan, generate, generatePython, generateTypeScript, renderManife
 import { TsImports, tsString } from "../src/typescript/code.ts";
 import { formatExpression, formatSource, strWidth } from "../src/typescript/format.ts";
 import { emitExpr, type ExprContext } from "../src/typescript/expr.ts";
-import { TS_API_DEPENDENCIES, TS_DEPENDENCIES, TS_PROPERTY_DEPENDENCIES, TS_SECURITY_DEPENDENCIES } from "../src/typescript/index.ts";
+import { templateSections, TS_API_DEPENDENCIES, TS_DEPENDENCIES, TS_PROPERTY_DEPENDENCIES, TS_SECURITY_DEPENDENCIES } from "../src/typescript/index.ts";
 import { TsLayout } from "../src/typescript/layout.ts";
 import { withCounterexamples } from "./counterexamples.ts";
 
@@ -21,6 +21,7 @@ const KITCHEN_SINK = fixture("kitchen-sink.ddd.yaml");
 const CONTEXT_MAP = fixture("context-map.ddd.yaml");
 const ORDERING = fixture("ordering.ddd.yaml");
 const LONG_RULES = fixture("long-rules.ddd.yaml");
+const DIVISION = fixture("division.ddd.yaml");
 /** Aggregates identified by a String and by an Integer (the API's keys and paths must not assume UUIDs). */
 const IDENTITIES = fixture("identities.ddd.yaml");
 /** Roles, a typed principal with claims, bearer JWT, rate limits; public, internal and role / rule protected use cases. */
@@ -222,6 +223,39 @@ describe("TypeScript target: golden output", () => {
   });
 });
 
+describe("TypeScript target: template sections", () => {
+  test("//#if, //#else and //#endif keep the sections of the given flags and drop the markers", () => {
+    const source = "a\n//#if x\nb\n//#if y\nc\n//#else\nd\n//#endif\n//#endif\ne";
+    expect(templateSections(source, { x: true, y: false })).toBe("a\nb\nd\ne");
+    expect(templateSections(source, { x: false, y: true })).toBe("a\ne");
+  });
+
+  test("an unknown flag or unbalanced markers are errors, not a silently dropped section", () => {
+    expect(() => templateSections("//#if typo\na\n//#endif", { security: true })).toThrow('unknown flag "typo"');
+    expect(() => templateSections("//#if x\na", { x: true })).toThrow("without //#endif");
+    expect(() => templateSections("a\n//#endif", {})).toThrow("without //#if");
+    expect(() => templateSections("//#else", {})).toThrow("without //#if");
+  });
+});
+
+describe("TypeScript target: model text stays inside comments and strings", () => {
+  test("a project name with comment ends, or a description with line breaks, cannot add code", () => {
+    // The checker rejects line breaks in `project`, so only the description carries them. YAML double-quoted escapes: a
+    // newline and U+2028, which also ends a JavaScript line comment.
+    const hostile = `"x\\nconst PWNED2a = 1; //\\u2028const PWNED2b = 2; */ const PWNED2c = 3; /*"`;
+    const text = MODEL.replace(/^project: .*$/m, `project: "x */ const PWNED1c = 3; /* // y"`).replace(/^(\s+)description: .*$/m, `$1description: ${hostile}`);
+    expect(text).not.toBe(MODEL);
+    const out = gen(text);
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const code = out.files.filter((f) => f.path.endsWith(".ts")).map((f) => ({ path: f.path, js: transpiler.transformSync(f.content) }));
+    expect(code.filter((f) => f.js.includes("PWNED")).map((f) => f.path)).toEqual([]);
+    const proto = out.files.filter((f) => f.path.endsWith(".proto"));
+    expect(proto.length).toBeGreaterThan(0);
+    // The header of a .proto file is its first two lines, both comments.
+    for (const f of proto) expect(f.content.split("\n").slice(0, 3).map((l) => l.startsWith("// ") || l === "")).toEqual([true, true, true]);
+  });
+});
+
 describe("TypeScript target: plan", () => {
   const out = gen();
   const disk = () => new Map(out.files.map((f) => [f.path, f.content]));
@@ -362,7 +396,7 @@ describe("TypeScript target: expression emission", () => {
 
   test("operators, enums, null checks and negation (JavaScript `!` binds tighter than comparisons)", () => {
     expect(ts("status == placed and total >= 1")).toBe("this.status === Status.placed && this.total >= 1");
-    expect(ts("note == null or length(note) < 3")).toBe("this.note === null || this.note.length < 3");
+    expect(ts("note == null or length(note) < 3")).toBe("this.note === null || [...this.note].length < 3");
     expect(ts("not (status == draft or total > 1)")).toBe("!(this.status === Status.draft || this.total > 1)");
     expect(ts("not total > 1")).toBe("!(this.total > 1)");
     expect(ts("(total > 1 or total < 0) and not is_empty(tags)")).toBe("(this.total > 1 || this.total < 0) && !(this.tags.length === 0)");
@@ -372,7 +406,7 @@ describe("TypeScript target: expression emission", () => {
   test("Decimal arithmetic and comparisons are exact decimal.js calls; Integer / Integer is Decimal", () => {
     expect(ts("price * total > 1.5")).toBe('this.price.times(this.total).gt(new Decimal("1.5"))');
     expect(ts("1 < price")).toBe("this.price.gt(1)");
-    expect(ts("total / 3 > 1")).toBe("new Decimal(this.total).div(3).gt(1)");
+    expect(ts("total / 3 > 1")).toBe("divide(this.total, 3).gt(1)");
     expect(ts("round(total * 1.08, 0) > max(total, 2.5)")).toBe('new Decimal(this.total).times(new Decimal("1.08")).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).gt(Decimal.max(this.total, new Decimal("2.5")))');
     expect(ts("-(-total) == total and -price < price")).toBe("-(-this.total) === this.total && this.price.neg().lt(this.price)");
     expect(ts("price == 0 and discount != null and discount == price")).toBe("this.price.eq(0) && this.discount !== null && this.discount.eq(this.price)");
@@ -387,13 +421,20 @@ describe("TypeScript target: expression emission", () => {
   });
 
   test("collections: callbacks with `item`, entity removal by identity, nested element functions", () => {
-    expect(ts("any(tags, item == 'vip') and all(tags, length(item) < 10)")).toBe('this.tags.some((item) => item === "vip") && this.tags.every((item) => item.length < 10)');
+    expect(ts("any(tags, item == 'vip') and all(tags, length(item) < 10)")).toBe('this.tags.some((item) => item === "vip") && this.tags.every((item) => [...item].length < 10)');
     expect(ts("count(tags, item != 'x') == count(tags)")).toBe('this.tags.filter((item) => item !== "x").length === this.tags.length');
     expect(ts("sum(lines, item.line_id) > 0 and length(remove_where(tags, item == 'a' or item == 'b')) > 0")).toBe(
       'sumOf(this.lines, (item) => item.lineId) > 0 && this.tags.filter((item) => !(item === "a" || item === "b")).length > 0',
     );
     expect(ts("length(remove(lines, line)) < length(append(lines, line))")).toBe("without(this.lines, line).length < [...this.lines, line].length");
     expect(ts("any(lines, any(tags, item == 'x'))")).toBe('this.lines.some((item) => this.tags.some((item) => item === "x"))');
+  });
+
+  test("length of a String counts code points, as Python, Zod's max_length and the Z3 proofs do", () => {
+    const check = new Function(`return ${ts("length(name) <= 3 and length(tags) <= 3")};`);
+    expect(check.call({ name: "😀😀", tags: [] })).toBe(true);
+    expect(check.call({ name: "😀😀😀😀", tags: [] })).toBe(false);
+    expect(check.call({ name: "abc", tags: ["😀😀😀😀"] })).toBe(true);
   });
 
   test("a narrowed optional field used inside a callback gets a non-null assertion", () => {
@@ -910,8 +951,8 @@ describe.skipIf(!DEPS.dir)("generated TypeScript actually runs", () => {
       expect(tsc.out).toBe("");
       expect(tsc.code).toBe(0);
       const vitest = run(["node_modules/.bin/vitest", "run"], dir);
-      // 92 scenario and contract tests plus one property test per context with a factory.
-      expect(vitest.out).toMatch(/Tests\s+94 passed/);
+      // 99 scenario, contract and HTTP tests plus one property test per context with a factory.
+      expect(vitest.out).toMatch(/Tests\s+101 passed/);
       expect(vitest.code).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -924,6 +965,7 @@ describe.skipIf(!DEPS.dir)("generated TypeScript actually runs", () => {
     ["the context-map model (policies within and across contexts, anticorruption layer, subscriptions; HTTP API)", CONTEXT_MAP, true],
     ["the ordering model (arithmetic, durations, collection functions, constructors, with, let; HTTP API with entities)", ORDERING, true],
     ["the long-rules model (wrapped invariants, guards, emits conditions and use-case conditions must still fire)", LONG_RULES, false],
+    ["the division model (Decimal quotients; dividing by zero is a ConstraintViolation, not Infinity)", DIVISION, false],
     ["the identities model (String and Integer aggregate identities through the HTTP API)", IDENTITIES, true],
     ["the security model (roles, allow_if, public / internal use cases, bearer JWT, rate limits; HTTP API)", SECURITY, true],
     ["the security model without the HTTP API (authorized use cases and read access only)", SECURITY, false],

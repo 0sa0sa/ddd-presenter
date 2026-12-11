@@ -1,4 +1,4 @@
-import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, ITEM_NAME, makeEnv, referencedFields, type ExprEnv, type TExpr } from "./checker.ts";
+import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, ITEM_NAME, makeEnv, nullFacts, referencedFields, type ExprEnv, type TExpr } from "./checker.ts";
 import { DiagnosticBag, formatPath, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
 import { stateMachineDiagnostics } from "./statemachine.ts";
 import type {
@@ -21,7 +21,7 @@ import type {
   UseCaseScenarioIR,
   ValueObjectIR,
 } from "./ir.ts";
-import { TENANT_FIELD } from "./ir.ts";
+import { fieldNumbers, MAX_FIELD_NUMBER, RESERVED_FIELD_NUMBERS, TENANT_FIELD } from "./ir.ts";
 import { parseModel, type ParseResult } from "./parse.ts";
 import { parseExpr, type Expr } from "./expr.ts";
 import {
@@ -45,6 +45,7 @@ import {
 
 } from "./security.ts";
 import { checkQueries } from "./queries.ts";
+import { PASCAL, pascal, SNAKE, toSnake } from "./names.ts";
 import { assignable, closest, resolveType, sameType, T, typeToString, type Type } from "./types.ts";
 
 // ---------------------------------------------------------------------------
@@ -217,15 +218,12 @@ const TS_RESERVED_TYPES = new Set([
   "Subscriptions",
 ]);
 
-const PASCAL = /^[A-Z][A-Za-z0-9]*$/;
-
 /** A relative directory inside the project: plain segments only (no absolute, drive-letter, `~`, empty or `..` parts). */
 export function isSafeRelativeDir(dir: string): boolean {
   if (dir === ".") return true;
   const parts = dir.replace(/\/+$/, "").split("/");
   return parts.every((p) => /^[A-Za-z0-9_.-]+$/.test(p) && p !== "." && p !== "..");
 }
-const SNAKE = /^[a-z][a-z0-9_]*$/;
 
 // ---------------------------------------------------------------------------
 // Validator
@@ -240,6 +238,10 @@ class Validator {
   run(): void {
     const m = this.model;
     if (!m.project.trim()) this.bag.error("missing-key", "project must not be empty", ["project"]);
+    // The project name is written into generated file headers and string literals; a line break there would end them.
+    else if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(m.project)) {
+      this.bag.error("invalid-name", "project must not contain control characters or line breaks", ["project"]);
+    }
     if (!/^[a-z_][a-z0-9_]*$/.test(m.generation.package) || PY_KEYWORDS.has(m.generation.package)) {
       this.bag.error("invalid-name", `generation.package "${m.generation.package}" is not a valid lowercase Python package name`, ["generation", "package"], {
         hint: "Use lowercase letters, digits and underscores, e.g. cleaning_platform",
@@ -269,7 +271,7 @@ class Validator {
     this.checkEventTenancy();
     // Claims become attributes of the generated Principal: the same naming rules as fields (keywords, Pydantic members).
     for (const c of m.security?.principal.claims ?? []) {
-      if (/^[a-z][a-z0-9_]*$/.test(c.name) && !["id", "roles"].includes(c.name)) checkSnakeName(this.bag, c.name, "Claim name", [...c.path, "name"], "Security");
+      if (SNAKE.test(c.name) && !["id", "roles"].includes(c.name)) checkSnakeName(this.bag, c.name, "Claim name", [...c.path, "name"], "Security");
     }
     if (m.generation.target === "typescript") this.checkTypeScriptNames();
   }
@@ -835,9 +837,14 @@ class ContextValidator {
 
   // -- fields ---------------------------------------------------------------
 
-  checkFields(ownerName: string, fields: FieldIR[], opts: { aggregate?: string; element: string; allowAggregateTypes?: boolean; allowEntity?: boolean }): Map<string, Type> {
+  checkFields(
+    ownerName: string,
+    fields: FieldIR[],
+    opts: { aggregate?: string; element: string; allowAggregateTypes?: boolean; allowEntity?: boolean; firstNumber?: number },
+  ): Map<string, Type> {
     const types = new Map<string, Type>();
     this.checkDuplicateSnake(fields.map((f) => ({ name: f.name, path: [...f.path, "name"] })), "field", opts.element);
+    this.checkFieldNumbers(ownerName, fields, opts.firstNumber ?? 1, opts.element);
     for (const f of fields) {
       this.checkSnake(f.name, "Field name", [...f.path, "name"], opts.element);
       const t = this.resolve(f.type, [...f.path, "type"], opts.aggregate, opts.element);
@@ -971,7 +978,7 @@ class ContextValidator {
         this.bag.warning("invalid-normalize", `normalize for "${field}" has both lower and upper; the last one wins`, np, { element: el });
       }
     }
-    this.checkInvariants(vo.invariants, makeEnv(this.ctx, { self: { name: vo.name, fields: types } }), el, types, true);
+    this.checkInvariants(vo.invariants, makeEnv(this.ctx, { self: { name: vo.name, fields: types } }), el, types, "value object");
   }
 
   checkValueObjectCycles(): void {
@@ -997,14 +1004,19 @@ class ContextValidator {
 
   // -- invariants / guards --------------------------------------------------
 
-  checkInvariants(invariants: InvariantIR[], env: ExprEnv, el: string, fields: Map<string, Type>, valueObject: boolean): void {
+  checkInvariants(invariants: InvariantIR[], env: ExprEnv, el: string, fields: Map<string, Type>, owner: "aggregate" | "entity" | "value object"): void {
     for (const inv of invariants) {
       const iel = `${el} › ${inv.name}`;
       this.checkSnake(inv.name, "Invariant name", [...inv.path, "name"], iel);
       if (fields.has(inv.name)) this.bag.error("duplicate-name", `Invariant "${inv.name}" has the same name as a field`, [...inv.path, "name"], { element: iel });
       this.checkErrorRef(inv.error, [...inv.path, "error"], iel);
-      if (inv.checkOn.length === 0) this.bag.error("invalid-value", "check_on must list at least one timing", [...inv.path, "check_on"], { element: iel });
-      if (!valueObject && inv.checkOn.length === 1 && inv.checkOn[0] === "construct") {
+      if (owner !== "aggregate" && inv.checkOn.length > 0 && !inv.checkOn.includes("construct")) {
+        this.bag.error("never-checked", `Invariant ${inv.name} is never checked: the generated code runs ${owner === "entity" ? "an entity's" : "a value object's"} invariants only when it is built`, [...inv.path, "check_on"], {
+          element: iel,
+          hint: "Add construct to check_on, or leave check_on out",
+        });
+      }
+      if (owner === "aggregate" && inv.checkOn.length === 1 && inv.checkOn[0] === "construct") {
         this.bag.info(
           "construct-implies-transition",
           "With immutable replacement every transition constructs a new instance, so this invariant is also checked after transitions",
@@ -1022,9 +1034,9 @@ class ContextValidator {
   expr(src: string, path: Path, env: ExprEnv, expected: Type | undefined, element: string): TExpr | undefined {
     const r = checkExpression(src, env, expected);
     for (const err of r.errors) {
-      const unknown = /^Unknown name "(\w+)"$/.exec(err.message)?.[1];
+      const unknown = err.kind?.code === "unknown-name" ? err.kind.name : undefined;
       if (unknown && (this.brokenFields.get(env.self?.name ?? "")?.has(unknown) || this.brokenNames.get(element)?.has(unknown))) continue;
-      const shadow = /^(Cannot compare|Expected |"\S+" is not defined for)/.test(err.message) ? shadowedEnumValue(src, env) : undefined;
+      const shadow = err.kind?.code === "type-mismatch" ? shadowedEnumValue(src, env) : undefined;
       if (shadow) {
         this.bag.error("invalid-expression", `${err.message}: "${shadow.name}" is the ${shadow.kind} ${shadow.name} (${typeToString(shadow.type)}), not the enum value ${shadow.enumName}.${shadow.name}`, path, {
           element,
@@ -1092,7 +1104,7 @@ class ContextValidator {
     const types = this.checkEntityBase(ag, ag.name);
     for (const en of ag.entities) {
       const et = this.checkEntityBase(en, ag.name);
-      this.checkInvariants(en.invariants, makeEnv(this.ctx, { self: { name: en.name, fields: et }, scopeAggregate: ag.name }), this.el(`${ag.name} › ${en.name}`), et, false);
+      this.checkInvariants(en.invariants, makeEnv(this.ctx, { self: { name: en.name, fields: et }, scopeAggregate: ag.name }), this.el(`${ag.name} › ${en.name}`), et, "entity");
     }
     // Entity cycles within the aggregate
     const deps = new Map<string, string[]>();
@@ -1135,7 +1147,7 @@ class ContextValidator {
     }
 
     const selfEnv = () => makeEnv(this.ctx, { self: { name: ag.name, fields: types, aggregate: ag } });
-    this.checkInvariants(ag.invariants, selfEnv(), el, types, false);
+    this.checkInvariants(ag.invariants, selfEnv(), el, types, "aggregate");
     this.checkAggregateAccess(ag, types, el);
     this.checkAggregateTenancy(ag, el);
 
@@ -1565,12 +1577,35 @@ class ContextValidator {
     }
   }
 
+  /** Wire numbers: in protobuf's range, and one field per number (numbers below `first` belong to implicit fields). */
+  checkFieldNumbers(ownerName: string, fields: FieldIR[], first: number, element: string): void {
+    const taken = new Map<number, string>();
+    fieldNumbers(fields, first).forEach((n, i) => {
+      const f = fields[i]!;
+      const path = f.number === undefined ? [...f.path, "name"] : [...f.path, "number"];
+      if (f.number !== undefined && (n < first || n > MAX_FIELD_NUMBER || (n >= RESERVED_FIELD_NUMBERS.from && n <= RESERVED_FIELD_NUMBERS.to))) {
+        const range = `${first} to ${MAX_FIELD_NUMBER}, except ${RESERVED_FIELD_NUMBERS.from} to ${RESERVED_FIELD_NUMBERS.to}`;
+        this.bag.error("invalid-value", `Field number ${n} of ${ownerName}.${f.name} is not in ${range}`, path, { element });
+        return;
+      }
+      const other = taken.get(n);
+      if (other !== undefined) {
+        this.bag.error("duplicate-field-number", `${ownerName}.${f.name} and ${other} are both field ${n}`, path, {
+          element,
+          hint: f.number === undefined ? `A field without number is numbered by its position (${n}); give it a number of its own` : "Give each field its own number",
+        });
+      } else taken.set(n, f.name);
+    });
+  }
+
   // -- use cases ------------------------------------------------------------
 
   checkUseCase(uc: UseCaseIR): void {
     const el = this.el(uc.name);
     this.checkSnake(uc.name, "Use case name", [...uc.path, "name"], el);
-    const inputTypes = this.checkFields(uc.command, uc.input, { element: el });
+    // A cross-tenant use case's request carries the tenant as field 1 (not a model field).
+    const firstNumber = uc.authorize?.crossTenant && this.security?.tenancy ? 2 : 1;
+    const inputTypes = this.checkFields(uc.command, uc.input, { element: el, firstNumber });
     for (const name of this.brokenFields.get(uc.command) ?? []) this.markBroken(this.brokenNames, el, name);
     if (uc.idempotencyKey) {
       const kt = inputTypes.get(uc.idempotencyKey);
@@ -1609,17 +1644,15 @@ class ContextValidator {
       locals: new Map(inputTypes),
       aggregates: new Map(),
       produced: new Set(),
-      dirty: new Map(),
-      saved: new Set(),
+      changed: new Set(),
+      unsaved: new Map(),
       terminated: false,
       declared: new Set(),
     };
     this.checkSteps(uc, uc.steps, state, info, returnTypes, el);
     if (!state.terminated) {
-      for (const [v, p] of state.dirty) {
-        if (!state.saved.has(v)) {
-          this.bag.warning("unsaved-change", `"${v}" is changed but never saved`, p, { element: el, hint: `Add "- save: ${v}" after the change` });
-        }
+      for (const [v, p] of state.unsaved) {
+        this.bag.warning("unsaved-change", `"${v}" is changed but never saved`, p, { element: el, hint: `Add "- save: ${v}" after the change` });
       }
     }
     if (returnTypes.length) {
@@ -1722,7 +1755,8 @@ class ContextValidator {
           this.checkArgs(ag, f.name, f.parameters, step.args, [...step.path, "args"], state, info, el);
           for (const em of f.emits) state.produced.add(em.name);
           this.bind(step.as, ag.name, [...step.path, "as"], state, el);
-          state.dirty.set(step.as, step.path);
+          state.changed.add(step.as);
+          state.unsaved.set(step.as, step.path);
           (state.aggregatesTouched ??= new Map()).set(step.as, ag.name);
           break;
         }
@@ -1747,7 +1781,10 @@ class ContextValidator {
           }
           this.checkArgs(ag, op.name, op.parameters, step.args, [...step.path, "args"], state, info, el);
           for (const em of op.emits) state.produced.add(em.name);
-          if (Object.keys(op.changes).length) state.dirty.set(step.target, step.path);
+          if (Object.keys(op.changes).length) {
+            state.changed.add(step.target);
+            state.unsaved.set(step.target, step.path);
+          }
           (state.aggregatesTouched ??= new Map()).set(step.target, ag.name);
           break;
         }
@@ -1756,10 +1793,10 @@ class ContextValidator {
             this.bag.error("unknown-variable", `"${step.target}" is not a loaded or created aggregate`, step.path, { element: el });
             break;
           }
-          if (!state.dirty.has(step.target)) {
+          if (!state.changed.has(step.target)) {
             this.bag.info("save-unchanged", `"${step.target}" is saved without being changed`, step.path, { element: el });
           }
-          state.saved.add(step.target);
+          state.unsaved.delete(step.target);
           break;
         }
         case "publish": {
@@ -1788,6 +1825,10 @@ class ContextValidator {
           this.noteUsage(e, info);
           const a = cloneState(state);
           const b = cloneState(state);
+          if (e) {
+            narrowLocals(a, nullFacts(e, true));
+            narrowLocals(b, nullFacts(e, false));
+          }
           this.checkSteps(uc, step.then, a, info, returns, el);
           this.checkSteps(uc, step.else, b, info, returns, el);
           if (step.then.length === 0) this.bag.warning("empty-branch", "The then-branch is empty", [...step.path, "then"], { element: el });
@@ -1828,8 +1869,8 @@ class ContextValidator {
               returns.push({ type: e.type, path: step.path });
             }
           }
-          for (const [v, p] of state.dirty) {
-            if (!state.saved.has(v)) this.bag.warning("unsaved-change", `"${v}" is changed but not saved before return`, p, { element: el });
+          for (const [v, p] of state.unsaved) {
+            this.bag.warning("unsaved-change", `"${v}" is changed but not saved before return`, p, { element: el });
           }
           state.terminated = true;
           break;
@@ -1928,12 +1969,12 @@ class ContextValidator {
             if (typeof value !== "string" || !UUID_RE.test(value)) bad(`Expected a UUID string, got ${JSON.stringify(value)}`);
             return;
           case "DateTime":
-            if (typeof value !== "string" || !DATETIME_RE.test(value)) {
-              bad(`Expected an ISO-8601 date-time with UTC offset, got ${JSON.stringify(value)}`, 'e.g. "2026-01-01T10:00:00+00:00". A UTC offset is required so comparisons are unambiguous');
+            if (typeof value !== "string" || !isDateTime(value)) {
+              bad(`Expected a valid ISO-8601 date-time with UTC offset, got ${JSON.stringify(value)}`, 'e.g. "2026-01-01T10:00:00+00:00". A UTC offset is required so comparisons are unambiguous');
             }
             return;
           case "Date":
-            if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) bad(`Expected a date (YYYY-MM-DD), got ${JSON.stringify(value)}`);
+            if (typeof value !== "string" || !isDate(value)) bad(`Expected a valid date (YYYY-MM-DD), got ${JSON.stringify(value)}`);
             return;
         }
         return;
@@ -2132,8 +2173,10 @@ interface StepState {
   locals: Map<string, Type>;
   aggregates: Map<string, string>;
   produced: Set<string>;
-  dirty: Map<string, Path>;
-  saved: Set<string>;
+  /** Aggregate variables changed (created or invoked with changes) on this path. */
+  changed: Set<string>;
+  /** Aggregate variables changed since their last save on this path → where the change happened. */
+  unsaved: Map<string, Path>;
   terminated: boolean;
   /** Aggregate variables changed (created or invoked) so far → their aggregate type. */
   aggregatesTouched?: Map<string, string>;
@@ -2177,8 +2220,8 @@ function cloneState(s: StepState): StepState {
     locals: new Map(s.locals),
     aggregates: new Map(s.aggregates),
     produced: new Set(s.produced),
-    dirty: new Map(s.dirty),
-    saved: new Set(s.saved),
+    changed: new Set(s.changed),
+    unsaved: new Map(s.unsaved),
     terminated: s.terminated,
     aggregatesTouched: new Map(s.aggregatesTouched ?? []),
     declared: s.declared,
@@ -2195,11 +2238,24 @@ function mergeState(target: StepState, a: StepState, b: StepState): void {
   }
   const [first, ...rest] = live as [StepState, ...StepState[]];
   // Variables bound inside a branch are scoped to that branch.
+  target.unsaved = new Map();
   for (const s of live) {
-    for (const [v, p] of s.dirty) if (target.locals.has(v)) target.dirty.set(v, p);
+    for (const v of s.changed) if (target.locals.has(v)) target.changed.add(v);
+    for (const [v, p] of s.unsaved) if (target.locals.has(v) && !target.unsaved.has(v)) target.unsaved.set(v, p);
   }
   target.produced = new Set([...first.produced].filter((e) => rest.every((s) => s.produced.has(e))));
-  target.saved = new Set([...first.saved].filter((e) => rest.every((s) => s.saved.has(e))));
+  // A null check whose other branch returns or fails narrows the rest of the use case (`if x == null then fail`).
+  for (const [v, t] of target.locals) {
+    if (t.k === "optional" && live.every((s) => s.locals.get(v)?.k !== "optional")) target.locals.set(v, t.inner);
+  }
+}
+
+function narrowLocals(s: StepState, facts: string[]): void {
+  for (const f of facts) {
+    const name = /^local\.(\w+)$/.exec(f)?.[1];
+    const t = name === undefined ? undefined : s.locals.get(name);
+    if (t?.k === "optional") s.locals.set(name!, t.inner);
+  }
 }
 
 /**
@@ -2281,24 +2337,25 @@ function uniqSorted(xs: string[]): string[] {
 }
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DATETIME_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
-export function toSnake(s: string): string {
-  return s
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
-    .replace(/[^A-Za-z0-9]+/g, "_")
-    .toLowerCase()
-    .replace(/^_+|_+$/g, "");
+/** A real calendar day (`2026-02-30` is not), so a scenario fails here and not when the generated test parses it. */
+function isDate(s: string): boolean {
+  const m = DATE_RE.exec(s);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate();
 }
 
-export function pascal(s: string): string {
-  return s
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((w) => w[0]!.toUpperCase() + w.slice(1))
-    .join("");
+function isDateTime(s: string): boolean {
+  const m = DATETIME_RE.exec(s);
+  if (!m || !isDate(m[1]!)) return false;
+  const [h, mi, sec = "0", oh = "0", om = "0"] = m.slice(2);
+  return Number(h) < 24 && Number(mi) < 60 && Number(sec) < 60 && Number(oh) * 60 + Number(om) <= 14 * 60 && Number(om) < 60;
 }
+
+export { pascal, toSnake };
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -2321,13 +2378,34 @@ export function analyzeModel(model: ModelIR, parsed?: Pick<ParseResult, "locate"
   return { model, contexts: v.contexts, diagnostics: sortDiagnostics(diagnostics) };
 }
 
+/**
+ * Whether the reader's diagnostics leave a model too incomplete to analyse. An unknown key (a typo such as
+ * `descripton:`) is ignored by the reader, so the model is still complete and its semantic errors are worth showing.
+ * Other shape errors drop elements, and analysing the rest would cascade.
+ */
+export function blocksAnalysis(diagnostics: readonly Diagnostic[]): boolean {
+  return diagnostics.some((d) => d.severity === "error" && d.code !== "unknown-key");
+}
+
+/**
+ * The errors of `after` that `before` does not have, for refusing an edit that breaks the model. With `renamed`, an
+ * error that differs only by spelling the new name instead of the old one is not new.
+ */
+export function addedErrors(before: readonly Diagnostic[], after: readonly Diagnostic[], renamed?: { from: string; to: string }): Diagnostic[] {
+  const key = (d: Diagnostic, rename?: { from: string; to: string }) =>
+    `${d.code}\u0000${rename ? d.message.replace(new RegExp(`\\b${rename.to}\\b`, "g"), rename.from) : d.message}`;
+  const had = new Set(before.filter((d) => d.severity === "error").map((d) => key(d)));
+  return after.filter((d) => d.severity === "error" && !had.has(key(d, renamed)));
+}
+
 /** Parse + semantic validation. Same function is used by the CLI and the Web server. */
-export function validateModelText(text: string): ValidateResult {
+export function validateModelText(text: string): ValidateResult & { locate: ParseResult["locate"] } {
   const parsed = parseModel(text);
-  if (!parsed.model || parsed.diagnostics.some((d) => d.severity === "error")) {
-    return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false };
+  const locate = parsed.locate;
+  if (!parsed.model || blocksAnalysis(parsed.diagnostics)) {
+    return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false, locate };
   }
   const analysis = analyzeModel(parsed.model, parsed);
   const diagnostics = sortDiagnostics([...parsed.diagnostics, ...analysis.diagnostics]);
-  return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error") };
+  return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error"), locate };
 }

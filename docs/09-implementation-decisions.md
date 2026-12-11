@@ -67,6 +67,7 @@
 - FR-035 に従い、AI はワークスペース単位で既定オフ。オーナーだけが切り替えられ、監査ログに残す。オフのときは何も外部に送らない。
 - 予測・提案は検証してから見せる。予測はエラーを増やすものを捨て、提案は検証エラーがあれば一度だけ修正させ、残ったエラーは適用前に表示する。
 - 提案は差分として見せ、事実・推測・質問を分けて書かせる。確定するまでモデルは変わらない（プロダクト原則6：ツールが勝手に決めない）。
+- 提案の応答（`POST /api/projects/:id/assist/propose`）には `scope: { outside, sensitive }` を付ける（core の `proposalScope`）。`outside` は対象のコンテキスト・集約の外で変わった場所、`sensitive` はアクセスを決める場所（`security`・`authorize`・`tenancy`・`rate_limit`）の変更。差分に埋もれて見落とされないよう、差分とは別に出すため。AI の答えは core の `readProposalAnswer`・`placeSuggestions`・`facilitatorTurn` で読み、型で決めつけない（`yaml` が文字列でない答えは提案なしにする）。
 - 構造編集で YAML を書き直すとき、書式だけが変わる行（`{ name: x }` と `{name: x}` など）は元の行を残し、差分を最小にする。
 
 ## 7. ポリシーとコンテキストマップ（2026-09-27 追加）
@@ -83,11 +84,11 @@
 ## 8. ワークショップの進行と、ボードとモデルの同期（2026-09-28 追加）
 
 - ワークショップの段階は EventStorming の流れ（Big Picture → 時系列 → プロセス → 設計 → 境界）に合わせる。段階・タイマー・1人の票数はボードの JSON（`workshop`）に置き、同じボードを見る全員が同じ状態を見る。チェックは付箋の並びから自動で判定し、進行を止めない（次の段階へはいつでも進める）。
-- 投票・コメント・解決済み・ピボタル・レーン・サブドメインはボードのデータとして保存する（モデルの意味は変えない）。複数人が同時に投票すると、ボード全体の楽観排他で後から保存した人に衝突の確認が出る（同時編集の改善は別の課題）。
+- 投票・コメント・解決済み・ピボタル・レーン・サブドメインはボードのデータとして保存する（モデルの意味は変えない）。複数人が同時に投票したときの扱いは §13 の3方向マージに置き換えた（同じ付箋への票とコメントは両方の分を合わせる）。
 - モデル → ボードは、付箋のモデルでの名前（`codeName`）で結び付ける。名前が見つからない付箋は、結び付いていない同じ種類の要素を候補として示し、勝手には付け替えない。型の名前の一括変更（F2・詳細）は、モデルを保存したときだけボードに伝える（保存されなかった変更でボードが食い違わないように）。
 - モデルの要素をボードに置くときは、コンテキストの枠の中に「コマンド → 集約」と「コマンド → イベント」の矢印で並べる（`boardToModel` が読む形と同じにし、往復しても変わらないようにする）。
 - サブドメインの分類はモデルにも持つ（コンテキストの任意キー `subdomain`）。ボードからの反映は分類のないコンテキストにだけ入れ、違いは「モデル」タブで示してどちらに合わせるかを選ばせる。ポリシーも付箋の名前で結び付け、モデル → ボードでは「イベント → ポリシー → コマンド」の並びで置く。
-- ボードはプロジェクトに複数持てる（`project_boards`、既存のボードは「メイン」に移す）。旧 API（`/board`）はメインのボードを指す。
+- ボードはプロジェクトに複数持てる（`project_boards`、既存のボードは「メイン」に移す）。旧 API（`/board`）は削除した（Web は `/boards/:id` を使う）。
 - 画像はブラウザで描画した画面ではなく、ボードのデータから SVG を作る（依存を増やさず、どの環境でも同じ結果になるように）。PNG はその SVG を canvas に描いて作る。
 
 ## 9. draw.io の読み込みと書き出し（2026-09-29 追加）
@@ -113,21 +114,22 @@
 セキュリティ・QA レビューの指摘への対応。方針は「ひとりでローカルに使うときは今までどおり手間なく、ネットワークに出したら安全側」。
 
 - **待ち受け**: 既定は `127.0.0.1`。`DDD_HOST`（`HOST`）で変えられ、loopback 以外なら起動時に警告する。zsh はシェル変数 `HOST` を持つので `DDD_HOST` を優先する。
-- **アカウント**: パスワードは Bun.password（argon2id）でハッシュ化して `users.password_hash` に保存（マイグレーション 6）。8〜200 文字。存在しないユーザーでも固定のハッシュで照合して応答時間をそろえ、同じユーザー名への失敗が 15 分に 10 回を超えたら 429。登録は既定で開き、`DDD_REGISTRATION=closed` で止める（そのときは `bun run admin set-password` でアカウントを作る）。パスワードを変えると、その操作をしたセッション以外は終了する。
+- **アカウント**: パスワードは Bun.password（argon2id）でハッシュ化して `users.password_hash` に保存（マイグレーション 6）。8〜200 文字。存在しないユーザーでも固定のハッシュで照合して応答時間をそろえ、同じユーザー名と接続元アドレスの組への失敗が 15 分に 10 回を超えたら 429（2026-12 の監査で、ユーザー名だけで数えていたため他人が 10 回間違えると本人も締め出されていたのを直した。アカウント全体の上限 100 回は別に残す）。接続元アドレスごとに `/login` と `/register` の回数も制限する（トークンバケット、毎分 30・まとめて 30）。アドレスはソケットの相手で、`DDD_TRUST_PROXY=1` のときだけ `X-Forwarded-For` の最後の値（自分のプロキシが付けたもの）を使う。登録は loopback で待ち受けるときだけ既定で開き、それ以外は `DDD_REGISTRATION=open` を設定するまで閉じる（そのときは `bun run admin set-password` でアカウントを作る）。ユーザー名の規則は登録・ログイン・管理コマンド・認証プロキシで共通（英数字と `_ . @ + -`、100 文字まで。以前は管理コマンドで作ったメールアドレスの名前でログインできなかった）。パスワードを変えると、その操作をしたセッション以外は終了する。
 - **簡易ログインの規則**: `DDD_DEV_LOGIN=1` なら常に有効、`0` なら常に無効。未設定なら「このマシンだけから届く」かつ「パスワード付きアカウントが 1 つもない」ときだけ有効。「このマシンだけから届く」は、loopback で待ち受け、`DDD_ALLOWED_HOSTS` に loopback 以外の名前がなく（あれば同じマシンのリバースプロキシがネットワークから中継している）、`DDD_TRUSTED_USER_HEADER` も未設定で、さらに要求に `X-Forwarded-For`・`X-Forwarded-Host`・`X-Real-IP`・`Forwarded` が付いていないこと（`Host` を書き換えるプロキシ越しでも簡易ログインを使わせない）。初回起動は今までどおり名前だけで入れ、誰かがパスワードを設定・登録した時点で自動的に無効になる。パスワードのない既存ユーザーは、簡易ログインが有効な間に入ってメニューからパスワードを設定すれば、自分のアカウントとして引き継げる（現在のパスワードは不要）。簡易ログインが無効になったあとにパスワードのないユーザーが残った場合は、`bun run admin set-password <名前>` で設定するか、一時的に `DDD_DEV_LOGIN=1` で起動する。パスワードを持つアカウントは、簡易ログインが有効でも名前だけでは入れない。
 - **既存のセッション**: マイグレーション 6 で旧方式（名前だけ）のセッションをすべて消し、全員に新しい規則でログインし直してもらう。
 - **認証プロキシ**: `DDD_TRUSTED_USER_HEADER` を設定したときだけ、そのヘッダーの値（英数字と `_ . @ + -`、100 文字まで）をユーザー名として信頼し、初めての名前ならアカウントを作る。プロキシがクライアントからの同名ヘッダーを消し、サーバーにはプロキシ経由でしか届かないことが前提（起動時に注意を出す）。
 - **ユーザー一覧**: `GET /api/users` はログイン必須にし、簡易ログイン中は全員、それ以外は同じワークスペースの人だけを返す。ログイン画面は公開の `GET /api/auth/config`（簡易ログインの有無・登録の可否・プロキシ認証の有無、簡易ログイン中だけパスワードのないユーザー名）を使う。
-- **セッション**: 期限切れはログインのたびと 1 時間ごとに消す（`sessions(expires_at)` に索引）。`POST /api/logout-all` で自分のセッションをすべて終了する（メニューの「すべての端末からログアウト」）。トークンは 32 バイトの乱数。
+- **セッション**: 期限切れはログインのたびと 1 時間ごとに消す（`sessions(expires_at)` に索引）。`POST /api/logout-all` で自分のセッションをすべて終了する（メニューの「すべての端末からログアウト」）。トークンは 32 バイトの乱数で、データベースには SHA-256 だけを保存する（マイグレーション 10 で平文のセッションを消した）。SQLite は `busy_timeout = 5000` で開き、サーバーの動作中に `bun run admin` を実行しても "database is locked" にならない。
 - **DNS リバインディングと CSRF**: すべての要求で `Host` を許可リスト（`localhost`・`127.0.0.1`・`[::1]`・`DDD_ALLOWED_HOSTS`・具体的な `DDD_HOST`）と照合し、ほかは 421。更新系の API は、`Origin` があれば `Host` と一致すること（`Origin: null` や解釈できない値は 403。以前は 500 になっていた）、セッション Cookie かプロキシのヘッダーがあるのに `Origin` がなければ 403、本文があれば `Content-Type: application/json` 必須（HTML フォームは送れない。違えば 415）。Cookie を持たないクライアントには `Origin` を求めない。
-- **セキュリティヘッダー**: すべての応答に CSP（`script-src 'self'`。Vite のビルドはインライン script を出さない。CodeMirror が実行時に `<style>` を入れるため `style-src` に `'unsafe-inline'`、Google Fonts を許可、書き出しのため `img-src data: blob:`、`frame-ancestors 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` を付ける。`bun run start` はソースマップ（`*.map`）を配信しない（`DDD_SERVE_SOURCEMAPS=1` で配信）。静的ファイルの不正なパス（壊れた `%` エスケープ・NUL）は 400、dist の外は返さない。
+- **セキュリティヘッダー**: すべての応答に CSP（`script-src 'self'`。Vite のビルドはインライン script を出さない。CodeMirror が実行時に `<style>` を入れるため `style-src` に `'unsafe-inline'`。フォントは Web のビルドに同梱するので `style-src`・`font-src` はこのオリジン（と `data:`）だけで、ほかのオリジンを許可しない。書き出しのため `img-src data: blob:`、`frame-ancestors 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` を付ける。`bun run start` はソースマップ（`*.map`）を配信しない（`DDD_SERVE_SOURCEMAPS=1` で配信）。静的ファイルの不正なパス（壊れた `%` エスケープ・NUL）は 400、dist の外は返さない。
 - **本文の上限**: Bun の `maxRequestBodySize` を 4 MB にし、各 API は JSON を解析する前に大きさを確かめる（通常 64 KB、モデルを含む要求 約 1.25 MB、ボード 2 MB、レイアウト 1 MB）。レイアウトは 5000 件まで、値は `{x, y}` の数値だけを残す。ボードの保存と付箋の提案（`assist/board`）は同じ上限（2 MB・付箋 3000・枠 1000・矢印 10000）。
-- **式の深さ**: 式の字句が 2000 を超えるか、括弧・`not`・引数の入れ子が 64 段を超えたら普通の診断（`invalid-expression`）にする（30 万段の括弧で RangeError になっていた）。式の言語の拡張と衝突しないよう、変更は `expr.ts` の深さカウンタと字句数の確認だけにした。サーバーは検証を例外で落とさない包みで呼び、検証できないモデルは保存しない。プレビューは保存済みの版が生成で失敗しても 500 にせず、版ごとの生成結果をメモリにキャッシュする（版は変わらないので古くならない。最大 64 件）。
+- **エラー応答**: サーバーのエラーはすべて `{ error, code }`（必要なら `diagnostics`・`current_version`・`retry_after` などを足す）。`error` は英語の説明で、画面は `code` で分岐して日本語にする（文言を解析しない）。`code` は `not_logged_in`・`invalid_credentials`・`locked_out`・`forbidden`・`not_found`・`conflict`・`board_limit`・`board_count_limit`・`model_too_large`・`body_too_large`・`rate_limited`・`busy`・`ai_disabled`・`invalid_request`・`invalid_model`・`internal` のどれか（`packages/server/src/http.ts` の `ERROR_CODES`。`fail()` は型でこの一覧に縛られ、テストがすべての経路を確かめる）。
+- **式の深さ**: 式の字句が 2000 を超えるか、括弧・`not`・引数の入れ子が 64 段を超えたら普通の診断（`invalid-expression`）にする（30 万段の括弧で RangeError になっていた）。式の言語の拡張と衝突しないよう、変更は `expr.ts` の深さカウンタと字句数の確認だけにした。サーバーは検証を例外で落とさない包みで呼び、検証できないモデルは保存しない。プレビューは保存済みの版が生成で失敗しても 500 にせず、版ごとの生成結果をメモリにキャッシュする（版は変わらないので古くならない。最大 64 件）。アーキテクチャ図がコードの場所を引くための `GET /api/projects/:id/files?version=n` は `{ version, paths }`（生成されるファイルのパスだけ。内容・差分・前の版の生成はしない）を返す。
 - **生成先のパス**: `generation.src_dir` / `tests_dir` は `^[A-Za-z0-9_.-]+$` の区切りだけ（絶対パス・ドライブ文字・`~`・空・`.`・`..` は不可。`.` 単独は可）。ZIP を作るときもサーバー側で各エントリ名を同じ規則で確かめ、外れたものは入れない。
 - **付箋の提案の計算量**: 空き場所の探索を、付箋を格子に振り分けて近くだけ調べ、ふさいでいる付箋の先まで 40px 単位で一気に進む方式にした（位置は以前の 1 歩ずつの探索と同じ）。12 件そろったら打ち切る。3000 枚が一列に並んでも 100 ms 未満（以前は 1000 枚で 10 秒超）。
 - **draw.io の読み取り**: XML の読み取りを `indexOf` で前に進むだけの方式にした（閉じていないコメント・`<?`・CDATA・タグで二乗になっていた）。入れ子は 256 段まで、走査は再帰しない。入力は 20 MB まで、圧縮ページの展開は 1 ファイル合計 20 MB まで（fflate のストリーム展開で途中で止める）。ページあたりのセルは 50000 まで。補完の末尾一致の正規表現は値の末尾 256 文字だけに使う（40 KB の値で 0.9 秒かかっていた）。
 - **AI の費用**: AI をオンにできるのはサーバーの運用者が許可した人だけ（`DDD_AI_ADMINS` のユーザー、または `DDD_AI_WORKSPACES` のワークスペースのオーナー）。どちらも未設定なら、このマシンだけから届くとき（簡易ログインと同じ判定。プロキシ経由の要求ではオンにできない）は最初に作られたユーザー、それ以外では誰も（ひとりで使うときは今までどおり自分でオンにできる）。オンにした人を `workspaces.ai_enabled_by` に記録し（マイグレーション 7。既にオンのワークスペースは最初のオーナーで埋める）、使うたびにその人がまだ許可されているかを確かめる。メンバーであることでは許可しない（オーナーは本人の同意なしに誰でもメンバーに追加できるため）。1 人あたりの呼び出しはトークンバケット（既定 毎分 30・まとめて 10、超えたら 429 と `Retry-After`）、ローカル CLI の待ち行列は 8 件まで（あふれたら 429）。`context`・`aggregate` は 200 文字、`instruction` は 2000 文字（ボードは 500）を超えたら 413（以前は黙って切り詰めていた）。
-- **CLI の環境**: 子プロセスにはサーバーの環境をそのまま渡さず、PATH・HOME・USER・ロケール・TMPDIR・プロキシと CA の設定、その CLI の認証情報（Claude Code: `ANTHROPIC_*`・`CLAUDE_CODE_OAUTH_TOKEN`・`CLAUDE_CONFIG_DIR`・Bedrock/Vertex の変数、Codex: `OPENAI_API_KEY`・`OPENAI_BASE_URL`・`CODEX_HOME`）と `DDD_AI_PASS_ENV` に書いた名前だけを渡す。Codex は `--ignore-user-config --ignore-rules` で起動し、`~/.codex/config.toml`（MCP サーバー・プロファイル・通知フック）と execpolicy の規則を読まない。認証は `CODEX_HOME`（既定 `~/.codex`）のまま使える（codex-cli 0.160 で確認。`-c mcp_servers={}` は既存の定義と合成されて消せないため使わない）。独自のモデルプロバイダを config.toml に書いている場合は `DDD_CODEX_USER_CONFIG=1`。Claude Code はこれまでどおり `--strict-mcp-config --setting-sources= --tools=`。
+- **CLI の環境**: 子プロセスにはサーバーの環境をそのまま渡さず、PATH・HOME・USER・ロケール・TMPDIR・プロキシと CA の設定、その CLI の認証情報（Claude Code: `ANTHROPIC_*`・`CLAUDE_CODE_OAUTH_TOKEN`・`CLAUDE_CONFIG_DIR`・Bedrock/Vertex の変数、Codex: `OPENAI_API_KEY`・`OPENAI_BASE_URL`・`CODEX_HOME`）と `DDD_AI_PASS_ENV` に書いた名前だけを渡す。Codex は `--ignore-user-config --ignore-rules` で起動し、`~/.codex/config.toml`（MCP サーバー・プロファイル・通知フック）と execpolicy の規則を読まない。認証は `CODEX_HOME`（既定 `~/.codex`）のまま使える（codex-cli 0.160 で確認。`-c mcp_servers={}` は既存の定義と合成されて消せないため使わない）。独自のモデルプロバイダを config.toml に書いている場合は `DDD_CODEX_USER_CONFIG=1`。Claude Code はこれまでどおり `--strict-mcp-config --setting-sources= --tools=`。システムプロンプトは引数ではなくファイル（`--system-prompt-file`）で渡す（DSL の説明だけで約 90 KB あり、Linux の 1 引数の上限 128 KiB に近づいていた）。Claude Code はログイン中のアカウントのメールアドレスとマシンの情報をどのフラグでもモデルに渡す（2.1.341 で確認。`--bare` は止めるが OAuth のログインを使えない）ため、起動時に `claude auth status --json` でアドレスを読み、`DDD_AI_REDACT` の文字列とあわせて AI の答えから消す。CLI の子プロセスは、時間切れと中断で TERM、5 秒後に KILL を送り、出力は 1 本あたり 8 MB で打ち切る（TERM を無視する CLI や出力を握った孫プロセスで実行枠が戻らなくなっていた）。ワークスペースの AI がオンのとき、AI の提供元を変えられるのも AI をオンにできる人だけ（以前は別のオーナーが別の契約に切り替えられた）。
 - **残る制限**: 多要素認証・パスワード再設定メールはない。失敗回数の制限とレート制限はプロセス内のメモリで数える（再起動で戻る。複数プロセス構成は想定しない）。`Host` の照合はプロキシが `Host` を保つことが前提。
 
 ## 12. 式の拡張（算術・時間・コレクション, 2026-10-03）
@@ -145,13 +147,15 @@ EC の試行（明細つきの注文・Money・返金・期限）で、合計・
 - **YAML**: `lines: []` は YAML ではリストになるので、式の位置のリストはリスト式として読む（`[]` に引用符が要らない）。フロー形式 `{ ... }` の中では `,` が区切りになるため、引数が2つ以上ある呼び出しはブロック形式で書く（docs/10 に明記）。
 - **予約名**: 組み込み関数名は Extension point の名前にできない。`len` `sum` `min` `max` `any` `all` `tuple` `item_` は引数・Use case の変数にできない（生成コードの Python 組み込みを隠すため）。`command` `emitted` `after_commit` `self` は Use case の変数にできない。
 - **テスト**: 生成器のフィクスチャ `packages/generator/test/fixtures/ordering.ddd.yaml`（注文・明細・Money・割引・期限・返金）を追加し、生成した Python が pytest と mypy --strict を通ることを確かめる。
-- **既知の制限**: 集約シナリオの `then.state` で Entity のリストを比べると識別子だけで比べる（数量の変更はイベントのペイロードなどで確かめる）。Web の手順の一覧（packages/web）はまだ `let` を表示しない。ルールの適用箇所の一覧（usage）は `let` の値の中のガード呼び出しを数えない。
+- **既知の制限**: 集約シナリオの `then.state` で Entity のリストを比べると識別子だけで比べる（数量の変更はイベントのペイロードなどで確かめる）。Web の手順の一覧（packages/web）はまだ `let` を表示しない。
 
 ## 13. データ保全（2026-10-03 追加）
 
-- ボードの衝突（409）は利用者に二択を迫らず、前回保存した版を基準にした3方向マージで解決する。要素は id ごとに「変えた側を採る」、両方が同じ要素を違う内容に変えたときだけ自分の版を残して知らせる。投票は人ごとの票の増減、コメントは id の集合として合わせる。マージ後は内容が変わらなくても必ず保存し直す。
-- ボードの保存は失敗したら指数的に間隔を空けて再試行し（2秒〜30秒）、失敗をツールバーに表示する。アンマウント時は自動保存を待たずに保存し、未保存のままページを離れるときはブラウザの確認を出す。
-- モデルの未保存の変更は `localStorage`（`ddd.draft.<プロジェクト>`）に元の版番号と一緒に残し、次に開いたときに復元を提案する。元の版より新しい版がある場合は、元の版番号で保存させて通常の衝突確認（差分）に回す。保存が成功するか、編集が保存済みの内容と同じに戻ったら消す。
+- ボードの衝突（409）は利用者に二択を迫らず、前回保存した版を基準にした3方向マージで解決する。要素は id ごとに「変えた側を採る」、両方が同じ要素を違う内容に変えたときだけ自分の版を残して知らせる。投票は人ごとの票の増減、コメントは id の集合として合わせる。マージ結果が相手の版と違えば（自分の変更が残っていれば）すぐ保存し直す。
+- ボードの保存は、通信の失敗・429・5xx のときだけ指数的に間隔を空けて再試行し（2秒〜30秒、6回まで）、失敗をツールバーに表示する。401・403・413・400 などは再試行しない（やり直しても通らない）。アンマウント時は自動保存を待たずに保存し、未保存のままページを離れるときはブラウザの確認を出す。
+- 保存・取得・マージは React の外の1つの仕組み（`packages/web/src/lib/sync.ts` の `DocSync`）にまとめ、モデル・ボード・図の配置・アーキテクチャ図の配置が同じものを使う。以前は3つの画面がそれぞれ保存・ポーリング・マージを手で書いていて、描画のときにしか更新されない ref を共有していたため、アンマウント後の 409 の無限再試行、ポーリングが取得中の編集を上書きする、自分の保存どうしの衝突、Ctrl+S 連打での偽の衝突が起きた。`DocSync` は、サーバーの最新の版（`base`）と画面の内容（`local`）を自分で持ち、保存は同時に1つだけ（保存中の編集は終わってから続けて送る）、409 はマージ（ボード・配置）か利用者への確認（モデル）、ポーリングは取得中に編集や保存が始まったら結果を捨てる、最後の画面が離れたらポーリングを止めて未保存分をすぐ保存する。プロジェクトごとの `ProjectSession`（`projectSession.ts`）がページを閉じるまでこれらを持つので、画面を離れても、ログインし直しても未保存の変更は残る（明示的にログアウトしたときは捨てる）。テストは偽の API と偽のタイマーで振る舞いを確かめる（`packages/web/test/sync.test.ts`）。
+- 401 はどの API 呼び出しでも `ddd:unauthorized` イベントを出し、App がログイン画面に戻す。
+- モデルの未保存の変更は `localStorage`（`ddd.draft.<プロジェクト>`）に元の版番号と一緒に残し、次に開いたときに復元を提案する。元の版より新しい版がある場合は、元の版番号で保存させて通常の衝突確認（差分）に回す（画面に出す版番号はサーバーの最新のまま。保存のときだけ元の版番号を使う）。保存が成功するか、編集が保存済みの内容と同じに戻ったら消す。
 
 ## 14. TypeScript（Zod）の生成（2026-10-03）
 
@@ -161,7 +165,7 @@ EC の試行（明細つきの注文・Money・返金・期限）で、合計・
 - **配置**: `src/<package>/generated/` の下に `runtime.ts`（共通の基底・スキーマ・ポート）、`adapters.ts`、`testing.ts`（共通のテストダブル）、`index.ts`（runtime とコンテキストごとの名前空間）、`<context>/domain/*.ts`・`application/*.ts`・`testing.ts`・`index.ts`・`README.md`。ファイル名とディレクトリは kebab-case（`cleaning-staff/domain/value-objects.ts`）、import は `.js` 付きの相対パス（NodeNext でも bundler でも解決できる）。生成テストは `tests/generated/<context>-<name>.test.ts`（plan.ts の stale テスト削除がそのまま働く）。初回だけ `package.json`・`tsconfig.json`・`src/<package>/index.ts`・`extensions/<context>/{extensions,translators}.ts` を作る。ヘッダー・マニフェスト・`ddd.lock`・手編集の検知は Python と同じ。plan.ts に変えたのは破壊的変更の検出だけ（`.ts` の export とクラスの公開メンバーの引数を比べる）。
 - **型の表現**: Value Object・コマンド・イベントは Zod スキーマと推論型（凍結したただのオブジェクト）。構造で比べる値なのでクラスにしない。Entity・Aggregate はクラス（`readonly`・`Object.freeze`・private コンストラクタ）。識別子で比べる、操作とガードをメソッドとして持つ、`instanceof` で Entity を見分けられる（`equals` と `remove` が識別子で比べるため）ことが理由。構築は `X.from(input)`（スキーマで検証してから construct の Invariant）。名前を `from` にしたのは、Python の予約語なのでモデルの操作・ファクトリ名（`create` など）と決してぶつからないため。Value Object は利用者の名前を持たないので `create` / `parse` にした。Entity のフィールドは `X.schema`（インスタンスだけを受け付ける。作るのは `X.from`）。
 - **値の型**: Decimal は decimal.js（`Decimal.clone({ precision: 28, rounding: ROUND_HALF_EVEN })` で Python の既定の decimal と同じ精度・丸め。`round()` は `ROUND_HALF_UP`）。入力は文字列・数値・Decimal、`max_digits`・`decimal_places` は Pydantic と同じく末尾の0を数えない。UUID は `z.guid()` で検査し小文字に正規化したブランド付き文字列。`z.uuid()` は RFC 9562 の version / variant まで検査し、モデルの検証と Python の `uuid.UUID` が受け付ける `00000000-0000-0000-0000-000000000001` のような値を拒むため使わない。`Ref[X]` と Aggregate / Entity の UUID の識別子は `Id<"X">`（UUID のサブタイプ。UUID から渡すところは生成コードが `as Id<"X">` を書く）。DateTime は `Instant`（UTC に正規化したミリ秒付きの ISO 8601 文字列 `2026-01-08T10:00:00.000Z` のブランド付き文字列。入力は `z.iso.datetime({ offset: true })` の文字列か `Date`。2026-10-03 に `Date` から変更, §17）、Date は `LocalDate`（ISO の日付文字列のブランド付き文字列）。どちらも文字列のまま `===` と `<` で比べられる。Duration はミリ秒の number。Integer は `z.number().int()`（安全な整数の範囲）。
-- **式**: 演算子は型で出し分ける。Decimal の算術・比較は decimal.js のメソッド（`a.plus(b)`、`a.lt(b)`。Integer は `new Decimal(x)`、`Integer / Integer` も Decimal）、DateTime・Date は正規化した文字列なので `===` / `<` などでそのまま比べ（§17）、時間の計算は runtime の `addDuration` / `subtractDuration` / `durationBetween` / `addDays` など、Value Object・リスト・null になりうる Decimal・異なる Aggregate の ID の `==` は runtime の `equals`（Entity は識別子で比べる）。JavaScript の `!` は比較より強く結びつくので `not` は常に括弧でくくる（`!(a === b)`）。コレクション関数は `item` を引数にするコールバック（`xs.some((item) => …)`、`sumDecimals(xs, (item) => …)`）。null 確認で絞り込んだ省略可能なフィールドをコールバックの中で使うときは `!` を付ける（TypeScript はクロージャに絞り込みを持ち込まないため）。
+- **式**: 演算子は型で出し分ける。Decimal の算術・比較は decimal.js のメソッド（`a.plus(b)`、`a.lt(b)`。Integer は `new Decimal(x)`。`/` はランタイムの `divide(a, b)` で、`Integer / Integer` も Decimal、0 で割ると ConstraintViolation）、DateTime・Date は正規化した文字列なので `===` / `<` などでそのまま比べ（§17）、時間の計算は runtime の `addDuration` / `subtractDuration` / `durationBetween` / `addDays` など、Value Object・リスト・null になりうる Decimal・異なる Aggregate の ID の `==` は runtime の `equals`（Entity は識別子で比べる）。JavaScript の `!` は比較より強く結びつくので `not` は常に括弧でくくる（`!(a === b)`）。コレクション関数は `item` を引数にするコールバック（`xs.some((item) => …)`、`sumDecimals(xs, (item) => …)`）。null 確認で絞り込んだ省略可能なフィールドをコールバックの中で使うときは `!` を付ける（TypeScript はクロージャに絞り込みを持ち込まないため）。
 - **名前**: フィールド・引数・メソッドは camelCase（`_` の後が英字なら大文字にし、それ以外の `_` は残すので、2つのモデル名が同じ名前になることはない）。予約語や生成コードが同じスコープで使う名前（`args` `aggregate` `events` `days` `equals` など）と同じ引数・変数には `_` を付ける。生成コードが同じモジュールで使う型名（`Map` `Promise` `Error` `Record`、`Id` `Instant` `LocalDate` `Entity`、`OrderInput` `EmailAddressSchema` `OrderingEvent` など）とフィールド名 `constructor` は、target が typescript のときだけ `reserved-name` にした（2026-10-03 に `Omit` `ErrorOptions`、`<Event>Schema` `<Ctx>EventSchema`、イベントフィールド `type` を追加。§16。`Instant` `InstantSchema` `LocalDateSchema` を追加。§17）。Python の命名規則（予約語など）は target によらず適用する（target を切り替えても同じモデルが通るように）。
 - **非同期とポート**: Use case は `async execute(command)`。Repository・UnitOfWork・EventPublisher・IdempotencyStore・Extension point は `Awaitable<T>`（同期でも Promise でも実装できる。テストの In-memory 実装は同期）。Clock と IdGenerator は同期。共通のポートは runtime.ts で一度だけ定義し、各コンテキストの ports.ts から再エクスポートする。コンストラクタは必要なポートだけを `deps` オブジェクトで受け取る（Python のキーワード専用引数と同じ規則）。
 - **イベント**（2026-10-03 に strict スキーマ・`parse`・判別共用体を追加。§16）: `type` を `"<Context>.<Event>"` にした。`subscriptions()` と `dispatch()` は `type` で引くので、2つのコンテキストが同じ名前のイベントを持っても1つのバスで混ざらない（Python はクラスで引くので問題にならなかった）。イベントは `X.create(payload)` で作り（Zod で検証して凍結）、`X.is(event)` が型ガード。
@@ -169,8 +173,9 @@ EC の試行（明細つきの注文・Money・返金・期限）で、合計・
 - **生成テスト**: シナリオ・導出した違反値・冪等性・ポリシーは Python と同じ内容。テスト名はシナリオ名（導出テストは `invariant_<owner>_<rule>`）。README の「Tested by」もこの名前で書く。期待値の比較は `plain(...)`（Decimal は正規化した文字列、日時は ISO 文字列、Entity は識別子）。ブランド付きの値は `expect(String(x)).toBe(...)`（`bun:test` の `toBe` は実際の値の型で引数を型付けするため）。シナリオの値はスキーマの入力としてそのまま書く（`X.from({ placedAt: "2026-…", total: "12.50" })`）。
 - **整形**（2026-10-03 に Prettier の出力と一致させる方式へ置き換えた。演算子は行末、引数リストの末尾カンマなど。§16）: 1行100文字以内（1つの名前だけの import / export 行は除く）。折り返しは括弧の中だけ。`return` / `throw` の直後や `=>` の前では改行しない（自動セミコロン挿入で `return` が `undefined` を返すなど、Python のタプル化と同じ種類の「ルールが黙って消える」不具合になるため）。長い真偽値は `return (` のように開き括弧を同じ行に置いてから演算子の前で折る。1つのオブジェクト引数は `f({` … `})` とくっつける。
 - **生成器のテスト**（`packages/generator/test/typescript.test.ts`）: 式の出力の単体テスト、TypeScript の例の golden test と決定性、plan（手編集・stale・破壊的変更）、検証と補完。「生成した TypeScript が実際に動く」テストは、zod・decimal.js・typescript・vitest・型定義を依存の版の hash ごとの一時ディレクトリに一度だけ `bun install` し、サンプル・kitchen-sink・context-map・ordering・long-rules を `test_runner: bun` で生成して `tsc` と `bun test` を通す（速いので）。サンプルは vitest でも実行する。さらに Invariant の `throw` をすべて無効にして導出テストを実行し、すべて失敗することを確かめる（検査が消えたらテストが気づく）。インストールできなければ理由を表示して skip する（`DDD_SKIP_TS_RUN=1` で明示的に skip）。
+- **両ターゲットで共有する部分**（2026-12）: 言語に依らない部分（生成テストのサンプル値と「別の値」、要件・手順・関係の説明文、依存順の並べ替え、認可の判定）は `packages/generator/src/shared.ts` に置き、各ターゲットは結果を自分の構文で書くだけにした。以前は同じ関数を両方にコピーしていて食い違い、Python の「別のパラメータでカーソルを使い回す」テストがシナリオと同じ日時・UUID を渡すことがあった。
 - **例**: `examples/cleaning-platform-ts/`（同じドメイン、生成物・顧客の拡張・手書きテストを含む）と `bun run verify:example:ts`（`diff --check` → `bun install` → `tsc --noEmit` → vitest）。ルートの `bunfig.toml` で `bun test` の対象を `packages/` に限った（例の生成テストは各例のランナーと依存で動かす）。
-- **既知の制限・Python との違い**: DateTime の精度はミリ秒（Python はマイクロ秒。細かい桁は切り捨てる）で、年は UTC で 0001〜9999（§17）。文字列の長さ（`min_length` / `max_length` / `length()`）は UTF-16 の単位で数える（Python はコードポイント。絵文字などで差が出る）。`pattern` は JavaScript の正規表現として解釈する（どちらも部分一致）。Decimal は末尾の0を付けずに文字列にする（`"2.5"`。値としては等しい）。Python の lax モードのような型の変換（`"1"` を Integer にする）はしない。破壊的変更の検出は行単位の簡易な解析で、型の変更までは見ない。Web の生成プレビューは TypeScript のファイルもそのまま表示する（Python と同じく構文の色付けはない）。scaffold の `package.json` は `typescript@^7`（このリポジトリと同じ版）を指定する。
+- **既知の制限・Python との違い**: DateTime の精度はミリ秒（Python はマイクロ秒。細かい桁は切り捨てる）で、年は UTC で 0001〜9999（§17）。文字列の長さ（`min_length` / `max_length` / `length()`）は Python・Z3 の証明と同じくコードポイントで数える（Zod 4 の文字列の `min` / `max` はコードポイント。`length()` は `[...s].length` と生成する。2026-12 までは `s.length` で UTF-16 の単位を数え、絵文字2つが長さ4になって証明済みの不変条件と食い違っていた）。`pattern` は JavaScript の正規表現として解釈する（どちらも部分一致）。モデルの `/` は両ターゲットともランタイムの `divide()` で Decimal として割り、割る数が 0 なら `ConstraintViolation`（Z3 の証明と同じ扱い。以前は TypeScript が Infinity・NaN になって比較を素通りし、Python は宣言していない `DivisionByZero` を出していた）。Decimal は末尾の0を付けずに文字列にする（`"2.5"`。値としては等しい）。Python の lax モードのような型の変換（`"1"` を Integer にする）はしない。破壊的変更の検出は行単位の簡易な解析で、型の変更までは見ない。Web の生成プレビューは TypeScript のファイルもそのまま表示する（Python と同じく構文の色付けはない）。scaffold の `package.json` は `typescript@^7`（このリポジトリと同じ版）を指定する。
 
 ## 15. 生成コードのベストプラクティス（Python / Pydantic, 2026-10-03）
 
@@ -291,6 +296,7 @@ EC の試行（明細つきの注文・Money・返金・期限）で、合計・
 ### 整形と lint の保証の範囲
 
 - `format.ts` は Prettier 3 の印字器（`printDocToString` / `fits` / `propagateBreaks`）と、生成コードが使う構文の印字規則（引数の最後の展開、メンバーチェーン、二項演算の連鎖、アロー関数、代入のレイアウト、シグネチャ、型エイリアス、括弧の要否）を移植したもの。生成器は同期・依存なしの純関数のままにしたいので Prettier 自体は呼ばない（Prettier の API は非同期）。100文字に収まる行は emitter が最初から Prettier の形で書き、収まらない行だけを印字し直す。東アジアの文字は Prettier と同じく2桁に数える。
+- 2026-12 に本物の Prettier（`prettier/standalone`）へ置き換えるかを測った。例の72ファイルで Prettier 3 は1ファイルも変えない（出力はすでにバイト単位で一致）。置き換えると `generate()` が非同期になり、CLI・サーバーと生成器の6つのテストファイルの呼び出しがすべて変わり、生成器が Prettier（約 8 MB）に依存する。利用者に見える差がないので `format.ts` を残し、run suite の `prettier --check`（15モデル）を一致の保証にする。テンプレートの行（`templates/*.txt`）は `format.ts` を通らない。
 - 保証は「実行テストの7モデル（サンプル・kitchen-sink・context-map・ordering・long-rules・ボードから反映したモデル・提案シナリオ付きサンプル）で本物の `prettier --check` が通る」ことで、任意のモデルで一致することまでは証明していない（ずれたら生成テストのように run suite のモデルを足して直す）。README の表は Prettier が列を揃えるが、生成物の Markdown は対象外にした。
 - lint は typescript-eslint の strict-type-checked に、未使用の引数を `_` で示す一般的な設定（`argsIgnorePattern: "^_"`、TypeScript の `noUnusedParameters` と同じ約束）だけを足して実行する。`_command`（どの手順もコマンドを読まない Use case）と `_event`（イベントから何も取らないポリシー）のため。typescript-eslint は TypeScript 7 の API（7.1 まで未提供, [TS 7.0](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)）を使えないので、run suite は TypeScript ~6.0 を別のキャッシュに入れて lint する。
 - 生成テストの JSON 往復は Entity を含まないイベントと、Entity のフィールドを持たない Aggregate だけ（Entity のフィールドはインスタンスだけを受け付けるスキーマなので JSON から戻せない）。Aggregate は §17 で `X.from(JSON.parse(JSON.stringify(x)))` で戻せるようになったので、シナリオで保存された Aggregate を確かめる。Entity を含む Aggregate の永続化の形は Repository のアダプタの責務のまま。
@@ -393,7 +399,7 @@ TypeScript target に、オプトインの HTTP API を足した（`generation.t
 - **一覧のクエリ**（2026-10-06 に解消）: §19 で DSL に `queries:` を足し、`infiniteQueryOptions`（キーは `[{ …, kind: "list", query, params }]` で `lists()` の下）、`GET <base>/<context>/queries/<query>?…` の契約、リーダーのポートを生成するようになった。モデルにない一覧は、これまでどおり `[{ ...queries.<context>.<aggregate>.lists()[0], filters }]` と手で書けば無効化に乗る。
 - **ポリシー経由の変更は無効化しない**: コミット後に別のコンテキストで起きる変更は結果整合で、ミューテーションの完了時にはまだ起きていないことがある。
 - **Entity を入力に持つコマンド**: Entity のスキーマはインスタンスしか受け付けないので、JSON から組み立てられない（今のモデルには例がない）。
-- **認証・レート制限・本文の大きさの制限・CORS** はホストの責務。
+- **認証・レート制限・CORS** はホストの責務。本文は生成したハンドラが読むので、ハンドラが `application/json` だけを受け（415）、`maxBodyBytes`（既定 1 MiB）で大きさを制限する（413。2026-12 に追加。以前は `request.text()` で何でも読み、`text/plain` のフォームが Use case まで届き、数十 MB の本文でメモリを使い切った）。
 
 ## 19. 読み取り: 一覧・trigram 検索・トークン方式のページング（2026-10-06）
 
@@ -452,7 +458,6 @@ TypeScript target に、オプトインの HTTP API を足した（`generation.t
 - trigram と非 ASCII: 単語の区切りと `lower()` はデータベースのロケールに従う。日本語のように分かち書きしない言語には向かない（pg_bigm や全文検索を検討）。インメモリの実装は Unicode の文字・数字を単語とする。
 - `%` の絞り込みは `pg_trgm.similarity_threshold` が `min_similarity` 以下であることに依存する（既定のままなら正しい。DDL のコメントに明記）。
 - マイグレーションは生成しない（望ましいスキーマだけ）。
-- Python の PostgreSQL のコードは psycopg の実物では動かしていない（mypy と偽の接続のテスト。SQL の文は TypeScript と同じで、PGlite で確かめた）。
 - psycopg の準備済みの文（5回目から）は汎用の計画になりうる（docs/05 §9 の注意）。
 
 ## 20. 認証・認可・レート制限の生成（2026-10-06）
@@ -501,7 +506,7 @@ TypeScript target に、オプトインの HTTP API を足した（`generation.t
 - `allow_if` で読めるのは入力と先頭の `load` だけ。途中の計算（`let`）や複数の Aggregate の関係を使う認可は、`if` + `fail` の手順で書く（その場合は認可より前に動く手順があることになるので、読み込むだけにする）。
 - 一覧（クエリ）の行の認可は `where` の `principal:`（呼び出し元の id かクレームとの比較）だけで、任意の式はない（§21）。
 - レート制限はエンドポイントごとで、複数のエンドポイントをまとめた「API 全体で1分に600回」は生成しない（ハンドラの前のミドルウェアで足す）。`InMemoryRateLimitStore` は1プロセス用で、複数のインスタンスでは共有のストアを実装する必要がある。
-- トークンの失効（ログアウト、`jti` の拒否リスト）とリフレッシュは扱わない（短い `exp` と ID プロバイダーに任せる）。CORS と本文の大きさの制限もホストの責務のまま。
+- トークンの失効（ログアウト、`jti` の拒否リスト）とリフレッシュは扱わない（短い `exp` と ID プロバイダーに任せる）。CORS もホストの責務のまま（本文の種類と大きさは §18 のとおりハンドラが確かめる）。
 - 既存のモデルに `security` を足すと、`execute` の引数が増える（破壊的変更。`ddd diff` が示す）。
 
 ## 21. クエリの認可（2026-10-06）
@@ -571,7 +576,7 @@ security:
   - `authorize: public` でテナントのデータに触れるとエラー（`tenant-required`: principal がなければテナントもない）。ポリシーが動かす内部の Use case はテナントの文脈を受け取る。共有データのイベントからテナントのデータに触れる Use case を動かすポリシーは `policy-without-tenant`。
   - 共有の Aggregate がテナントの Aggregate を `Ref` で参照するとエラー（`global-references-tenant`）。テナントの Aggregate 同士の `Ref` は同じテナントを指すことを実行時に保証する: 参照先はテナントに縛られたリポジトリで読むので、別テナントの ID は「見つからない」になる。
 - **権限の判定**: `authorize: { permissions: [...] }`（`roles` と any-of、`allow_if` も書ける）。ロールの閉包と権限は生成時に解決して凍結したマップにし、実行時はマップを引くだけ（設定ファイルやデータベースから読まない: 権限はモデルとコードレビューで決まる）。`has_role` は継承を見る（admin は `has_role(staff)` を満たす: RBAC1 の「上位のロールは下位のロールでもある」）。`has_permission(principal, invitation.read)` は操作のスコープのロールで判定する（テナントの中ならテナントのロール、cross_tenant ならプラットフォームのロール、共有データならどちらか）。リスト形式の `roles` は継承も権限もない平らなロールとして今までどおり（権限を書くと `unknown-permission`）。
-- **リポジトリはテナントを毎回の引数に**（`get(tenant, id)` / `save(tenant, aggregate)`）。「作業単位ごとにテナントを持たせて作る」方式と比べた: 生成する Use case は依存をコンストラクタで受け取って使い回すので、テナントを構築時に縛ると、DI の配線の誤り（シングルトンのリポジトリ）が黙って別テナントのデータを読む事故になる。毎回の引数なら型が渡し忘れを防ぎ、古いテナントが残る状態がない。Use case は `authorizeInTenant` が保証した `principal.tenantId`（cross_tenant ではコマンドの `tenantId`、内部の Use case では `context.tenantId`）だけを渡す。`get` は別テナントの行に null（存在を漏らさない: `not_found` / 404）、`save` は集約の `tenantId` が違えば `TenantMismatch`（プログラムの誤りなので HTTP にはマップしない = 500）。インメモリのリポジトリも同じ意味論（別テナントが使っている ID の保存も拒否）。
+- **リポジトリはテナントを毎回の引数に**（`get(tenant, id)` / `save(tenant, aggregate)`）。「作業単位ごとにテナントを持たせて作る」方式と比べた: 生成する Use case は依存をコンストラクタで受け取って使い回すので、テナントを構築時に縛ると、DI の配線の誤り（シングルトンのリポジトリ）が黙って別テナントのデータを読む事故になる。毎回の引数なら型が渡し忘れを防ぎ、古いテナントが残る状態がない。Use case は `authorizeInTenant` が保証した `principal.tenantId`（cross_tenant ではコマンドの `tenantId`、内部の Use case では `context.tenantId`）だけを渡す。`get` は別テナントの行に null（存在を漏らさない: `not_found` / 404）、`save` は集約の `tenantId` が違えば `TenantMismatch`（プログラムの誤りなので `DomainError` ではなく `Error` を継ぐ。Python では `Exception`。HTTP では 500、Connect では `internal` で `onError` に渡る。以前は `DomainError` だったため 422 とメッセージがクライアントに返っていた）。インメモリのリポジトリも同じ意味論で、テーブルと同じく (テナント, ID) をキーにするので、別テナントが同じ ID を使える。
 - **Aggregate とイベントのテナント**: テナントの Aggregate は暗黙の不変フィールド `tenantId` / `tenant_id` を持つ。ファクトリが Use case のテナントで作り、操作の `#with` / `_replace` の型から外して変えられないようにした。テナントの Aggregate が出すイベントは `tenantId` を運び、ポリシーはイベントのテナントで内部の Use case を動かす（`execute(command, { tenantId: event.tenantId })`）。1つのイベントをテナントと共有の両方の Aggregate が出すとエラー（`mixed-event-tenancy`）。
 - **冪等性キー**: テナントの中なら `"<tenant>:<principal>:<key>"`、cross_tenant ならコマンドのテナント、内部の Use case なら `"<tenant>:<key>"`。同じキーでも別テナントなら別の要求。
 - **クエリ**: テナントの Aggregate のクエリはいつも `tenant_id = $n` を WHERE の先頭に置く（省略可能なパラメータの `IS NULL OR` は付けない）。カーソルの指紋に `QueryScope.tenant` を入れ、別テナントでは `InvalidCursor`。インメモリのリーダーも同じ条件（テナントのない要求は1行も返さない）。並び順のインデックスは `tenant_id` が先頭。
@@ -579,7 +584,7 @@ security:
 - **`rls: on | off`**: `off` では DDL に `ENABLE` / `FORCE` / ポリシーを出さず、リポジトリとリーダーは `set_config` を呼ばない（トランザクションの要件もない）。文の `tenant_id` の条件は同じ。`off` を選ぶのは、アプリのロールを所有者でも BYPASSRLS でもないロールにできない環境（一部のマネージド DB・ORM のマイグレーション用ロールで接続する構成など: そこでは RLS は効かず、`set_config` の要件だけが残る）や、RLS の運用・性能を自分で設計する場合。
 - **cross_tenant と RLS**: プラットフォームの操作も「名指しした1つのテナントの中」で動く。リポジトリは `app.tenant_id` を対象のテナントにするので、RLS を迂回するロール（BYPASSRLS）や別のポリシーは要らない。全テナントをまたいで一覧する機能は生成しない（制限。必要なら BYPASSRLS の専用ロールと専用の接続で、監査付きの手書きのジョブにする）。アクセスは `CrossTenantAudit.record({ action, principal, tenantId })` に、認可の直後・何かを読む前に記録する（記録が失敗すれば Use case も失敗する）。
 - **HTTP**: 契約の `auth` にテナントの操作は `tenant: true`、権限は `permissions` を記録する。ハンドラは認証の後、テナントの操作でテナントがなければ 401、`tenantOf` がパスのテナントを返して違えば 403、`by: tenant` の制限はテナントごとのバケット（既定の `by: tenant` は、テナントのない操作では principal、principal のない公開の操作では IP で数える）。テナントの Aggregate の GET は必ず読み取りのアクセス関数を通る（`tenantReadRoute`）。クライアントは型が増えるだけ（Aggregate の JSON 形に `tenantId` は出さない: 呼び出し元自身のテナントなので）。
-- **PostgreSQL のスキーマ**: 識別子は主キーのまま（UUID はテナントをまたいで一意。別テナントが使っている ID の INSERT は `ON CONFLICT` で衝突し、2行目はできない）、`UNIQUE (tenant_id, id)` を足した（テナントごとの検索と、手で足す同じテナントへの複合外部キー `REFERENCES … (tenant_id, id)` のため。Ref は今も外部キーにしない）。`tenant_id` は INSERT で入れ、UPDATE では変えない。
+- **PostgreSQL のスキーマ**: 主キーは `(tenant_id, id)`（テナントごとの検索と、手で足す同じテナントへの複合外部キー `REFERENCES … (tenant_id, id)` のため。Ref は今も外部キーにしない）。INSERT は `ON CONFLICT (tenant_id, id) DO NOTHING`。以前は `id` だけが主キーで、別テナントが使っている ID の INSERT が衝突した（`ConcurrencyConflict` で ID の存在が別テナントに漏れ、その ID を先に使えば他のテナントの作成を妨げられた）。2026-12 に変えた: 既存のテーブルは `ALTER TABLE <表> DROP CONSTRAINT <表>_pkey, DROP CONSTRAINT <表>_tenant_id_id_key, ADD PRIMARY KEY (tenant_id, id)` で移す（`CREATE TABLE IF NOT EXISTS` は既存の表を変えない）。`tenant_id` は INSERT で入れ、UPDATE では変えない。
 
 ### RLS の落とし穴と、生成器の避け方
 
@@ -588,7 +593,7 @@ security:
 | superuser・BYPASSRLS のロール、テーブルの所有者は RLS を迂回する | `FORCE ROW LEVEL SECURITY` で所有者にも効かせる。DDL のコメントと docs/05 で「所有者ではない、BYPASSRLS なしのアプリ用ロールで接続する」と案内（マイグレーションは別のロール）。それでも迂回された場合に備えて、文の `tenant_id` が主の制御 |
 | セッション変数がプールした接続に残り、次の要求に漏れる | `set_config('app.tenant_id', $1, true)`（`SET LOCAL` と同じ）をトランザクションの中で設定。リーダーは各ページを自分のトランザクションで読み（`SqlTransactions`、PGlite はそのまま、node-postgres は `poolTransactions(pool)`、psycopg は `connection.transaction()`）、リポジトリは作業単位のトランザクションの接続で文の前に毎回設定する |
 | テナントの設定がないと、黙って空の結果になる（または `''::uuid` のエラー） | ポリシーは `NULLIF(current_setting('app.tenant_id', true), '')` で、設定がなければ1行も見えず、書き込みは `WITH CHECK` のエラー（閉じる側に倒れる）。さらにリポジトリは最初の呼び出しで `current_setting` を読み返し、トランザクションの外（autocommit）で設定が消えていれば**明示的なエラー**にする（「何も見つからない」と区別できるように）。生成テストがこれを確かめる |
-| 行ごとのコスト（ポリシーの関数・副問い合わせ） | ポリシーは1つの等値比較だけ（`current_setting` は文ごとに1回の定数として扱われる）。`tenant_id` が先頭のインデックス（並び順のインデックス、`UNIQUE (tenant_id, id)`）がある |
+| 行ごとのコスト（ポリシーの関数・副問い合わせ） | ポリシーは1つの等値比較だけ（`current_setting` は文ごとに1回の定数として扱われる）。`tenant_id` が先頭のインデックス（並び順のインデックス、主キー `(tenant_id, id)`）がある |
 | RLS だけを認可の層にする（Supabase のようにクライアントが DB に直接つながる構成） | 生成コードでは RLS は二重の鍵で、認可（ロール・権限・`allow_if`）とテナントの分離はアプリケーション層で先に行う。RLS の誤設定がそのまま情報漏えいにならない |
 
 ### 確かめた事実（PGlite 0.5.8 = PostgreSQL 18.3）
@@ -596,7 +601,7 @@ security:
 - `CREATE ROLE app NOLOGIN`、`GRANT USAGE ON SCHEMA …`、`GRANT SELECT, INSERT, UPDATE ON ALL TABLES …`、`SET ROLE app` が使える。superuser（PGlite の既定の `postgres`）は `FORCE` でも RLS を迂回する。
 - `app` のロールで、テナントを設定しない `SELECT count(*)` は0行。`db.transaction()` の中で `set_config(..., true)` の後の `SELECT * FROM hiring.invitation`（WHERE なし）は自テナントの行だけ。トランザクションの後は `current_setting` が `''` に戻り、また0行。autocommit の `set_config(..., true)` は次の文に残らない。
 - 別テナントの `tenant_id` での INSERT は `new row violates row-level security policy`、別テナントの行の UPDATE は0行、自テナントの行を別テナントに移す UPDATE もエラー。`ON CONFLICT (id) DO NOTHING` は別テナントの同じ ID と衝突して行を返さない（→ `ConcurrencyConflict`）。
-- `EXPLAIN`（2万行・50テナント）: 検索なしの一覧は `(tenant_id, created_at DESC, id DESC)` のインデックスを Sort なしで読む。trigram の検索は、テナントの条件が十分に絞るので `UNIQUE (tenant_id, id)` のインデックスで1テナントの行に絞ってから類似度で選ぶ（GIN は使わない）。1テナントが非常に大きいなら、`btree_gin` 拡張（PGlite にもある）で `USING gin (tenant_id, lower(列) gin_trgm_ops)` を手で足すとよい（生成はしない: 拡張を作る権限が要るため）。
+- `EXPLAIN`（2万行・50テナント）: 検索なしの一覧は `(tenant_id, created_at DESC, id DESC)` のインデックスを Sort なしで読む。trigram の検索は、テナントの条件が十分に絞るので主キー `(tenant_id, id)` のインデックスで1テナントの行に絞ってから類似度で選ぶ（GIN は使わない）。1テナントが非常に大きいなら、`btree_gin` 拡張（PGlite にもある）で `USING gin (tenant_id, lower(列) gin_trgm_ops)` を手で足すとよい（生成はしない: 拡張を作る権限が要るため）。
 
 ### 意図して採用しなかったもの
 
@@ -616,8 +621,7 @@ security:
 - RBAC2（職務分掌などの制約）はない。権限はロールの和集合で、否定の権限もない。
 - `cross_tenant` は Use case だけで、1つの名指ししたテナントの中だけ。全テナントの一覧はない。
 - `Ref` は外部キーにならない（同じテナントであることはテナントに縛られた読み込みで保証する）。
-- テナントの中の Use case で `transaction: none` のものは、`rls: on` ならリポジトリの接続がトランザクションの中にある必要がある（そうでなければ明示的なエラー）。
-- Python の PostgreSQL のコードは psycopg の実物では動かしていない（同じ SQL を TypeScript で PGlite に通した。`connection.transaction()` は psycopg 3 の API）。
+- テナントの中の Use case で `transaction: none` のものは、`rls: on` ならリポジトリの接続がトランザクションの中にある必要がある（そうでなければ明示的なエラー）。Python では UnitOfWork が常にトランザクションを開くので満たされる（`none` は save のたびに `commit()` する）。
 
 ## 23. アーキテクチャ図（2026-10-12）
 
@@ -712,7 +716,7 @@ API は ConnectRPC を使う想定で、契約は `.proto` で管理したい。
 - LSP: 補完は名前とキーワードだけ（式の型に応じた補完はない）。フィールドと enum の値は一括変更できない。開いていないファイルがディスクで変わったときは、どれかのファイルを開くか編集するまで再検証しない。
 - Web で複数ファイル形式を編集して反映すると、`.proto` / `.domain` / `.flow` の説明でないコメントは失われる（保存は YAML のため）。
 - YAML のコメントは、設定とシナリオでは同じ場所に残る。`.proto` / `.domain` / `.flow` では、近くの宣言の上に、説明と区別された `//` コメントとして残る。
-- `ddd migrate --split` はフィールド番号を 1 から振る。その後の番号の互換性は `buf breaking` で検査する前提。
+- `ddd migrate --split` はフィールド番号を 1 から振る（YAML の `number` があればそれ）。その後の番号の互換性は `buf breaking` で検査する前提。`.proto` で書いた番号は IR（`FieldIR.number`）に載り、生成する `.proto` と Connect の codec も同じ番号を使う。
 
 ## 25. Connect プロトコル（`generation.typescript.api.connect`, 2026-10-13）
 
@@ -729,7 +733,7 @@ API は ConnectRPC を使う想定で、契約は `.proto` で管理したい。
 | エラー | REST の状態を Connect のコードに対応させる（400 → invalid_argument、409 / 422 → failed_precondition、楽観ロック → aborted、未配線・未知の手続き → unimplemented）。ドメインのエラーコードは `ddd-error-code` ヘッダー | Connect のエラーの details は protobuf の Any が必要で、契約にエラーの型を足すと大きくなる。ヘッダーなら Connect のクライアントで `error.metadata` から読める |
 | クロステナントの Use case | request に `tenant_id` を置く（モデルのフィールドではない。`.proto` の読み込みでは入力に数えない） | HTTP API のコマンドも `tenantId` を受け取るので、同じ情報を rpc でも渡せるようにする |
 | バイナリの codec | `application/proto`（protobuf の wire format）も受けて返す。field 番号は `.proto` を書く規則（宣言順に 1 から）と同じ計画（generator の `connect-plan.ts`）から出し、Timestamp は `seconds` / `nanos` のメッセージにする | Connect の既定の codec の一つで、公式のクライアントの `useBinaryFormat: true` で使われる。依存を増やさないよう、変換は生成するランタイムに書いた |
-| 型付きのクライアント | `createConnectClient` は `createApiClient` に、Connect で送る `fetch` を渡したもの | 型・検証・ドメインのエラーのクラス・TanStack Query のファクトリを二重に生成しない。サーバーは元の HTTP の状態と error の details をヘッダー（`ddd-http-status`・`ddd-error-details`）で返し、クライアントはそれで REST と同じ応答を作り直す |
+| 型付きのクライアント | `createConnectClient` は `createApiClient` に、Connect で送る `fetch` を渡したもの | 型・検証・ドメインのエラーのクラス・TanStack Query のファクトリを二重に生成しない。サーバーは元の HTTP の状態とエラーのコードをヘッダー（`ddd-http-status`・`ddd-error-code`）で、error の details を Connect のエラー本文の `details`（型 `ddd.ErrorDetails`、`value` は details の JSON を base64 にしたもの）で返し、クライアントはそれで REST と同じ応答を作り直す。details はヘッダーに入れない（項目ごとの issue で数十 KB になり、プロキシのヘッダーの上限で 502 になる） |
 | Python | `generation.python.connect` で、同じ計画から WSGI アプリ（`generated/connect.py`）を生成する。REST の層を経由せず、Use case とクエリを直接呼ぶ | Python target には HTTP の層がない。WSGI なら依存なしで、どのフレームワークにも載る。認証は既存の `BearerJwtAuthenticator`、レート制限は既存の `RATE_LIMITS` を使う |
 | 両言語で同じ形 | 手続き・メッセージ・field 番号・型は、TypeScript と Python の生成器が共有する計画（`connect-plan.ts`）から出す | 同じ契約を両言語が同じ形で出すことを、構造で保証する |
 
@@ -760,7 +764,7 @@ EventStorming のワークショップを、AI がチャットで進行する（
 |---|---|---|
 | 何を根拠に進行するか | 毎回、いまの段階（`WORKSHOP_PHASES` の目的・問いかけ・使う付箋）、その段階の自動のチェックの結果（済んだか・該当する付箋）、ボードのヒント（`analyzeBoard`）、ボードの内容を渡す（core の `facilitatorBrief`） | 自由な雑談ではなく、「進行」タブと同じ段階とチェックに沿って、足りない所を尋ねる進行役にするため。段階とチェックは決定的に計算でき、AI に判断させる必要がない |
 | AI ができること | 返答の文、付箋の案（最大8枚）、次の段階の提案、話題の付箋、返答の候補（最大4つ）を構造化した JSON で返す。ボードは変えない | 「候補は提案であり、決めるのはチーム」（§1）と同じ。付箋の追加と段階の切り替えは、人がボタンを押したときだけ |
-| 付箋の案の検証と配置 | サーバーが core の `placeSuggestions` で、未知の種類・未知の付箋への配置・空の文を落とし、隣の付箋（または同じ返答の前の案）の横に、空いている場所を探して置く。`near_item_id` が空なら時系列の右端に置く。ボードの「AI に付箋を提案してもらう」（docs/11 §3）も同じ関数を使う | 空のボードから始められるようにし、「アクター → コマンド → イベント」の連なりを一度に提案できるようにする。案を受け入れると、続く案の矢印が新しい付箋につながる（`retargetGhosts`） |
+| 付箋の案の検証と配置 | サーバーが core の `placeSuggestions` で、AI の JSON を型で決めつけずに読む。配列でない答え・オブジェクトでない案・未知の種類（`constructor` などの名前も含む）・未知の付箋への配置・空の文を落とし、9枚目からも落とす（`MAX_SUGGESTIONS` = 8）。隣の付箋（または同じ返答の前の案）の横に、空いている場所を探して置く。`near_item_id` が空なら時系列の右端に置く。ボードの「AI に付箋を提案してもらう」（docs/11 §3）も同じ関数を使う | 空のボードから始められるようにし、「アクター → コマンド → イベント」の連なりを一度に提案できるようにする。案を受け入れると、続く案の矢印が新しい付箋につながる（`retargetGhosts`） |
 | 会話の保存先 | ブラウザの localStorage に、ボードごとに最新80件。毎回の要求で会話を送る | ボードの JSON に入れると、保存の上限・同時編集のマージ・正規化に会話が混ざる。共有に必要な段階とタイマーはすでにボードにある。チームで使うときは進行役の画面を共有する |
 | システムプロンプト | 進行役だけは DSL リファレンス（docs/10）を渡さず、短い専用のもの（`FACILITATOR_SYSTEM`）にする | 進行には DSL が要らない。実際に試すと、リファレンスの例（清掃スタッフの招待）に引っぱられて、返答の候補に関係のない業務が出た。入力が短くなり返答も速くなる |
 | モデルと速さ | 提案と同じモデル（予測用の速いモデルではない）、effort は low | 問いかけの質には大きなモデルが要る。対話なので、深く考えさせて待たせるより短く返すことを優先する |
@@ -860,29 +864,30 @@ Anthropic の「LLM-Scaled Formal Verification」（2026-10）の考え方を、
 
 | 決めたこと | 内容 | 理由 |
 |---|---|---|
-| 何を証明するか | Factory・Operation ごとに、断る理由になるチェック（新しい状態の Invariant とフィールドの制約、変更が組み立てる値オブジェクト・エンティティの制約と Invariant、イベントの値で組み立てる値オブジェクト）を 1 つずつ「`require` を満たし、前のチェックを通ったなら、このチェックも通る」という義務にする。成り立てば証明、成り立たなければ反例（具体的な値） | 生成するコードは、Invariant を破る変更を例外で断る。だから「Invariant は守られる」は自明で、知りたいのは「どの操作が、どの状態と引数で、どのルールに断られるか」。それが業務として正しいかを PM に聞ける（§27 の質問に足す） |
-| 前の状態 | すべての Invariant と制約を満たし、状態のフィールドが §27 の「たどり着ける値」のどれかである任意の状態（帰納的な検査） | Factory から何手でも行ける状態を全部並べることはできない。代わりに「成り立っている状態から 1 手」で調べる。たどり着けない状態からの反例が出ることがあり、それは Invariant が足りないことを示す（下の「手順」で区別する） |
+| 何を証明するか | Factory・Operation ごとに、断る理由になるチェック（新しい状態の Invariant とフィールドの制約、変更が組み立てる値オブジェクト・エンティティの制約と Invariant、イベントの値で組み立てる値オブジェクト、0 で割るかもしれない割り算）を 1 つずつ「`require` を満たすなら、このチェックが最初に失敗するチェックになることはない」という義務にする。成り立てば証明、成り立たなければ反例（具体的な値） | 生成するコードは、Invariant を破る変更を例外で断る。だから「Invariant は守られる」は自明で、知りたいのは「どの操作が、どの状態と引数で、どのルールに断られるか」。それが業務として正しいかを PM に聞ける（§27 の質問に足す） |
+| 前の状態 | 生成するコードが確かめる Invariant（ルートはすべて、値オブジェクト・エンティティは construct のものだけ。transition だけのものはどこでも確かめないので仮定しない）と制約を満たし、状態のフィールドが §27 の「たどり着ける値」のどれかである任意の状態（帰納的な検査） | Factory から何手でも行ける状態を全部並べることはできない。代わりに「成り立っている状態から 1 手」で調べる。たどり着けない状態からの反例が出ることがあり、それは Invariant が足りないことを示す（下の「手順」で区別する） |
 | ソルバー | Z3（npm の `z3-solver`、WebAssembly）を Bun の中で使う。新しいパッケージ `packages/verify` に置き、core と Web には入れない | 34 MB の WebAssembly を Web に載せない（ブラウザでは SharedArrayBuffer も要る）。CLI とサーバーで動けば足りる |
 | Z3 への渡し方 | 式を SMT-LIB 2 の文字列で組み立て、`Z3_eval_smtlib2_string` で評価する。Z3 の JavaScript のオブジェクトを作らない | 高レベル API のオブジェクトは JavaScript のガベージコレクタが解放し、その解放が Z3 のワーカースレッドの `check` と競合して、Bun では WebAssembly のメモリ違反で落ちた（6 回に 1 回ほど）。文字列だけなら競合がない。各義務は単独の SMT-LIB のスクリプトとして書き出せる（`ddd verify --smt2`）ので、別のソルバーで確かめ直せる |
-| 値の表し方 | Integer は整数、Decimal は有理数（`decimal_places` は `is_int` で守る）、日時・期間はミリ秒の整数（Date は 1 日の倍数）、String・UUID・Ref は「同じか違うか」を表す整数と長さの関数、enum は番号、Optional は null の印と値、値オブジェクト・エンティティはフィールドの組。`round` は half-up を整数で正確に表す | 生成するコード（decimal.js・Python の Decimal）と同じ値の世界。文字列の中身（pattern・正規化）は見ないので前提に書く |
-| リスト | 要素ごとに「ある・ない」の印を持つ枠の並び。`append` は枠を 1 つ足す、`remove_where` は印を消す、`replace_where` は枠ごとに置き換える。言語のリスト関数はどれも順番によらないので、これで正確に表せる。枠の数は既定 2、証明できたものは、モデルがリストの大きさと比べる数（`count(lines) <= 50` → 51）まで増やしてもう一度調べる（上限 60） | 長さが決まっていないリストは SMT では扱いにくい。小さな枠で反例を速く見つけ、上限の付近（51 行目の追加）だけは大きな枠で確かめる。上限のない証明は Lean で行う（下） |
-| チェックの順番 | 生成するコードと同じ順（変更が組み立てる値 → フィールドの制約 → construct の Invariant → transition の Invariant → イベントの値）。義務は「前のチェックがすべて通った」を仮定する | 反例のときに実際に出るエラーが、そのチェックのエラーになる。だから反例はそのままシナリオ（`then: raises`）にできる |
+| 値の表し方 | Integer は整数、Decimal は有理数（`decimal_places` は `is_int` で守る）、日時・期間はミリ秒の整数（Date は 1 日の倍数）、String・UUID・Ref は「同じか違うか」を表す整数と長さの関数、enum は番号、Optional は null の印と値、値オブジェクト・エンティティはフィールドの組。`round` は half-up を整数で正確に表す。割り切れるとは限らない割り算（割る数が 2 と 5 だけでできた定数でない）は、正確な商から 28 桁目の半分以内のどれかの値。割る数が 0 になりうる割り算は、ConstraintViolation のチェック。大文字・小文字への変換は長さを保たない（ß → SS）。`length()` は文字数（コードポイント。両ターゲットとも同じ） | 生成するコード（decimal.js・Python の Decimal は 28 桁で丸める）が実際に出しうる値をすべて含むように表す。含めすぎると反例が出すぎるが、含め足りないと「証明」が生成したコードについて嘘になる。足し算・掛け算の丸め（28 桁を超える値）は表さず、前提に書く |
+| リスト | 要素ごとに「ある・ない」の印を持つ枠の並び。`append` は枠を 1 つ足す、`remove_where` は印を消す、`replace_where` は枠ごとに置き換える。言語のリスト関数はどれも順番によらないので、これで正確に表せる。枠の数は既定 2、証明できたものは、モデルがリストの大きさと比べる数（`count(lines) <= 50` → 51、`max_items: 3` → 4。ルートのフィールドだけでなく、値オブジェクト・エンティティのフィールドと引数も。リストの引数はルートのいちばん大きな数）まで増やしてもう一度調べる（上限 60）。示す上限は、その義務で使ったリストのうちいちばん少ない枠の数。大きな枠で調べ直すのは、小さな枠で証明できたものと成功するかどうかだけ | 長さが決まっていないリストは SMT では扱いにくい。小さな枠で反例を速く見つけ、上限の付近（51 行目の追加）だけは大きな枠で確かめる。上限のない証明は Lean で行う（下） |
+| チェックの順番 | 生成するコードと同じ順（require の中の割り算 → 変更が組み立てる値 → フィールドの制約 → construct の Invariant → transition の Invariant → イベントの値）。チェックは 1 回ずつ並べ、同じチェックが 2 回出る（変更とイベントで同じ値オブジェクトを組み立てる）ときは、どちらかが「最初に失敗するチェック」になれば反例。義務はそのチェックより前のチェックが通ったことだけを仮定する | 反例のときに実際に出るエラーが、そのチェックのエラーになる。だから反例はそのままシナリオ（`then: raises`）にできる |
 | 反例の手順 | 反例ごとに、Factory から最大 2 つの操作のあと、その操作でそのチェックが破れる道を探す（1 問 1 秒、全体 8 秒まで）。見つかれば「手順: open → add_line → apply_discount → remove_line」を付ける | 業務で起きる反例と、たどり着けない状態からの反例（Invariant が足りない）を分けて見せる。PM には、たどり着ける反例を先に聞きたい |
 | 成功しない操作 | ガードとチェックを全部満たす状態と引数がない操作は警告 `never-succeeds` | §27 の「実行できない操作」は状態だけで判断する。こちらは値まで見る |
 | レビューへの載せ方 | 反例ごとに「〜をするとき、〜を守れなくなることがあり、そのときは〜で断られる」を質問（分類「断られる場合（Z3 の反例）」、モデルの答えは「はい」）。根拠に反例の値と手順。証明できたものは質問にしない | 定理の文（Invariant）は §27 で「いつでも〜が成り立つ」として聞いている。新しく聞くべきは「その結果、ここで断るのは正しいか」。いいえなら、ガードを足して先に理由を示すか、changes を直すか、起きない状態なら Invariant を足す |
-| 結果の ID | `proof:<Context>.<Aggregate>.<操作>.<チェック>:<指紋>`。指紋は引数・require・ガードの式・changes・チェックの式から作る | 回答はその定理の文に対してのもの。式が変われば新しい質問になる（フロー図の ID と同じ考え方） |
+| 結果の ID | `proof:<Context>.<Aggregate>.<操作>.<チェック>:<指紋>`。指紋は、その義務の単独の SMT-LIB スクリプト（仮定する Invariant・制約・正規化・イベントの値まで含む）とエラーの名前から作る | 回答はその定理の文に対してのもの。文が変われば新しい質問になり、式の書き方（空白）だけを変えても回答は残る（フロー図の ID と同じ考え方） |
 | 反例からシナリオ | 「シナリオとして足す」で、反例を Aggregate のシナリオ（given・when・then: raises）としてモデルに足す。制約（ConstraintViolation）と最初の状態の義務は対象外 | 反例が回帰テストになる。生成器のテストで、注文モデルの反例 11 個をすべてシナリオにして、生成した TypeScript と Python のテストが通る（予測したエラーを実際に出す）ことを確かめている。Z3 の表し方と生成器がずれていれば、ここで落ちる |
-| サーバー | `GET /api/projects/:id/proofs?version=n` が保存された版を証明する。版ごとに結果を覚える（50 版まで）。`DDD_PROOFS=off` で止められる | 証明は数秒かかる。版は変わらないので一度でよい。閲覧者も見られる（質問と同じ） |
+| サーバー | `GET /api/projects/:id/proofs?version=n` が保存された版を証明する。結果はモデルの本文の SHA-256 ごとに覚える（50 件まで。証明は本文だけで決まるので、同じ本文の別の版・別のプロジェクトは証明し直さない）。証明は同時に 1 つ、待ちは 4 つまで（あふれたら 429 `busy`）、1 つのプロジェクトは 1 つずつ。サーバーは `verifyModel` に全体の時間 `deadlineMs`（`DDD_PROOF_BUDGET_MS`、既定 60 秒）と `AbortSignal` を渡す。使い切ると残りの義務を「不明（時間切れ（全体））」にして、レポートに `partial` を付けて返す。Z3 で実行中の問い合わせは止められないので、さらに猶予（予算と 5 秒の短いほう）を過ぎたら `timeout` と答える。失敗・時間切れ・`partial` の結果は覚えない。実行中の証明は覚えから追い出さない。`DDD_PROOFS=off` で止められる | 証明は数秒かかる。版は変わらないので一度でよい。閲覧者も見られる（質問と同じ） |
 | プロパティテスト | `generation.property_tests: true` で、Aggregate ごとにランダムな Factory・Operation の列を流すテストを生成する（Python は Hypothesis の RuleBasedStateMachine、TypeScript は fast-check）。呼び出しは成功するか、モデルがその呼び出しに宣言したエラー（ガードのエラー、破りうる Invariant のエラー、組み立てる値の Invariant のエラー、ConstraintViolation）を出すかのどちらか。それ以外の例外（クラッシュ・宣言していないエラー）で失敗する | 記事の「fuzz テストが落ちない」の生成版。証明はモデルの上、テストは生成したコードの上で、同じ仕様（モデル）を確かめる。実際、注文モデルで `place` の `OrderPlaced` に組み立てる `Money` が通貨 3 文字の制約で断られる（ConstraintViolation）ことをプロパティテストが先に見つけ、それを受けて Z3 にもイベントの値のチェックを足した |
-| 値の作り方 | フィールドの制約の範囲で作る（文字列の長さ、数の範囲、桁数、pattern は `from_regex` / `stringMatching`）。文字列は少数の候補（"aaa"・"bbb" とモデルの文字列の定数）を混ぜ、整数はモデルの定数の前後を混ぜる。組み立てに失敗した値オブジェクトはその手順を飛ばす | 同じ通貨・同じ行番号のような「等しい値」がランダムな文字列ではまず出ない。境界の値（50・51・99・100）も出にくい |
+| 値の作り方 | フィールドの制約の範囲で作る（文字列の長さ、数の範囲、桁数、pattern は `from_regex` / `stringMatching`）。文字列は少数の候補（"aaa"・"bbb"、モデルの文字列の定数、長さが変わる大文字・小文字の変換 "ß"・"İ"、UTF-16 で 2 単位の "😀"、前後に空白のある " a "）を混ぜ、整数はモデルの定数の前後を混ぜる。組み立てに失敗した値オブジェクトはその手順を飛ばす | 同じ通貨・同じ行番号のような「等しい値」がランダムな文字列ではまず出ない。境界の値（50・51・99・100）も出にくい |
 | オプトイン | 既定では生成しない。Python は `hypothesis`、TypeScript は `fast-check`（scaffold の package.json に足す）が要る | 依存が増える。既存のプロジェクトのテストが急に失敗しないようにする |
-| Lean の証明 | `ddd verify --lean <dir>` が、Z3 がリストの上限つきで証明したものを Lean 4 の定理として書き出す（Aggregate は structure、Invariant・制約・ガードは命題、操作は関数）。`--prove` で Claude Code（print モード、道具なし）に証明を書かせ、Lean で確かめる。Lean の誤りは 3 回まで返して直させる | 上限のない証明（リストが何個でも）は SMT では難しく、証明支援系の仕事。記事と同じく、証明はモデルが書き、確かめるのは Lean。依存は Lean の core だけ（Rat・List・String）で、Mathlib を落とさない |
-| 抜け道の封じ方 | 定義と定理の文はこちらが書き、証明の文だけを受け取って `sorry` の位置に入れる。`sorry`・`admit`・`axiom`・`native_decide`・`set_option`・属性などを含む証明は Lean に渡す前に断る。最後に `#print axioms` で、標準の公理（propext・Classical.choice・Quot.sound）以外に頼る証明を失敗にする | 記事の「定理を通すためにプログラムを変える」に当たるのは、文や定義を変えること。それができない形にした。`native_decide` はコンパイルしたコードを信じる公理を足すので受け付けない |
-| 振る舞いの差分 | `behaviorChanges(before, after)`（core）が、2 つのモデルの振る舞いの違いを並べる。検査を緩める変更（Invariant・ガード・シナリオ・期待するエラー・fail の削除、式の変更、制約を緩める、必須を外す、公開範囲・ロール・権限を広げる、状態をまたいでできる操作が増える）を `weakens` として先頭に出す。AI の提案ダイアログに出し、CLI は `ddd changes <before> [model] [--check]` | 記事の「パッチがどの入力の振る舞いを何個変えたかを示させ、すべてのパッチを記録する」。AI に「検査を通して」と頼むと、検査そのものを緩めることがある。テキストの差分では見落とすので、意味で並べる。CI で `--check` にすれば、緩める変更は理由なしに入らない |
+| Lean の証明 | `ddd verify --lean <dir>` が、Z3 がリストの上限つきで証明したもの、または決められなかったものを Lean 4 の定理として書き出す（Aggregate は structure、Invariant・制約・ガードは命題、操作は関数）。`--prove` で Claude Code（print モード、道具なし）に証明を書かせ、Lean で確かめる。Lean の誤りは 3 回まで返して直させる | 上限のない証明（リストが何個でも）は SMT では難しく、証明支援系の仕事。記事と同じく、証明はモデルが書き、確かめるのは Lean。依存は Lean の core だけ（Rat・List・String）で、Mathlib を落とさない |
+| 抜け道の封じ方 | 定義と定理の文はこちらが書き、証明の文だけを受け取って `sorry` の位置に入れる。`sorry`・`admit`・`axiom`・`native_decide`・`set_option`・属性、コマンドのキーワード（`instance`・`def`・`attribute`・`open`・`notation`・`macro` など）、`#` のコマンド、引用、メタプログラミング（`run_tac`・`Lean.`・`IO.`）を含む証明は Lean に渡す前に断る。最後に `#print axioms` で、標準の公理（propext・Classical.choice・Quot.sound）以外に頼る証明を失敗にする（定理の完全な名前の行を読む）。Claude Code は `--safe-mode`（CLAUDE.md・メモリ・スキル・プラグイン・フックなし）で動かし、環境変数は認証に要るものだけ渡す | 記事の「定理を通すためにプログラムを変える」に当たるのは、文や定義を変えること。それができない形にした。`native_decide` はコンパイルしたコードを信じる公理を足すので受け付けない。証明の中のコマンドは戦術の並びを終わらせ、同じファイルのあとの定理の意味を変える宣言（`instance` など）になりうる。メタプログラミングは Lean が確かめる間にコードを動かす |
+| 振る舞いの差分 | `behaviorChanges(before, after)`（core）が、2 つのモデルの振る舞いの違いを並べる。検査を緩める変更（Invariant・ガード・シナリオ・期待するエラー・fail の削除、式や fail の前の `if` の条件の変更、制約を緩める、必須を外す、公開範囲・ロール・権限を広げる、クエリの principal や値による行の絞り込みを外す、rate_limit を緩める・外す、状態をまたいでできる操作が増える）を `weakens` として先頭に出す。操作の `changes`・Factory の `fields`・enum の値・Invariant のエラー・use case の手順・クエリのシナリオの期待の変更は、緩めるとはせずに並べる。AI の提案ダイアログに出し、CLI は `ddd changes <before> [model] [--check]` | 記事の「パッチがどの入力の振る舞いを何個変えたかを示させ、すべてのパッチを記録する」。AI に「検査を通して」と頼むと、検査そのものを緩めることがある。テキストの差分では見落とすので、意味で並べる。CI で `--check` にすれば、緩める変更は理由なしに入らない |
 
 ### 確かめたこと
 
 - verify のテスト（16。Lean を使う 1 つは `DDD_LEAN` があるときだけ）: 注文モデルで、定数だけの Factory は上限なしで証明。`remove_line` × 割引の上限は反例で、手順 `open → add_line → apply_discount → remove_line` が見つかる。`add_line` × 割引の上限はリスト 51 個まで証明、51 行目の追加は反例。値オブジェクトの Invariant（数量 100）、負の割引率、たどり着けない反例（open の注文に返金額がある）に手順が付かないこと、ID が同じモデルで同じこと、質問と Markdown、`decimal_places` の定数は証明・制約のない引数は反例、成功しない操作の警告、全テスト用モデルで「対象外」が出ないこと。
+- 「証明」が生成したコードより多くを言わないこと（`packages/verify/test/soundness.test.ts` と fixtures）: エンティティの transition だけの Invariant を仮定しない、イベントの値オブジェクトは状態の Invariant のあと、リストの引数も上限まで増やす、`x / 3 * 3` は `x` にならない、0 で割る、`upper` で長くなる。どれも直す前は「証明」で、生成した TypeScript がそのエラーを出していた（2026-12 のレビュー）。`length()` が UTF-16 の単位を数える件は、生成する TypeScript をコードポイントで数えるように直したので、証明の側の幅（文字数の 2 倍まで）と Lean で書き出さない扱いは外した。
 - 4 回続けてテストを流して、Z3 が落ちないこと（SMT-LIB 化の前は、同じテストで落ちた）。
 - 生成器のテスト: 注文モデルの反例をすべてシナリオにして、TypeScript（tsc --strict・bun test・ミューテーション）と Python（pytest・mypy --strict・ruff）が通る。
 - プロパティテスト: Python は注文・kitchen-sink・security・tenancy・queries・secure-queries・identities・context-map で pytest・mypy --strict・ruff check・ruff format が通る。TypeScript は注文・kitchen-sink・security で tsc --strict・bun test、注文・kitchen-sink で typescript-eslint strictTypeChecked と Prettier が通る。宣言したエラーから 1 つ消すと、どちらも毎回失敗し（fast-check は縮めた手順を出す）、テストが本当に呼び出しを確かめていることを確かめた。Hypothesis の統計で、行の追加・返金などが成功する深さまで届いていることを見た。
@@ -893,10 +898,10 @@ Anthropic の「LLM-Scaled Formal Verification」（2026-10）の考え方を、
 ### 制限
 
 - Z3 が見るのは Aggregate の Factory と Operation だけ。Use case（読み込み・保存・ほかの Aggregate・Extension point・時計）と認可は対象外（認可は §20〜22 の生成テストと §27 の質問で確かめる）。
-- 文字列の中身（pattern・strip・lower）は見ない。リストを含む証明は上限つき（結果ごとに上限を示す）。時間切れは「不明」になる。
+- 文字列の中身（pattern・strip・lower）は見ない。Decimal の足し算・掛け算が 28 桁を超えて丸められる場合は表さない（割り算だけ丸めを表す）。リストを含む証明は上限つき（結果ごとに上限を示す）。時間切れは「不明」になる。
 - 前の状態は「Invariant を満たす任意の状態」なので、業務では起きない状態からの反例が出る。手順の探索は浅い（2 手）ので、手順が付かない反例がすべてたどり着けないとは限らない（50 行の注文など）。
 - プロパティテストは乱数で探すだけで、証明ではない。値の作り方は型と制約から決まり、モデルが知らない業務の値の偏りは知らない。
-- Lean の定理は、Z3 が上限つきで証明した Aggregate の Invariant と制約だけ。値オブジェクト・エンティティの Invariant、イベントの値は Lean に書き出さない。Rat の非線形な式（単価 × 数量の合計）は、core だけの Lean では証明が難しいことがある（失敗したものは `sorry` のまま「未完了」と出る）。
+- Lean の定理は、Z3 が上限つきで証明したか決められなかった Aggregate の Invariant と制約だけ。割り切れるとは限らない割り算と、正規化する値オブジェクトの組み立てを含むコンテキストは書き出さない（Lean の Rat は生成するコードと値が違う）。文字列の `length()` は Lean の `String.length` と同じくコードポイントで数えるので書き出す。値オブジェクト・エンティティの Invariant、イベントの値は Lean に書き出さない。Rat の非線形な式（単価 × 数量の合計）は、core だけの Lean では証明が難しいことがある（失敗したものは `sorry` のまま「未完了」と出る）。
 - 振る舞いの差分は、式の変更を「緩くなったかもしれない」として出す（含意を証明して緩いかどうかまでは決めない）。
 - 手順の探索の時間は Aggregate ごとに 8 秒まで、各問いは 4 秒まで。義務の数には上限がないので、Aggregate と操作の多いモデルでは、保存した版ごとの最初の証明がサーバーで長くかかる（版ごとに 1 回だけ。全体の時間の上限はまだない）。負荷で時間切れになると、反例が「不明」になって質問から消えることがある（その回答は、レポートがある版では「使われなくなった回答」に出る）。
-- `declaredErrors`（プロパティテストが受け付けるエラー）と Z3 のチェックは同じ出どころ（変更とイベントの値が組み立てる値、Invariant、ガード、制約）から作る。
+- `declaredErrors`（core。プロパティテストが受け付けるエラー、両方の生成器が使う）と Z3 のチェック（packages/verify）、Lean の文、生成器のチェックの順番は、それぞれ別に実装している。同じ規則（変更とイベントの値が組み立てる値、生成するコードが確かめる Invariant、ガード、制約）に従うが、1 つの「チェックの計画」から作ってはいない（ずれは verify の soundness テストのモデルで見張る）。

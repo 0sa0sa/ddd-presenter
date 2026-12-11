@@ -172,6 +172,40 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       expect(d.result[0].range.start.line).toBe(positionOf(files["cleaning_staff/v1/cleaning_staff.proto"]!, "message EmailBlocked", 0).line);
     });
 
+    test("a file with a syntax error keeps its names for hover", async () => {
+      const domainUri = pathToFileURL(join(dir, "cleaning_staff.domain")).toString();
+      const DOMAIN = files["cleaning_staff.domain"]!;
+      client.notify("textDocument/didOpen", { textDocument: { uri: domainUri, languageId: "ddd-domain", version: 1, text: DOMAIN + "\naggregate {\n" } });
+      await diagsFor(domainUri, (ds) => ds.some((d) => d.code === "syntax"));
+      const h = await client.request("textDocument/hover", { textDocument: { uri: flowUri }, position: positionOf(FLOW, "invitation.is_open", 12) });
+      expect(h.result.contents.value).toContain("guard CleaningStaffInvitation.is_open");
+      client.notify("textDocument/didClose", { textDocument: { uri: domainUri } });
+      await diagsFor(domainUri, (ds) => ds.length === 0);
+    });
+
+    test("definition prefers the declarations of the file's own context", async () => {
+      const staffingUri = pathToFileURL(join(dir, "staffing.flow")).toString();
+      const STAFFING = files["staffing.flow"]!;
+      client.notify("textDocument/didOpen", { textDocument: { uri: staffingUri, languageId: "ddd-flow", version: 1, text: STAFFING } });
+      const d = await client.request("textDocument/definition", { textDocument: { uri: staffingUri }, position: positionOf(STAFFING, "return staff.id", 13) });
+      expect(d.result.length).toBeGreaterThan(0);
+      expect(d.result.every((x: any) => x.uri.endsWith("staffing/v1/staffing.proto"))).toBe(true);
+    });
+
+    test("a nested project is not part of the enclosing one", async () => {
+      const nested = join(dir, "nested");
+      for (const [p, c] of Object.entries(files)) {
+        mkdirSync(dirname(join(nested, p)), { recursive: true });
+        writeFileSync(join(nested, p), c);
+      }
+      const from = client.notifications.length;
+      client.notify("textDocument/didChange", { textDocument: { uri: flowUri, version: 4 }, contentChanges: [{ text: FLOW + "\n" }] });
+      const r = await client.waitFor((m) => client.notifications.indexOf(m) >= from && m.method === "textDocument/publishDiagnostics" && m.params.uri === flowUri);
+      expect(r.params.diagnostics).toEqual([]);
+      const leaked = client.notifications.slice(from).filter((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri.includes("/nested/") && m.params.diagnostics.length);
+      expect(leaked).toEqual([]);
+    });
+
     test("rename changes every file that names the element", async () => {
       const pos = positionOf(FLOW, "fail EmailBlocked", 7);
       const prep = await client.request("textDocument/prepareRename", { textDocument: { uri: flowUri }, position: pos });

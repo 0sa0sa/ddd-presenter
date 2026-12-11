@@ -3,7 +3,8 @@ import { exprChildren, type AccessScope, type TExpr, type Type } from "@ddd/core
 import { tsString, type TsImports } from "./code.ts";
 import type { TsLayout } from "./layout.ts";
 import { ident, prop } from "./names.ts";
-import { isDecimal, isPrim, strip } from "./types.ts";
+import { isPrim, strip } from "./types.ts";
+import { isDecimal } from "../shared.ts";
 
 /**
  * TypeScript emission of typed rule expressions.
@@ -138,6 +139,8 @@ function emitBuiltin(e: Extract<TExpr, { t: "builtin" }>, ctx: ExprContext): Out
     case "is_empty":
       return [`${atom(0)}.length === 0`, P.eq];
     case "length":
+      // Code points, not UTF-16 units: the count Python, Zod's string bounds and the Z3 proofs use.
+      if (isPrim(e.args[0]!.type, "String")) return [`[...${emitExpr(e.args[0]!, ctx)}].length`, P.atom];
       return [`${atom(0)}.length`, P.atom];
     case "contains":
       if (isPrim(e.args[0]!.type, "String")) return [`${atom(0)}.includes(${emitExpr(e.args[1]!, ctx)})`, P.atom];
@@ -260,8 +263,8 @@ function emitArithmetic(e: Extract<TExpr, { t: "binary" }>, ctx: ExprContext): O
     if (date(l) && dur(r)) return call("subtractDays", e.left, e.right);
     if (date(l) && date(r)) return call("daysBetween", e.left, e.right);
   }
+  if (e.op === "/") return call("divide", e.left, e.right);
   if (isDecimal(e.type)) {
-    // Integer / Integer divides exactly as Decimal (never floating point).
     return [`${decimal(e.left, ctx)}.${DECIMAL_OP[e.op]}(${emitExpr(e.right, ctx)})`, P.atom];
   }
   const p: Prec = e.op === "+" || e.op === "-" ? P.add : P.mul;

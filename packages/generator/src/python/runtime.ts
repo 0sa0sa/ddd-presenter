@@ -4,8 +4,11 @@
  */
 export const RUNTIME_PY = `from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, ClassVar, Generic, Self, TypeAlias, TypeVar
 
 from pydantic import (
@@ -27,10 +30,14 @@ __all__ = [
     "DomainModel",
     "Entity",
     "EventHandler",
+    "IdempotencyKeyReused",
     "StateGuard",
     "Transition",
     "ValueObject",
+    "command_sha256",
     "dispatch",
+    "divide",
+    "idempotency_key",
     "parse_with",
 ]
 
@@ -74,8 +81,34 @@ class AggregateNotFound(DomainError):
     default_message = "The requested aggregate does not exist"
 
 
+class IdempotencyKeyReused(DomainError):
+    """An idempotency key that already succeeded came back with another command."""
+
+    code = "idempotency_key_reused"
+    default_message = "This idempotency key was already used for another request"
+
+
+def idempotency_key(*parts: object) -> str:
+    """The key an idempotent use case records under: its scope (e.g. the caller) and the
+    command's key, JSON-encoded so that no separator inside a part can make two keys equal."""
+    return json.dumps([str(part) for part in parts], ensure_ascii=False)
+
+
+def command_sha256(command: BaseModel) -> str:
+    """What a recorded result is bound to: a repeated key must come with the same command."""
+    return hashlib.sha256(command.model_dump_json().encode()).hexdigest()
+
+
+def divide(dividend: Decimal | int, divisor: Decimal | int) -> Decimal:
+    """The model's \`/\`: a Decimal quotient. Dividing by zero is a ConstraintViolation (the proofs
+    treat it as one), not Python's undeclared DivisionByZero or InvalidOperation."""
+    if divisor == 0:
+        raise ConstraintViolation("Division by zero")
+    return Decimal(dividend) / divisor
+
+
 def _constraint_violation(subject: str, exc: ValidationError) -> ConstraintViolation:
-    errors = exc.errors(include_url=False)
+    errors = exc.errors(include_url=False, include_input=False)
     return ConstraintViolation(f"{subject}: {_describe(errors)}", model=subject, errors=errors)
 
 

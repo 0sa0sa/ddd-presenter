@@ -34,8 +34,41 @@ export interface LeanOutcome {
   error?: string;
 }
 
-/** What a proof may not contain: holes, axioms, trusting compiled code, changing options or attributes. */
-const FORBIDDEN = /\b(sorry|admit|axiom|native_decide|ofReduceBool|trustCompiler|implemented_by|extern|unsafe|opaque|set_option|decreasing_by|partial)\b|#exit|#eval|@\[|\bprivate\b/;
+/**
+ * What a proof may not contain. Holes, axioms and trusting compiled code would prove anything. A command keyword ends
+ * the tactic block, so the text after it would be a new declaration in the shared file (an `instance` or `notation`
+ * that changes what a later theorem states); meta-programming (`run_tac`, `Lean.…`, `IO.…`, quotations) runs code
+ * while Lean checks the file. The proof is tactics and terms only.
+ */
+const FORBIDDEN = [
+  /\b(sorry|sorryAx|admit|axiom|native_decide|ofReduceBool|ofReduceNat|trustCompiler|implemented_by|extern|opaque|decreasing_by|termination_by)\b/,
+  /\b(instance|def|theorem|lemma|abbrev|example|structure|class|inductive|mutual|macro|macro_rules|syntax|notation|infix|infixl|infixr|prefix|postfix|elab|elab_rules|declare_syntax_cat|attribute|open|namespace|section|end|variable|universe|local|scoped|export|import|initialize|builtin_initialize|deriving|noncomputable|partial|private|protected|set_option|meta)\b/,
+  /\b(run_cmd|run_tac|run_elab|run_meta|by_elab|unsafe\w*|dbg_trace|dbgTrace\w*)\b/,
+  /\b(Lean|IO|EIO|BaseIO|System|Meta|Elab|Macro|Syntax)\./,
+  /#|@\[|`/,
+];
+
+/** Why `proof` is refused before Lean sees it (the offending text), or undefined. */
+export function proofRefusal(proof: string): string | undefined {
+  // «…» is a quoted identifier (`OrderStatus.«open»`): a name, never a keyword.
+  const text = proof.replace(/«[^»\n]*»/g, "x");
+  for (const re of FORBIDDEN) {
+    const m = re.exec(text);
+    if (m) return m[0];
+  }
+  return undefined;
+}
+
+/**
+ * The axioms `#print axioms` listed for the theorem `name` (fully qualified, «» dropped), or undefined when its line
+ * is not in `printed`.
+ */
+export function axiomsOf(printed: string, name: string): string[] | undefined {
+  const quoted = name.replace(/[«»]/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp(`^'${quoted}' (?:depends on axioms: \\[([^\\]]*)\\]|does not depend on any axioms)`, "m").exec(printed.replace(/[«»]/g, ""));
+  if (!m) return undefined;
+  return m[1]?.split(",").map((a) => a.trim()).filter(Boolean) ?? [];
+}
 
 /** The axioms a proof may rest on (Lean's standard ones); anything else (sorryAx, trusting compiled code) fails it. */
 const STANDARD_AXIOMS = new Set(["propext", "Classical.choice", "Quot.sound"]);
@@ -44,18 +77,28 @@ const SYSTEM = [
   "You prove theorems in Lean 4 (version 4.35) with only Lean's core library: no Mathlib, no Batteries.",
   "Useful tactics: simp, simp only, omega, grind, decide, induction, cases, rcases, obtain, constructor, intro, exact, unfold, show, have, calc, List lemmas such as List.length_filter_le, List.length_map, List.mem_map, List.mem_filter, List.forall_mem_append, List.sum_append.",
   "Reply with the tactic block only: the lines that replace `sorry` after `:= by`. No code fences, no explanation, no new definitions.",
-  "Never use sorry, admit, axioms, native_decide or set_option.",
+  "Never use sorry, admit, axioms, native_decide or set_option. Commands (instance, def, attribute, open, notation, macro, …), `#` commands, attributes, quotations and meta-programming (run_tac, Lean.…, IO.…) are refused.",
 ].join("\n");
 
-/** Claude Code as the prover: print mode, every tool disabled, our system prompt, in an empty directory. */
+/** The environment the prover gets: the basics and its credentials (API key, Bedrock, Vertex), nothing else. */
+export function proverEnv(from: Record<string, string | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(from)) if (v !== undefined && (/^(PATH|HOME|USER|LANG|LC_\w+|TMPDIR|TZ|CLAUDE_CONFIG_DIR)$/.test(k) || /^(ANTHROPIC_|CLAUDE_CODE_USE_|AWS_|CLOUD_ML_|GOOGLE_)/.test(k))) env[k] = v;
+  env.NO_COLOR = "1";
+  return env;
+}
+
+/**
+ * Claude Code as the prover: print mode, every tool disabled, our system prompt, in an empty directory, and with the
+ * user's customizations off (`--safe-mode`: no CLAUDE.md, memory, skills, plugins or hooks), so the prompt carries
+ * nothing private and the proofs do not depend on the user's setup.
+ */
 export function claudeProver(opts: { bin?: string; model?: string; timeoutMs?: number } = {}): (prompt: string) => Promise<string> {
   const cwd = mkdtempSync(join(tmpdir(), "ddd-prover-"));
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && (/^(PATH|HOME|USER|LANG|LC_\w+|TMPDIR|TZ)$/.test(k) || /^(ANTHROPIC_|CLAUDE_|AWS_|CLOUD_ML_|GOOGLE_)/.test(k))) env[k] = v;
-  env.NO_COLOR = "1";
+  const env = proverEnv(process.env);
   return async (prompt) => {
     const model = opts.model ?? process.env.DDD_PROVER_MODEL;
-    const cmd = [opts.bin ?? process.env.DDD_CLAUDE_BIN ?? "claude", "-p", "--output-format", "text", "--tools=", "--strict-mcp-config", "--setting-sources=", "--no-session-persistence", "--system-prompt", SYSTEM, ...(model ? ["--model", model] : [])];
+    const cmd = [opts.bin ?? process.env.DDD_CLAUDE_BIN ?? "claude", "-p", "--output-format", "text", "--safe-mode", "--disable-slash-commands", "--tools=", "--strict-mcp-config", "--setting-sources=", "--no-session-persistence", "--system-prompt", SYSTEM, ...(model ? ["--model", model] : [])];
     const proc = Bun.spawn(cmd, { cwd, env, stdin: new TextEncoder().encode(prompt), stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => proc.kill(), opts.timeoutMs ?? 300_000);
     try {
@@ -165,8 +208,8 @@ export async function proveProject(project: LeanProject, dir: string, opts: Prov
         outcome = { ...outcome, attempts: i, error: "the reply had no proof" };
         continue;
       }
-      if (FORBIDDEN.test(proof)) {
-        const word = FORBIDDEN.exec(proof)![0];
+      const word = proofRefusal(proof);
+      if (word) {
         feedback = `The proof uses \`${word}\`, which is not allowed.`;
         outcome = { ...outcome, attempts: i, error: `refused: uses ${word}` };
         continue;
@@ -200,11 +243,9 @@ export async function proveProject(project: LeanProject, dir: string, opts: Prov
     const r = Bun.spawnSync([...(opts.lean ?? ["lean"]), probe], { cwd: dir, env: { ...process.env, ...opts.leanEnv }, stdout: "pipe", stderr: "pipe" });
     const printed = r.stdout.toString() + r.stderr.toString();
     for (const o of mine) {
-      const short = o.theorem.split(".").pop()!;
-      const m = new RegExp(`'[^']*${short.replace(/[«»]/g, "")}' (?:depends on axioms: \\[([^\\]]*)\\]|does not depend on any axioms)`).exec(printed.replace(/«|»/g, ""));
-      const axioms = m?.[1]?.split(",").map((a) => a.trim()).filter(Boolean) ?? [];
-      const extra = axioms.filter((a) => !STANDARD_AXIOMS.has(a));
-      if (!m || extra.length) Object.assign(o, { status: "failed", error: m ? `rests on ${extra.join(", ")}` : `could not read its axioms` });
+      const axioms = axiomsOf(printed, ns ? `${ns}.${o.theorem}` : o.theorem);
+      const extra = (axioms ?? []).filter((a) => !STANDARD_AXIOMS.has(a));
+      if (!axioms || extra.length) Object.assign(o, { status: "failed", error: axioms ? `rests on ${extra.join(", ")}` : `could not read its axioms` });
     }
     const errors = checkFile(dir, f, opts);
     if (errors.length) for (const o of mine) Object.assign(o, { status: "failed", error: `final check: ${errors[0]!.message}` });

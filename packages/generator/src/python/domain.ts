@@ -1,6 +1,7 @@
 import { formatPath, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
+import { namedDeps, topoSort } from "../shared.ts";
 
 export interface PyFile {
   path: string;
@@ -93,35 +94,6 @@ function constructValidator(c: Code, invariants: InvariantIR[], imp: Imports): v
     for (const i of construct) c.line(`self._invariant_${i.name}()`);
     c.line("return self");
   });
-}
-
-function topoSort<T extends { name: string }>(items: T[], deps: (t: T) => string[]): T[] {
-  const byName = new Map(items.map((i) => [i.name, i]));
-  const out: T[] = [];
-  const seen = new Set<string>();
-  const visit = (t: T, stack: Set<string>) => {
-    if (seen.has(t.name) || stack.has(t.name)) return;
-    stack.add(t.name);
-    for (const d of deps(t)) {
-      const x = byName.get(d);
-      if (x) visit(x, stack);
-    }
-    seen.add(t.name);
-    out.push(t);
-  };
-  for (const i of items) visit(i, new Set());
-  return out;
-}
-
-function namedDeps(types: Map<string, Type>): string[] {
-  const out: string[] = [];
-  const walk = (t: Type) => {
-    if (t.k === "optional") walk(t.inner);
-    else if (t.k === "list") walk(t.item);
-    else if (t.k === "vo" || t.k === "entity") out.push(t.name);
-  };
-  types.forEach(walk);
-  return out;
 }
 
 // ---------------------------------------------------------------------------

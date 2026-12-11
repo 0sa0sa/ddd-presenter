@@ -150,12 +150,16 @@ export function lex(src: string): Tok[] {
     if (c === "/" && src[i + 1] === "*") {
       const end = src.indexOf("*/", i + 2);
       if (end < 0) throw new SplitSyntaxError("Unterminated /* comment", pos(i));
+      let breaks = false;
       for (let j = i; j < end; j++) {
         if (src[j] === "\n") {
           line++;
           lineStart = j + 1;
+          breaks = true;
         }
       }
+      // A comment that spans lines still ends the statement before it.
+      if (breaks) push({ k: "nl", v: "\n", s: end, e: end });
       i = end + 2;
       continue;
     }
@@ -277,6 +281,13 @@ export class Cursor {
     const t = this.peek();
     if (t.k === "id") return this.next();
     throw new SplitSyntaxError(`Expected ${what} but found ${describe(t)}`, t);
+  }
+
+  /** Skips tokens up to and including `v`; the end of the file is an error, not an endless loop. */
+  skipPast(v: string, what: string, at: Tok): void {
+    while (!this.accept(v)) {
+      if (this.next().k === "eof") throw new SplitSyntaxError(`Expected "${v}" ${what}`, at);
+    }
   }
 
   /** Dotted name `a.b.c`. */

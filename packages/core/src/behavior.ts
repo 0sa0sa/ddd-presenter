@@ -7,12 +7,14 @@
  * next to the diff, is how a reviewer catches it ("which inputs does this change accept that were refused before?").
  */
 import type { Path } from "./diagnostics.ts";
-import type { AggregateIR, AuthorizeIR, Constraints, ContextIR, FieldIR, InvariantIR, ModelIR, UseCaseIR } from "./ir.ts";
+import type { AggregateIR, AuthorizeIR, Constraints, ContextIR, EnumIR, FieldIR, InvariantIR, ModelIR, RateLimitIR, StepIR, UseCaseIR } from "./ir.ts";
+import type { QueryFilterIR, QueryIR } from "./ir.ts";
 import { reviewQuestions, type ModelAnswer } from "./review.ts";
+import { effectiveRateLimit, windowSeconds } from "./security.ts";
 import { stateMachines } from "./statemachine.ts";
 import type { Analysis } from "./validate.ts";
 
-export type BehaviorChangeKind = "answer" | "invariant" | "guard" | "scenario" | "constraint" | "access" | "lifecycle";
+export type BehaviorChangeKind = "answer" | "invariant" | "guard" | "scenario" | "constraint" | "access" | "lifecycle" | "effect";
 
 export interface BehaviorChange {
   kind: BehaviorChangeKind;
@@ -38,7 +40,7 @@ export function behaviorChanges(before: Analysis, after: Analysis): BehaviorChan
       add({ kind: "invariant", weakens: true, text: `コンテキスト ${ctxB.name} がなくなる（その中のルールもすべて）。`, element: ctxB.name });
       continue;
     }
-    contextChanges(ctxB, ctxA, add);
+    contextChanges(ctxB, ctxA, { b: before.model, a: after.model }, add);
   }
   securityChanges(before.model, after.model, add);
   lifecycleChanges(before, after, add);
@@ -47,9 +49,16 @@ export function behaviorChanges(before: Analysis, after: Analysis): BehaviorChan
 }
 
 type Add = (c: BehaviorChange) => void;
+type Models = { b: ModelIR; a: ModelIR };
+type Limited = { rateLimit?: RateLimitIR | "none" };
+const norm = (s: string) => s.replace(/\s+/g, "");
 const el = (...names: string[]) => names.join(" › ");
 
-function contextChanges(b: ContextIR, a: ContextIR, add: Add): void {
+function contextChanges(b: ContextIR, a: ContextIR, models: Models, add: Add): void {
+  for (const eb of b.enums) {
+    const ea = a.enums.find((x) => x.name === eb.name);
+    if (ea) enumChanges(b.name, eb, ea, add);
+  }
   const owners = (c: ContextIR) => [...c.valueObjects, ...c.aggregates.flatMap((x) => [x, ...x.entities])];
   for (const ob of owners(b)) {
     const oa = owners(a).find((x) => x.name === ob.name);
@@ -66,11 +75,16 @@ function contextChanges(b: ContextIR, a: ContextIR, add: Add): void {
     guardChanges(b.name, agB, agA, add);
     scenarioChanges(b.name, agB.name, agB.scenarios, agA.scenarios, add);
     if (agB.authorize && agA.authorize) authorizeChanges(el(b.name, agB.name, "読み取り"), agB.authorize, agA.authorize, add, agA.path);
+    rateLimitChanges(el(b.name, agB.name, "読み取り"), agB, agA, models, add, agA.path);
+  }
+  for (const qb of b.queries) {
+    const qa = a.queries.find((x) => x.name === qb.name);
+    if (qa) queryChanges(b.name, qb, qa, models, add);
   }
   for (const ucB of b.useCases) {
     const ucA = a.useCases.find((x) => x.name === ucB.name);
     if (!ucA) continue;
-    useCaseChanges(b.name, ucB, ucA, add);
+    useCaseChanges(b.name, ucB, ucA, models, add);
   }
 }
 
@@ -82,6 +96,7 @@ function invariantChanges(ctx: string, owner: string, b: InvariantIR[], a: Invar
       add({ kind: "invariant", weakens: true, text: `${owner} の Invariant ${ib.name} の式が変わる: ${ib.expression} → ${ia.expression}（緩くなっていないか確かめる）。`, element: el(ctx, owner, ib.name), path: ia.path });
     else if (ib.checkOn.some((t) => !ia.checkOn.includes(t)))
       add({ kind: "invariant", weakens: true, text: `${owner} の Invariant ${ib.name} を確かめる時が減る: ${ib.checkOn.join("・")} → ${ia.checkOn.join("・")}。`, element: el(ctx, owner, ib.name), path: ia.path });
+    if (ia && ia.error !== ib.error) add({ kind: "invariant", weakens: false, text: `${owner} の Invariant ${ib.name} のエラーが変わる: ${ib.error} → ${ia.error}。`, element: el(ctx, owner, ib.name), path: ia.path });
   }
   for (const ia of a) if (!b.some((x) => x.name === ia.name)) add({ kind: "invariant", weakens: false, text: `${owner} に Invariant ${ia.name}（${ia.expression}）が加わる。`, element: el(ctx, owner, ia.name), path: ia.path });
 }
@@ -124,22 +139,80 @@ function guardChanges(ctx: string, b: AggregateIR, a: AggregateIR, add: Add): vo
   for (const ob of b.operations) {
     const oa = a.operations.find((x) => x.name === ob.name);
     if (!oa) continue;
-    const norm = (r: string) => r.replace(/\s+/g, "");
     for (const r of ob.require) if (!oa.require.map(norm).includes(norm(r))) add({ kind: "guard", weakens: true, text: `${b.name}.${ob.name} の require から ${r} がなくなる（その条件を満たさなくてもできる）。`, element: el(ctx, b.name, ob.name), path: oa.path });
     for (const r of oa.require) if (!ob.require.map(norm).includes(norm(r))) add({ kind: "guard", weakens: false, text: `${b.name}.${ob.name} の require に ${r} が加わる。`, element: el(ctx, b.name, ob.name), path: oa.path });
+    assignmentChanges(`${b.name}.${ob.name} の changes`, el(ctx, b.name, ob.name), ob.changes, oa.changes, add, oa.path);
   }
+  // A factory's `require` is not compared: the validator rejects any (no state exists yet), and both models are valid.
   for (const fb of b.factories) {
     const fa = a.factories.find((x) => x.name === fb.name);
-    if (!fa) continue;
-    for (const r of fb.require) if (!fa.require.includes(r)) add({ kind: "guard", weakens: true, text: `${b.name}.${fb.name}（Factory）の require から ${r} がなくなる。`, element: el(ctx, b.name, fb.name), path: fa.path });
+    if (fa) assignmentChanges(`${b.name}.${fb.name}（Factory）の fields`, el(ctx, b.name, fb.name), fb.fields, fa.fields, add, fa.path);
   }
+}
+
+/** Field → expression maps (an operation's `changes`, a factory's `fields`): what the aggregate ends up holding. */
+function assignmentChanges(what: string, element: string, b: Record<string, string>, a: Record<string, string>, add: Add, path: Path): void {
+  for (const f of new Set([...Object.keys(b), ...Object.keys(a)])) {
+    const vb = b[f];
+    const va = a[f];
+    if (vb !== undefined && va !== undefined && norm(vb) === norm(va)) continue;
+    add({ kind: "effect", weakens: false, text: `${what} の ${f} が変わる: ${vb ?? "なし"} → ${va ?? "なし"}。`, element, path });
+  }
+}
+
+function enumChanges(ctx: string, b: EnumIR, a: EnumIR, add: Add): void {
+  for (const v of a.values) if (!b.values.includes(v)) add({ kind: "constraint", weakens: false, text: `${b.name} に値 ${v} が加わる。`, element: el(ctx, b.name), path: a.path });
+  for (const v of b.values) if (!a.values.includes(v)) add({ kind: "constraint", weakens: false, text: `${b.name} から値 ${v} がなくなる。`, element: el(ctx, b.name), path: a.path });
+}
+
+const OP_SYMBOL: Record<QueryFilterIR["op"], string> = { eq: "==", ne: "!=", lt: "<", lte: "<=", gt: ">", gte: ">=" };
+
+function filterText(f: QueryFilterIR): string {
+  const rhs = f.principal !== undefined ? `principal.${f.principal}` : (f.param ?? (typeof f.value === "string" ? f.value : JSON.stringify(f.value)));
+  return `${f.field} ${OP_SYMBOL[f.op]} ${rhs}`;
+}
+
+function queryChanges(ctx: string, b: QueryIR, a: QueryIR, models: Models, add: Add): void {
+  const where = el(ctx, b.name);
+  if (b.authorize && a.authorize) authorizeChanges(where, b.authorize, a.authorize, add, a.path);
+  const fb = b.where.map(filterText);
+  const fa = a.where.map(filterText);
+  for (const f of b.where) {
+    const t = filterText(f);
+    if (fa.includes(t)) continue;
+    // A filter on the principal or on a literal always applies; one on a parameter is the caller's choice.
+    const always = f.param === undefined;
+    add({ kind: "access", weakens: always, text: `${where} の行の絞り込み ${t} がなくなる${always ? "（絞り込まれていた行も返す）" : ""}。`, element: where, path: a.path });
+  }
+  for (const t of fa) if (!fb.includes(t)) add({ kind: "access", weakens: false, text: `${where} に行の絞り込み ${t} が加わる。`, element: where, path: a.path });
+  rateLimitChanges(where, b, a, models, add, a.path);
+  const named = (q: QueryIR) => q.scenarios.map((s) => ({ name: s.name, then: {}, path: s.path }));
+  scenarioChanges(ctx, b.name, named(b), named(a), add);
+  const expected = (s: QueryIR["scenarios"][number]) => JSON.stringify([s.then.items, s.then.nextCursor]);
+  for (const sb of b.scenarios) {
+    const sa = a.scenarios.find((x) => x.name === sb.name);
+    if (sa && expected(sa) !== expected(sb)) add({ kind: "scenario", weakens: false, text: `${b.name} のシナリオ ${sb.name} の期待が変わる。`, element: el(ctx, b.name, sb.name), path: sa.path });
+  }
+}
+
+function rateLimitChanges(where: string, b: Limited, a: Limited, models: Models, add: Add, path: Path): void {
+  const eb = effectiveRateLimit(models.b, b);
+  const ea = effectiveRateLimit(models.a, a);
+  if (eb?.requests === ea?.requests && eb?.per === ea?.per && eb?.by === ea?.by) return;
+  const show = (owner: Limited, e: RateLimitIR | undefined) => {
+    const limit = e ? `${e.requests} 回/${e.per}（${e.by} ごと）` : "なし";
+    return owner.rateLimit === undefined ? `既定の ${limit}` : limit;
+  };
+  const rate = (r: RateLimitIR) => r.requests / windowSeconds(r);
+  const looser = eb !== undefined && (ea === undefined || rate(ea) > rate(eb));
+  add({ kind: "access", weakens: looser, text: `${where} の rate_limit が変わる: ${show(b, eb)} → ${show(a, ea)}。`, element: where, path });
 }
 
 function scenarioChanges(ctx: string, owner: string, b: { name: string; then: { raises?: string } }[], a: { name: string; then: { raises?: string }; path: Path }[], add: Add): void {
   for (const sb of b) {
     const sa = a.find((x) => x.name === sb.name);
     if (!sa) {
-      add({ kind: "scenario", weakens: true, text: `${owner} のシナリオ ${sb.name}${sb.then.raises ? `（${sb.then.raises} になること）` : ""}がなくなる。生成するテストからも消える。`, element: el(ctx, owner, sb.name) });
+      add({ kind: "scenario", weakens: true, text: `${owner} のシナリオ ${sb.name}${sb.then.raises ? `（${sb.then.raises} になること）` : " "}がなくなる。生成するテストからも消える。`, element: el(ctx, owner, sb.name) });
       continue;
     }
     if (sb.then.raises && sa.then.raises !== sb.then.raises)
@@ -161,15 +234,43 @@ function authorizeChanges(where: string, b: AuthorizeIR, a: AuthorizeIR, add: Ad
   }
 }
 
-function useCaseChanges(ctx: string, b: UseCaseIR, a: UseCaseIR, add: Add): void {
-  if (b.authorize && a.authorize) authorizeChanges(el(ctx, b.name), b.authorize, a.authorize, add, a.path);
-  const fails = (uc: UseCaseIR) => JSON.stringify(uc.steps).match(/"kind":"fail","error":"\w+"/g) ?? [];
-  const fb = fails(b);
-  const fa = fails(a);
-  for (const f of new Set(fb)) {
-    const count = (xs: string[]) => xs.filter((x) => x === f).length;
-    if (count(fa) < count(fb)) add({ kind: "guard", weakens: true, text: `${b.name} の手順から fail ${/"error":"(\w+)"/.exec(f)![1]} が減る（その場合も止まらずに進む）。`, element: el(ctx, b.name), path: a.path });
+/** Each `fail` step with the conditions of the `if`s around it (an `else` branch negates its condition). */
+function failSteps(steps: StepIR[], guards: string[] = [], out: { error: string; guards: string[] }[] = []): { error: string; guards: string[] }[] {
+  for (const s of steps) {
+    if (s.kind === "fail") out.push({ error: s.error, guards });
+    else if (s.kind === "if") {
+      failSteps(s.then, [...guards, s.condition], out);
+      failSteps(s.else, [...guards, `not (${s.condition})`], out);
+    }
   }
+  return out;
+}
+
+function useCaseChanges(ctx: string, b: UseCaseIR, a: UseCaseIR, models: Models, add: Add): void {
+  const where = el(ctx, b.name);
+  if (b.authorize && a.authorize) authorizeChanges(where, b.authorize, a.authorize, add, a.path);
+  rateLimitChanges(where, b, a, models, add, a.path);
+  const fb = failSteps(b.steps);
+  const fa = failSteps(a.steps);
+  const condition = (guards: string[]) => (guards.length === 0 ? "（条件なし）" : guards.length === 1 ? guards[0]! : guards.map((g) => `(${g})`).join(" and "));
+  let failChanged = false;
+  for (const error of new Set(fb.map((f) => f.error))) {
+    const ob = fb.filter((f) => f.error === error);
+    const oa = fa.filter((f) => f.error === error);
+    if (oa.length < ob.length) {
+      failChanged = true;
+      add({ kind: "guard", weakens: true, text: `${b.name} の手順から fail ${error} が減る（その場合も止まらずに進む）。`, element: where, path: a.path });
+    }
+    for (let i = 0; i < Math.min(ob.length, oa.length); i++) {
+      const cb = condition(ob[i]!.guards);
+      const ca = condition(oa[i]!.guards);
+      if (norm(cb) === norm(ca)) continue;
+      failChanged = true;
+      add({ kind: "guard", weakens: true, text: `${b.name} の fail ${error} の条件が変わる: ${cb} → ${ca}（緩くなっていないか確かめる）。`, element: where, path: a.path });
+    }
+  }
+  const shape = (uc: UseCaseIR) => JSON.stringify(uc.steps, (k, v: unknown) => (k === "path" ? undefined : typeof v === "string" ? norm(v) : v));
+  if (!failChanged && shape(a) !== shape(b)) add({ kind: "effect", weakens: false, text: `${b.name} の手順が変わる。`, element: where, path: a.path });
   scenarioChanges(ctx, b.name, b.scenarios, a.scenarios, add);
 }
 

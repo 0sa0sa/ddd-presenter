@@ -7,12 +7,12 @@ import { Document, isMap, isNode, isScalar, isSeq, parseDocument, type Node } fr
 import type { Diagnostic, Path } from "../diagnostics.ts";
 import type { AggregateIR, AuthorizeIR, ContextIR, EventEmissionIR, FieldIR, InvariantIR, ModelIR, ParameterIR, RateLimitIR, StepIR, UseCaseIR } from "../ir.ts";
 import { parseModel } from "../parse.ts";
-import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, RELEVANCE, type QueryIR } from "../queries.ts";
+import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, fieldNumbers, RELEVANCE, type QueryIR } from "../ir.ts";
 import { parseTypeExpr, typeToString, type Type } from "../types.ts";
 import { analyzeModel, pascal, toSnake } from "../validate.ts";
 import { MANIFEST_FILE } from "./assemble.ts";
 import { OPTIONS_PROTO } from "./options-proto.ts";
-import { enumPrefix, protoPackage, protoService, queryRpc, useCaseRpc } from "./proto-names.ts";
+import { enumPrefix, enumValueName, protoPackage, protoService, queryRpc, useCaseRpc } from "./proto-names.ts";
 
 export interface SplitOutput {
   /** Relative path → content. Empty when the YAML could not be read. */
@@ -21,26 +21,145 @@ export interface SplitOutput {
 }
 
 const json = (v: unknown) => JSON.stringify(v);
-const oneLine = (s: string) => s.replace(/\s*\n\s*/g, " ").trim();
+/**
+ * An expression on one line: line breaks between tokens become spaces; a line break inside a string literal becomes
+ * the `\n` escape (a .domain / .flow string ends at the end of the line), which the expression reads as the same text.
+ */
+function oneLine(s: string): string {
+  let out = "";
+  let quote: string | undefined;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (quote) {
+      if (c === "\\" && i + 1 < s.length) {
+        out += c + s[++i];
+        continue;
+      }
+      if (c === quote) quote = undefined;
+      out += c === "\n" ? "\\n" : c === "\r" ? "" : c;
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    if (c === "\n") {
+      out = out.replace(/\s+$/, "") + " ";
+      while (i + 1 < s.length && /\s/.test(s[i + 1]!)) i++;
+      continue;
+    }
+    out += c;
+  }
+  return out.trim();
+}
 
-/** Comment lines written above a YAML node (on the sequence item, the mapping key, or the first key of an item). */
-function yamlComment(doc: Document, path: Path): string[] {
-  if (!path.length) return [];
+/** Where a YAML comment sits: the node, and whether it is the comment above it or the one after it on its line. */
+type CommentSlot = { node: Node; at: "before" | "after" };
+
+/**
+ * The comments of a YAML model on their way into the split files. Declarations take the comment above them
+ * (`yamlComment`); every other comment of a context (above a section key such as `queries:`, on a nested key, at
+ * the end of a line) is handed to the nearest declaration the files write, so `migrate --split` loses none.
+ */
+class CommentPlan {
+  /** Comments consumed so far, and the declaration paths asked for, in the order the files write them. */
+  readonly used = new Set<Node>();
+  readonly usedAfter = new Set<Node>();
+  readonly anchors: string[] = [];
+  constructor(readonly extra = new Map<string, string[]>()) {}
+
+  take(slot: CommentSlot): void {
+    (slot.at === "before" ? this.used : this.usedAfter).add(slot.node);
+  }
+
+  taken(slot: CommentSlot): boolean {
+    return (slot.at === "before" ? this.used : this.usedAfter).has(slot.node);
+  }
+}
+
+const plans = new WeakMap<Document, CommentPlan>();
+const lines = (c: string) => c.split("\n").map((l) => l.replace(/^ /, ""));
+
+/** The comment above a YAML node: on the sequence item, the mapping key, or the first key of an item. */
+function commentSlot(doc: Document, path: Path): CommentSlot | undefined {
+  if (!path.length) return undefined;
   const parent = path.length === 1 ? doc.contents : doc.getIn(path.slice(0, -1), true);
   const last = path[path.length - 1];
-  let c: string | undefined;
   if (isSeq(parent) && typeof last === "number") {
     const item = parent.items[last] as Node | undefined;
-    c = item?.commentBefore ?? undefined;
-    if (!c && isMap(item)) {
+    if (item?.commentBefore) return { node: item, at: "before" };
+    if (isMap(item)) {
       const first = item.items[0];
-      if (first && isNode(first.key)) c = first.key.commentBefore ?? undefined;
+      if (first && isNode(first.key) && first.key.commentBefore) return { node: first.key, at: "before" };
     }
   } else if (isMap(parent)) {
     const pair = parent.items.find((p) => isScalar(p.key) && p.key.value === last);
-    if (pair && isNode(pair.key)) c = pair.key.commentBefore ?? undefined;
+    if (pair && isNode(pair.key) && pair.key.commentBefore) return { node: pair.key, at: "before" };
   }
-  return c ? c.split("\n").map((l) => l.replace(/^ /, "")) : [];
+  return undefined;
+}
+
+/** Comment lines for the declaration at `path`: its own comment, after the leftovers handed to it. */
+function yamlComment(doc: Document, path: Path): string[] {
+  const plan = plans.get(doc);
+  const slot = commentSlot(doc, path);
+  const own = slot ? lines(slot.node.commentBefore!) : [];
+  if (!plan) return own;
+  if (slot) plan.take(slot);
+  const k = JSON.stringify(path);
+  plan.anchors.push(k);
+  return [...(plan.extra.get(k) ?? []), ...own];
+}
+
+/** Every comment of the contexts, with its path; comments inside scenarios travel with the scenarios file. */
+function contextComments(doc: Document): { path: Path; slot: CommentSlot }[] {
+  const out: { path: Path; slot: CommentSlot }[] = [];
+  const add = (node: unknown, path: Path) => {
+    if (!isNode(node)) return;
+    if (node.commentBefore) out.push({ path, slot: { node, at: "before" } });
+    if (node.comment) out.push({ path, slot: { node, at: "after" } });
+  };
+  const walk = (node: unknown, path: Path): void => {
+    if (path.length > 1 && path[path.length - 2] === "scenarios") return;
+    if (isSeq(node)) {
+      node.items.forEach((item, i) => {
+        add(item, [...path, i]);
+        walk(item, [...path, i]);
+      });
+      if (node.comment) out.push({ path, slot: { node, at: "after" } });
+    } else if (isMap(node)) {
+      for (const pair of node.items) {
+        if (!isScalar(pair.key)) continue;
+        const p = [...path, String(pair.key.value)];
+        add(pair.key, p);
+        if (isScalar(pair.value)) add(pair.value, p);
+        else if (isNode(pair.value) && pair.value.commentBefore) out.push({ path: p, slot: { node: pair.value, at: "before" } });
+        if (String(pair.key.value) !== "scenarios") walk(pair.value, p);
+      }
+      if (node.comment) out.push({ path, slot: { node, at: "after" } });
+    }
+  };
+  const contexts = isMap(doc.contents) ? doc.contents.items.find((p) => isScalar(p.key) && p.key.value === "contexts")?.value : undefined;
+  if (isSeq(contexts)) contexts.items.forEach((c, i) => walk(c, ["contexts", i]));
+  return out;
+}
+
+/**
+ * Hands each comment the first pass did not write to a declaration: the first one written inside it (a comment above
+ * `queries:` goes with the first query), else the closest one around it.
+ */
+function leftoverComments(doc: Document, first: CommentPlan): Map<string, string[]> {
+  const extra = new Map<string, string[]>();
+  const anchors = first.anchors.map((k) => ({ k, path: JSON.parse(k) as Path }));
+  const within = (inner: Path, outer: Path) => outer.length <= inner.length && outer.every((x, i) => x === inner[i]);
+  for (const { path, slot } of contextComments(doc)) {
+    if (first.taken(slot)) continue;
+    const text = slot.at === "before" ? slot.node.commentBefore : slot.node.comment;
+    if (!text) continue;
+    const target = anchors.find((a) => within(a.path, path)) ?? anchors.filter((a) => within(path, a.path)).sort((a, b) => b.path.length - a.path.length)[0];
+    if (!target) continue;
+    const list = extra.get(target.k) ?? [];
+    if (!list.length) extra.set(target.k, list);
+    list.push(...lines(text));
+  }
+  return extra;
 }
 
 class Writer {
@@ -98,8 +217,8 @@ interface ProtoScope {
 }
 
 /** A model type as a proto field: label, proto type and field options; undefined when only `type_expr` can carry it. */
-function protoField(type: string, required: boolean, scope: ProtoScope, queryParam: boolean): { label: string; type: string; options: string[] } {
-  const fallback = () => ({ label: (queryParam ? !required : !required) ? "optional " : "", type: "string", options: [`(ddd.v1.type_expr) = ${json(type)}`] });
+function protoField(type: string, required: boolean, scope: ProtoScope): { label: string; type: string; options: string[] } {
+  const fallback = () => ({ label: required ? "" : "optional ", type: "string", options: [`(ddd.v1.type_expr) = ${json(type)}`] });
   const t = parseTypeExpr(type);
   if (!t) return fallback();
   const scalar = (e: { name: string; args: { name: string; args: unknown[] }[] }): { type: string; options: string[] } | undefined => {
@@ -144,16 +263,34 @@ function rulesOption(f: FieldIR): string[] {
   return [`(ddd.v1.rules) = { ${entries.map(([k, v]) => `${k}: ${typeof v === "string" ? json(v) : String(v)}`).join(" ")} }`];
 }
 
-function writeFields(w: Writer, fields: FieldIR[], scope: ProtoScope, doc: Document | undefined, queryParams = false, startAt = 1): number {
-  let n = startAt;
-  for (const f of fields) {
+/** Writes the fields with their wire numbers (`fieldNumbers`) and reserves the numbers left unused below the highest. */
+function writeFields(w: Writer, fields: FieldIR[], scope: ProtoScope, doc: Document | undefined, startAt = 1): number {
+  const numbers = fieldNumbers(fields, startAt);
+  fields.forEach((f, i) => {
     if (doc) w.comments(yamlComment(doc, f.path));
     w.doc(f.description);
-    const pf = protoField(f.type, f.required, scope, queryParams);
+    const pf = protoField(f.type, f.required, scope);
     const options = [...pf.options, ...rulesOption(f)];
-    w.line(`${pf.label}${pf.type} ${f.name} = ${n++}${options.length ? ` [${options.join(", ")}]` : ""};`);
+    w.line(`${pf.label}${pf.type} ${f.name} = ${numbers[i]}${options.length ? ` [${options.join(", ")}]` : ""};`);
+  });
+  const gaps = reservedRanges(numbers, startAt);
+  if (gaps.length) w.line(`reserved ${gaps.join(", ")};`);
+  return startAt + fields.length;
+}
+
+/** The numbers from `first` up to the highest used one that no field uses, as protobuf `reserved` ranges. */
+function reservedRanges(numbers: number[], first: number): string[] {
+  const used = new Set(numbers);
+  const max = Math.max(first - 1, ...numbers);
+  const out: string[] = [];
+  for (let n = first; n <= max; n++) {
+    if (used.has(n)) continue;
+    let end = n;
+    while (end + 1 <= max && !used.has(end + 1)) end++;
+    out.push(end === n ? String(n) : `${n} to ${end}`);
+    n = end;
   }
-  return n;
+  return out;
 }
 
 const UNIT = (u: string) => u.toUpperCase();
@@ -203,7 +340,7 @@ function writeProto(model: ModelIR, ctx: ContextIR, ci: number, doc: Document, a
     const prefix = enumPrefix(e.name);
     const names = new Set<string>();
     const values = e.values.map((v) => {
-      const name = prefix + toSnake(v).toUpperCase();
+      const name = enumValueName(e.name, v);
       // The value is read back as the lowercased name without the prefix; anything else is spelled out.
       const back = name.slice(prefix.length).toLowerCase();
       names.add(name);
@@ -287,7 +424,7 @@ function writeProto(model: ModelIR, ctx: ContextIR, ci: number, doc: Document, a
         mw.line(`string tenant_id = 1${model.security.tenancy.type === "UUID" ? " [(ddd.v1.type) = UUID]" : ""};`);
         first = 2;
       }
-      writeFields(mw, u.input, scope, doc, false, first);
+      writeFields(mw, u.input, scope, doc, first);
       mw.close();
       mw.blank();
       const ret = ca?.useCases.get(u.name)?.returnType;
@@ -313,7 +450,7 @@ function writeProto(model: ModelIR, ctx: ContextIR, ci: number, doc: Document, a
       w.close();
       const mw = new Writer();
       mw.open(`message ${req} {`);
-      let n = writeFields(mw, q.params, scope, doc, true);
+      let n = writeFields(mw, q.params, scope, doc);
       if (q.search) {
         mw.line(`// Search text (search ${q.search.param} in the .flow).`);
         mw.line(`optional string ${q.search.param} = ${n++};`);
@@ -328,7 +465,7 @@ function writeProto(model: ModelIR, ctx: ContextIR, ci: number, doc: Document, a
       mw.open(`message ${res} {`);
       mw.open("message Item {");
       const returned = agg ? (q.returns ? q.returns.flatMap((r) => agg.fields.filter((f) => f.name === r)) : agg.fields) : [];
-      writeFields(mw, returned.map((f) => ({ ...f, description: undefined })), { ...scope, inside: undefined }, undefined);
+      writeFields(mw, returned.map((f) => ({ ...f, description: undefined, number: undefined })), { ...scope, inside: undefined }, undefined);
       mw.close();
       mw.line("repeated Item items = 1;");
       mw.line("optional string next_cursor = 2;");
@@ -364,7 +501,7 @@ function writeResult(w: Writer, t: Type, scope: ProtoScope): void {
   const required = t.k !== "optional";
   const inner = t.k === "optional" ? t.inner : t;
   if (inner.k === "null" || inner.k === "duration" || inner.k === "event") return;
-  const pf = protoField(typeToString(inner), required, scope, false);
+  const pf = protoField(typeToString(inner), required, scope);
   w.line(`${pf.label}${pf.type} result = 1${pf.options.length ? ` [${pf.options.join(", ")}]` : ""};`);
 }
 
@@ -374,14 +511,23 @@ function writeResult(w: Writer, t: Type, scope: ProtoScope): void {
 
 const DEFAULT_CHECK = ["construct", "transition"];
 
-function paramsText(ps: ParameterIR[]): string {
-  return ps.map((p) => `${p.name}: ${p.type}${p.required ? "" : "?"}`).join(", ");
+/** A parameter list; one parameter per line, each under its description, when any parameter has one. */
+function paramsText(ps: ParameterIR[], w: Writer): string {
+  const one = (p: ParameterIR) => `${p.name}: ${p.type}${p.required ? "" : "?"}`;
+  const docs = ps.map((p) => p.description);
+  if (docs.every((d) => d === undefined)) return ps.map(one).join(", ");
+  const indent = "  ".repeat(w.depth);
+  const lines = ps.flatMap((p, i) => [
+    ...(docs[i]?.split("\n").map((l) => `${indent}  //${l ? ` ${l}` : ""}`) ?? []),
+    `${indent}  ${one(p)}${i < ps.length - 1 ? "," : ""}`,
+  ]);
+  return `\n${lines.join("\n")}\n${indent}`;
 }
 
 function writeInvariant(w: Writer, inv: InvariantIR, doc: Document): void {
   w.comments(yamlComment(doc, inv.path));
   w.doc(inv.description);
-  const on = inv.checkOn.join(",") === DEFAULT_CHECK.join(",") ? "" : inv.checkOn.length ? ` on ${inv.checkOn.join(", ")}` : " on none";
+  const on = inv.checkOn.join(",") === DEFAULT_CHECK.join(",") ? "" : ` on ${inv.checkOn.join(", ")}`;
   w.line(`invariant ${inv.name}: ${oneLine(inv.expression)} else ${inv.error}${on}`);
 }
 
@@ -435,7 +581,7 @@ function writeDomain(ctx: ContextIR, doc: Document): string | undefined {
     any = true;
     w.comments(yamlComment(doc, x.path));
     w.doc(x.description);
-    w.line(`extension ${x.name}(${paramsText(x.parameters)}) -> ${x.returns}${x.testDefault !== undefined ? ` default ${json(x.testDefault)}` : ""}`);
+    w.line(`extension ${x.name}(${paramsText(x.parameters, w)}) -> ${x.returns}${x.testDefault !== undefined ? ` default ${json(x.testDefault)}` : ""}`);
     w.blank();
   }
   for (const v of ctx.valueObjects) {
@@ -468,14 +614,14 @@ function writeDomain(ctx: ContextIR, doc: Document): string | undefined {
     for (const g of a.stateGuards) {
       w.comments(yamlComment(doc, g.path));
       w.doc(g.description);
-      w.line(`guard ${g.name}${g.parameters.length ? `(${paramsText(g.parameters)})` : ""}: ${oneLine(g.expression)} else ${g.error}`);
+      w.line(`guard ${g.name}${g.parameters.length ? `(${paramsText(g.parameters, w)})` : ""}: ${oneLine(g.expression)} else ${g.error}`);
     }
     const member = (kind: "factory" | "operation", m: AggregateIR["factories"][number] | AggregateIR["operations"][number], entries: [string, string][]) => {
       w.blank();
       w.comments(yamlComment(doc, m.path));
       w.doc(m.description);
       const req = m.require.length ? ` requires ${m.require.map(oneLine).join(", ")}` : "";
-      w.open(`${kind} ${m.name}(${paramsText(m.parameters)})${req} {`);
+      w.open(`${kind} ${m.name}(${paramsText(m.parameters, w)})${req} {`);
       if (entries.length) writeMap(w, kind === "factory" ? "new" : "change", entries);
       writeEmits(w, m.emits);
       w.close();
@@ -650,6 +796,7 @@ function writeUseCase(w: Writer, u: UseCaseIR, doc: Document): void {
 function writeManifest(doc: Document, model: ModelIR): string {
   const out = new Document();
   out.commentBefore = doc.commentBefore;
+  out.comment = doc.comment;
   const root = out.createNode({}) as ReturnType<Document["createNode"]> & { items: unknown[] };
   const src = doc.contents;
   if (isMap(src)) {
@@ -738,27 +885,32 @@ export function splitModelText(text: string): SplitOutput {
   if (!parsed.model || parsed.diagnostics.some((d) => d.severity === "error")) return { files: {}, diagnostics: parsed.diagnostics };
   const model = parsed.model;
   const doc = parseDocument(text);
-  let analysis: ReturnType<typeof analyzeModel> | undefined;
-  try {
-    analysis = analyzeModel(model);
-  } catch {
-    analysis = undefined;
-  }
-  const files: Record<string, string> = {};
-  files[MANIFEST_FILE] = writeManifest(doc, model);
-  model.contexts.forEach((ctx, ci) => {
-    const base = toSnake(ctx.name);
-    // buf layout: the package cleaning_staff.v1 lives in cleaning_staff/v1/.
-    files[`${base}/v1/${base}.proto`] = writeProto(model, ctx, ci, doc, analysis);
-    const domain = writeDomain(ctx, doc);
-    if (domain) files[`${base}.domain`] = domain;
-    const flow = writeFlow(ctx, doc);
-    if (flow) files[`${base}.flow`] = flow;
-    const scenarios = writeScenarios(doc, ctx);
-    if (scenarios) files[`${base}.scenarios.yaml`] = scenarios;
-  });
-  files["ddd/v1/options.proto"] = OPTIONS_PROTO;
-  files["buf.yaml"] = BUF_YAML;
+  const analysis = analyzeModel(model);
+  const write = () => {
+    const files: Record<string, string> = {};
+    files[MANIFEST_FILE] = writeManifest(doc, model);
+    model.contexts.forEach((ctx, ci) => {
+      const base = toSnake(ctx.name);
+      // buf layout: the package cleaning_staff.v1 lives in cleaning_staff/v1/.
+      files[`${base}/v1/${base}.proto`] = writeProto(model, ctx, ci, doc, analysis);
+      const domain = writeDomain(ctx, doc);
+      if (domain) files[`${base}.domain`] = domain;
+      const flow = writeFlow(ctx, doc);
+      if (flow) files[`${base}.flow`] = flow;
+      const scenarios = writeScenarios(doc, ctx);
+      if (scenarios) files[`${base}.scenarios.yaml`] = scenarios;
+    });
+    files["ddd/v1/options.proto"] = OPTIONS_PROTO;
+    files["buf.yaml"] = BUF_YAML;
+    return files;
+  };
+  // The first pass finds which comments the declarations carry; the second writes the rest with them.
+  const first = new CommentPlan();
+  plans.set(doc, first);
+  write();
+  plans.set(doc, new CommentPlan(leftoverComments(doc, first)));
+  const files = write();
+  plans.delete(doc);
   return { files, diagnostics: parsed.diagnostics };
 }
 

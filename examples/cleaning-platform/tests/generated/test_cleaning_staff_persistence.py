@@ -8,8 +8,10 @@ context (no database needed).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from types import TracebackType
 from typing import Any
 from uuid import UUID
 
@@ -31,6 +33,7 @@ from cleaning_platform.generated.cleaning_staff.domain.value_objects import Emai
 from cleaning_platform.generated.cleaning_staff.persistence.postgres import (
     CLEANING_STAFF_INVITATION_TABLE,
     PostgresCleaningStaffInvitationRepository,
+    PostgresUnitOfWork,
 )
 from cleaning_platform.generated.cleaning_staff.persistence.rows import (
     cleaning_staff_invitation_from_row,
@@ -51,6 +54,22 @@ class _Cursor:
         return self._rows
 
 
+class _Transaction:
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def __enter__(self) -> None:
+        self._events.append("begin")
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._events.append("commit" if exc_type is None else "rollback")
+
+
 class _ScriptedConnection:
     """A SqlConnection that records the statements and answers each with the next scripted rows."""
 
@@ -58,11 +77,15 @@ class _ScriptedConnection:
         self._answers = list(answers)
         self.queries: list[str] = []
         self.params: list[Mapping[str, Any]] = []
+        self.transactions: list[str] = []
 
     def execute(self, query: str, params: Mapping[str, Any]) -> _Cursor:
         self.queries.append(query)
         self.params.append(params)
         return _Cursor(self._answers.pop(0) if self._answers else [])
+
+    def transaction(self) -> _Transaction:
+        return _Transaction(self.transactions)
 
 
 def _database_row(row: Mapping[str, object]) -> dict[str, Any]:
@@ -179,6 +202,40 @@ def test_cleaning_staff_invitation_row_level_security_needs_a_transaction() -> N
                 expires_at=datetime.fromisoformat("2026-01-08T10:00:00+00:00"),
             ).id,
         )
+
+
+def test_unit_of_work_blocks_do_not_share_loaded_versions() -> None:
+    """Two concurrent units of work load the same row at version 1. The second saves and commits;
+    the first one's stale save then expects version 1 (its own load) and conflicts instead of
+    overwriting. Each block has its own connection and transaction, and only commit() commits.
+    """
+    tenant = TenantId(UUID("00000000-0000-4000-8000-0000000000a1"))
+    aggregate = CleaningStaffInvitation(
+        tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
+        id=UUID("00000000-0000-0000-0000-000000000001"),
+        email=EmailAddress(value="staff@example.com"),
+        status=InvitationStatus.PENDING,
+        created_at=datetime.fromisoformat("2026-01-01T10:00:00+00:00"),
+        expires_at=datetime.fromisoformat("2026-01-08T10:00:00+00:00"),
+    )
+    row = {**_database_row(cleaning_staff_invitation_to_row(aggregate)), "version": 1}
+    first = _ScriptedConnection([], [{"tenant": str(tenant)}], [row], [], [])
+    second = _ScriptedConnection([], [{"tenant": str(tenant)}], [row], [], [{"version": 2}])
+    with PostgresUnitOfWork(lambda: nullcontext(first)) as uow:
+        stale = uow.cleaning_staff_invitation_repository.get(tenant, aggregate.id)
+        assert stale is not None
+        with PostgresUnitOfWork(lambda: nullcontext(second)) as other:
+            fresh = other.cleaning_staff_invitation_repository.get(tenant, aggregate.id)
+            assert fresh is not None
+            other.cleaning_staff_invitation_repository.save(tenant, fresh)
+            other.commit()
+        with pytest.raises(ConcurrencyConflict):
+            uow.cleaning_staff_invitation_repository.save(tenant, stale)
+    pairs = zip(first.queries, first.params, strict=True)
+    updates = [p for q, p in pairs if q == CLEANING_STAFF_INVITATION_TABLE.update]
+    assert [p["p8"] for p in updates] == [1]
+    assert first.transactions == ["begin", "rollback"]
+    assert second.transactions == ["begin", "commit", "begin", "rollback"]
 
 
 def test_cursor_codec_signature_fingerprint_rotation_and_expiry() -> None:

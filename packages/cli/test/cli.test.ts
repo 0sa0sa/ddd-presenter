@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GENERATOR_VERSION } from "@ddd/generator";
 import type { Io } from "../src/commands.ts";
 import { run } from "../src/main.ts";
 
@@ -43,7 +44,7 @@ describe("ddd CLI", () => {
 
   test("version", () => {
     const r = cli(["version", "--format", "json"]);
-    expect(JSON.parse(r.out)).toMatchObject({ generator_version: "0.1.0", schema_version: 1 });
+    expect(JSON.parse(r.out)).toMatchObject({ generator_version: GENERATOR_VERSION, schema_version: 1 });
   });
 
   test("validate: exit codes and JSON output", () => {
@@ -64,7 +65,7 @@ describe("ddd CLI", () => {
     const g = cli(["generate", model]);
     expect(g.code).toBe(0);
     expect(existsSync(join(dir, "src/cleaning_platform/generated/cleaning_staff/domain/aggregates.py"))).toBe(true);
-    expect(JSON.parse(readFileSync(join(dir, "ddd.lock"), "utf8")).generator_version).toBe("0.1.0");
+    expect(JSON.parse(readFileSync(join(dir, "ddd.lock"), "utf8")).generator_version).toBe(GENERATOR_VERSION);
 
     expect(cli(["diff", model, "--check"]).code).toBe(0);
 
@@ -337,6 +338,60 @@ describe("ddd CLI", () => {
     const { model } = project();
     expect(cli(["migrate", model]).out).toContain("nothing to migrate");
   });
+
+  test("migrate takes a directory like the other commands; a multi-file model has nothing to migrate", () => {
+    const { dir } = project();
+    expect(cli(["migrate", dir]).out).toContain("nothing to migrate");
+    const split = join(dir, "split");
+    expect(cli(["migrate", dir, "--split", "--out", split]).code).toBe(0);
+    const again = cli(["migrate", split]);
+    expect(again.code).toBe(0);
+    expect(again.out).toContain("already");
+    expect(cli(["migrate", split, "--split"]).code).toBe(0);
+  });
+
+  test("generate --format json prints the plan as JSON", () => {
+    const { model } = project();
+    const r = cli(["generate", model, "--format", "json"]);
+    expect(r.code).toBe(0);
+    const out = JSON.parse(r.out);
+    expect(out.written).toBeGreaterThan(20);
+    expect(out.entries.every((e: { action: string }) => e.action === "create")).toBe(true);
+    expect(out).toMatchObject({ breaking: [], pruned: 0 });
+    expect(JSON.parse(cli(["generate", model, "--format", "json", "--dry-run"]).out).written).toBe(0);
+  });
+
+  test("a ddd.lock with another schema_version blocks generation until --update-lock", () => {
+    const { dir, model } = project();
+    writeFileSync(join(dir, "ddd.lock"), JSON.stringify({ generator_version: GENERATOR_VERSION, schema_version: 99 }));
+    const r = cli(["generate", model]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("schema_version 99");
+    expect(JSON.parse(readFileSync(join(dir, "ddd.lock"), "utf8")).schema_version).toBe(99);
+    expect(cli(["generate", model, "--update-lock"]).code).toBe(0);
+  });
+
+  test("an option the command does not take, or an extra argument, is a usage error", () => {
+    const { dir, model } = project();
+    const r = cli(["validate", model, "--patch"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("--patch");
+    expect(cli(["validate", model, "--smt2", join(dir, "zz")]).code).toBe(2);
+    expect(existsSync(join(dir, "zz"))).toBe(false);
+    expect(cli(["diff", model, "--dry-run"]).code).toBe(2);
+    expect(cli(["migrate", model, "--format", "json"]).code).toBe(2);
+    expect(cli(["init", join(dir, "x"), "--format", "json"]).code).toBe(2);
+    expect(cli(["migrate", model, "--write"]).code).toBe(2);
+    expect(cli(["validate", model, "other.yaml"]).code).toBe(2);
+    expect(cli(["validate", model, "--strict", "--format", "json"]).code).toBe(0);
+  });
+
+  test("the help names what reaches the network and every exit code", () => {
+    const help = cli(["--help"]).out;
+    expect(help).not.toContain("Nothing is sent over the network");
+    expect(help).toContain("--prove");
+    expect(help).toContain("3 = internal error");
+  });
 });
 
 describe("pruning removes directories it leaves empty", () => {
@@ -430,5 +485,17 @@ describe("ddd CLI: other .proto files next to a multi-file model", () => {
     expect(cli(["generate", dir]).code).toBe(0);
     writeFileSync(vendored, readFileSync(vendored, "utf8") + "// edited\n");
     expect(cli(["diff", dir, "--check"]).code).toBe(0);
+  });
+});
+
+describe("ddd CLI: a project nested inside another", () => {
+  test("the nested project's files are not part of the enclosing model", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ddd-cli-nest-"));
+    expect(cli(["init", dir, "--split"]).code).toBe(0);
+    const inner = join(dir, "services/other");
+    mkdirSync(inner, { recursive: true });
+    expect(cli(["init", inner, "--split"]).code).toBe(0);
+    const r = JSON.parse(cli(["validate", dir, "--format", "json"]).out);
+    expect(r.diagnostics.filter((d: { severity: string }) => d.severity === "error")).toEqual([]);
   });
 });

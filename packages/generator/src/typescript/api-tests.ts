@@ -15,9 +15,10 @@ import { kebab, prop, toSnake } from "./names.ts";
 import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, scenarioTenant, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
 
 import { expectEqual, record, typedValue } from "./values.ts";
-import { contextPlans, inputObject, protectedQuery, queryClass, readerName, TEST_SECRET } from "./queries.ts";
+import { contextPlans, inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
 import type { QueryPlan } from "@ddd/core";
 import { queryKey, queryPath } from "./api.ts";
+import { protectedQuery } from "../shared.ts";
 
 const ORIGIN = "http://localhost";
 
@@ -239,6 +240,10 @@ function queryApiTest(L: TsLayout, c: Code, plan: QueryPlan, imp: TsImports): vo
     c.line(`const unknown = await handler(new Request(path + "?no_such_parameter=1"${secured ? ", { headers: AUTHORIZATION }" : ""}));`);
     c.line("expect(unknown.status).toBe(400);");
     c.line('expect(await responseJson(unknown)).toMatchObject({ code: "constraint_violation" });');
+    c.comment("Names of Object.prototype members are unknown parameters too.");
+    c.line(`const inherited = await handler(new Request(path + "?constructor=1"${secured ? ", { headers: AUTHORIZATION }" : ""}));`);
+    c.line("expect(inherited.status).toBe(400);");
+    c.line('expect(await responseJson(inherited)).toMatchObject({ message: \'Unknown query parameter "constructor"\' });');
   }, ");");
 }
 
@@ -298,14 +303,74 @@ function handlerTest(L: TsLayout, c: Code, imp: TsImports, sep: () => void): voi
       }, "},");
     });
     c.line(");");
-    const url = tsString(`${ORIGIN}${useCasePath(api, L, uc)}`);
-    c.line(`const invalid = await handler(new Request(${url}, { method: "POST", body: "{" }));`);
+    c.line(`const url = ${tsString(`${ORIGIN}${useCasePath(api, L, uc)}`)};`);
+    c.line('const headers = { "content-type": "application/json" };');
+    c.line('const invalid = await handler(new Request(url, { method: "POST", headers, body: "{" }));');
     c.line("expect(invalid.status).toBe(400);");
     c.line('expect(await responseJson(invalid)).toMatchObject({ code: "constraint_violation" });');
     c.line(`const body = JSON.stringify(${commandRecord(L, uc, sc.when.input, imp)});`);
-    c.line(`const failed = await handler(new Request(${url}, { method: "POST", body }));`);
+    c.line('const failed = await handler(new Request(url, { method: "POST", headers, body }));');
     c.line("expect(failed.status).toBe(500);");
     c.line('expect(await responseJson(failed)).toEqual({ code: "internal_error", message: "Internal server error" });');
+    c.line("expect(failures).toHaveLength(1);");
+  }, ");");
+  sep();
+  c.doc(
+    "Only a JSON body is read: any other content type is 415 (a cross-site form or `no-cors` fetch cannot send `application/json` without a preflight). A body over `maxBodyBytes` is 413, before the use case runs.",
+  );
+  c.block(`test("request bodies: 415 unless JSON, 413 beyond maxBodyBytes", async () =>`, () => {
+    c.line("const calls: unknown[] = [];");
+    c.block("const execute = (command: unknown) =>", () => {
+      c.line("calls.push(command);");
+      c.line('return Promise.reject(new Error("the use case ran"));');
+    }, ";");
+    c.line("const handler = createApiHandler(");
+    c.indent(() => {
+      c.line(`{ ${key}: { useCases: { ${prop(uc.name)}: { execute } } } },`);
+      c.open("{", () => {
+        c.line("maxBodyBytes: 4096,");
+        c.line("onError: () => undefined,");
+        if (L.model.security && requiresPrincipal(uc)) c.line("authenticate: () => Promise.resolve(everyone),");
+      }, "},");
+    });
+    c.line(");");
+    c.line(`const url = ${tsString(`${ORIGIN}${useCasePath(api, L, uc)}`)};`);
+    c.line("const post = (body: string | Uint8Array, headers: Record<string, string> = {}) =>");
+    c.indent(() => c.line('handler(new Request(url, { method: "POST", headers, body }));'));
+    c.line(`const command = JSON.stringify(${commandRecord(L, uc, sc.when.input, imp)});`);
+    c.line("const text = await post(command, { \"content-type\": \"text/plain\" });");
+    c.line("expect(text.status).toBe(415);");
+    c.line('expect(await responseJson(text)).toMatchObject({ code: "unsupported_media_type" });');
+    c.line("expect((await post(new TextEncoder().encode(command))).status).toBe(415);");
+    c.line('const large = await post(" ".repeat(5000) + command, { "content-type": "application/json" });');
+    c.line("expect(large.status).toBe(413);");
+    c.line('expect(await responseJson(large)).toMatchObject({ code: "content_too_large" });');
+    c.line("expect(calls).toEqual([]);");
+    c.line('const json = await post(command, { "content-type": "application/json; charset=utf-8" });');
+    c.line("expect(json.status).toBe(500);");
+    c.line("expect(calls).toHaveLength(1);");
+  }, ");");
+  if (!L.model.security?.tenancy) return;
+  imp.value(L.security, "TenantMismatch");
+  sep();
+  c.doc("TenantMismatch (a repository refusing another tenant's aggregate) is a programming error, not a rule the caller broke: 500 without details, reported to onError.");
+  c.block(`test("tenancy: a TenantMismatch is 500, not a domain error", async () =>`, () => {
+    c.line("const failures: unknown[] = [];");
+    c.line("const handler = createApiHandler(");
+    c.indent(() => {
+      c.line(`{ ${key}: { useCases: { ${prop(uc.name)}: { execute: () => Promise.reject(new TenantMismatch()) } } } },`);
+      c.open("{", () => {
+        c.block("onError: (error) =>", () => c.line("failures.push(error);"), ",");
+        c.line("authenticate: () => Promise.resolve(everyone),");
+      }, "},");
+    });
+    c.line(");");
+    c.line(`const body = JSON.stringify(${commandRecord(L, uc, sc.when.input, imp)});`);
+    c.line(`const url = ${tsString(`${ORIGIN}${useCasePath(api, L, uc)}`)};`);
+    c.line('const headers = { "content-type": "application/json" };');
+    c.line('const response = await handler(new Request(url, { method: "POST", headers, body }));');
+    c.line("expect(response.status).toBe(500);");
+    c.line('expect(await responseJson(response)).toEqual({ code: "internal_error", message: "Internal server error" });');
     c.line("expect(failures).toHaveLength(1);");
   }, ");");
 }

@@ -24,6 +24,8 @@ bun install
 bun test                 # 全テスト（生成したPythonの pytest / mypy 実行を含む。venvがなければその1件はskip）
                          # 生成した TypeScript の tsc / テスト実行も含む（依存は初回だけ一時ディレクトリに入れる。
                          # ネットワークがなければ理由を表示して skip。DDD_SKIP_TS_RUN=1 で明示的に skip）
+bun run check            # すべての確認を 1 回で: 型検査、全テスト、両 example、Web と VS Code のビルド。
+                         # skip したテストを名前で出す（--strict なら skip があれば失敗）
 ```
 
 ### CLI
@@ -46,21 +48,23 @@ bun run ddd validate my-project                      # ddd.yaml のあるフォ�
 |---|---|
 | `validate [model]` | `--strict`（警告も失敗扱い。未検証のルール・使われないエラー・呼ばれない Extension point も警告）、`--format json` |
 | `diff [model]` | `--patch`（unified diff）、`--check`（生成物が古ければ終了コード 1。CI用） |
-| `generate [model]` | `--dry-run`、`--force`（手編集を破棄）、`--prune`（staleファイルを削除）、`--update-lock`、`--target python\|typescript`（モデルの `generation.target` を上書き。`diff` も同じ） |
+| `generate [model]` | `--dry-run`、`--force`（手編集を破棄）、`--prune`（staleファイルを削除）、`--update-lock`（`ddd.lock` の生成器の版か schema_version が違うと、これを付けるまで生成しない）、`--target python\|typescript`（モデルの `generation.target` を上書き。`diff` も同じ）、`--format json`（`diff --format json` と同じ形に、書いた数 `written`・消した数 `pruned` を足す） |
 | `review [model]` | `--key`（モデルの答えと根拠つき）、`--template`（回答を書き込む YAML）、`--answers <file>`（回答を読み、モデルを直すものを一覧にする。あれば終了コード 1）、`--flows`（フロー図の Markdown）、`--format json` |
 | `verify [model]` | `--smt2 <dir>`（各問いを SMT-LIB で書き出す）、`--depth n`（反例の手順を探す深さ）、`--lean <dir>`（上限つきの証明を Lean 4 の定理に）、`--prove`（Claude Code に証明させ Lean で確かめる）、`--strict`、`--format json` |
 | `changes <before> [model]` | `--check`（検査を緩める変更があれば終了コード 1）、`--format json` |
 | `rules [model]` | `--format json` |
-| `migrate [model]` | schema_version の移行（現行は 1 のみ） |
+| `migrate [model]` | schema_version の確認（現行は 1 のみ。複数ファイル形式のモデルは対象外）。`--split`（複数ファイル形式に書き出す）、`--out <dir>`、`--force` |
 | `init [dir]` / `version` | `init --target typescript`（TypeScript 用のサンプル） |
 
-終了コード: 0 = 成功、1 = 検証エラー・衝突・`--check` の差分あり、2 = 使い方の誤り・lock の不一致。CLI はネットワークに接続しない（`verify` は Z3 をプロセスの中で動かす。`verify --prove` だけは Claude Code を呼ぶ）。
+各コマンドは自分のオプションだけを受け付ける。ほかのコマンドのオプションや余分な引数は使い方の誤り（終了コード 2）。
+
+終了コード: 0 = 成功、1 = 検証エラー・衝突・`--check` の差分あり、2 = 使い方の誤り・lock の不一致、3 = ddd 自身の内部エラー（`DDD_DEBUG=1` でスタックトレースを表示）。CLI はネットワークに接続しない（`verify` は Z3 をプロセスの中で動かす。`verify --prove` だけは Claude Code を呼ぶ）。
 
 ### サンプルプロジェクトで生成物を動かす
 
 ```sh
 cd examples/cleaning-platform
-uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python "pydantic>=2.6,<3" "pyjwt[crypto]>=2.8" pytest mypy ruff hypothesis
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python "pydantic>=2.6,<3" "pyjwt[crypto]>=2.14" pytest mypy ruff hypothesis
 cd ../.. && bun run verify:example   # diff --check → pytest → mypy --strict
 ```
 
@@ -180,6 +184,7 @@ const server = Bun.serve({
     authenticate: createBearerJwtAuthenticator({ jwksUrl: "https://auth.example.com/.well-known/jwks.json" }),
     rateLimiter: new RateLimiter({ store: new InMemoryRateLimitStore() }), // 複数台なら Redis などの RateLimitStore
     clientIp: (request) => server.requestIP(request)?.address, // X-Forwarded-For は既定では信用しない
+    maxBodyBytes: 1_048_576, // 既定。超えれば 413、application/json でなければ 415
   }),
 });
 
@@ -191,6 +196,7 @@ import { apiRetry, apiRetryDelay, RateLimitedError } from "./generated/api/runti
 export const api = createApiClient({ baseUrl: "", getToken: () => auth.currentAccessToken() });
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: apiRetry, retryDelay: apiRetryDelay } } });
 // 401 → Unauthenticated、403 → NotAuthorized、429 → RateLimitedError（error.retryAfter 秒）
+// キャッシュのキーは呼び出し元を含まない: サインアウト・別のユーザー・テナントの切り替えでは queryClient.clear()
 ```
 
 Python（HTTP 層は生成しない）は `generated/security.py`（Principal・NotAuthorized・`RATE_LIMITS`）、`generated/rate_limit.py`（`RateLimiter`）、`generated/authentication.py`（PyJWT の `BearerJwtAuthenticator`）を FastAPI などの依存関数から使う（例は docs/05 §8）。依存に `pyjwt[crypto]` を足す。
@@ -291,9 +297,11 @@ AI の予測・提案を使うには、サーバーのマシンで Claude Code�
 DDD_HOST=127.0.0.1 DDD_ALLOWED_HOSTS=ddd.example.com DDD_SECURE_COOKIES=1 DDD_AI_ADMINS=alice bun run start
 ```
 
-- 各自が画面の「アカウントを作る」から登録する。登録を止めるときは `DDD_REGISTRATION=closed` にして、管理者が `bun run admin set-password <ユーザー名>`（パスワードは標準入力）でアカウントを作る。パスワードを忘れた人も同じコマンドで再設定できる。
+- loopback 以外で待ち受けるとき、画面からの登録は既定で閉じている。管理者が `bun run admin set-password <ユーザー名>`（パスワードは標準入力）でアカウントを作る。パスワードを忘れた人も同じコマンドで再設定できる。各自に登録させるときは `DDD_REGISTRATION=open` にする。ユーザー名は英数字と `.` `-` `_` `@` `+`（100 文字まで）で、メールアドレスも使える。
+- ログインの失敗はアカウントと接続元のアドレスの組で数える（10 回で 15 分止まる。ほかの人の失敗で本人が締め出されることはない）。アドレスごとにログインと登録の回数にも上限がある。リバースプロキシの裏では `DDD_TRUST_PROXY=1` を設定し、プロキシが `X-Forwarded-For` に接続元を付け足すようにする（最後の値を接続元とみなす）。設定しないとプロキシのアドレスで数えるので、全員が同じ上限を分け合う。
 - 会社の SSO（OIDC）を使うときは oauth2-proxy などの認証プロキシを前に置き、`DDD_TRUSTED_USER_HEADER=X-Forwarded-User` を設定する。このヘッダーの値をユーザー名として信頼するので、**サーバーに届くのがプロキシ経由の要求だけ**であること、プロキシがクライアントから来た同名のヘッダーを消すことを必ず確認する。
 - プロキシは `Host` をそのまま渡す（nginx なら `proxy_set_header Host $host;`）。書き換えると Origin の照合で更新系の要求が 403 になる。
+- **Claude Code を AI に使うときの注意**: Claude Code は、ログインしているアカウントのメールアドレスとマシンの情報（OS・シェルなど）を毎回モデルに渡す（2.1.x で確認。`--bare` だけがこれを止めるが、`--bare` は OAuth のログインを使わず API キーだけを受け付ける）。サーバーは起動時に `claude auth status` でそのアドレスを読み、AI の答えから `[redacted]` に置き換える。ほかに隠したい文字列は `DDD_AI_REDACT` に並べる。共有するサーバーでは、個人のアカウントではなくサービス用のアカウントでログインした専用の設定ディレクトリ（`CLAUDE_CONFIG_DIR=/srv/ddd/claude claude /login` でログインし、サーバーも同じ `CLAUDE_CONFIG_DIR` で起動する）を使う。
 
 | 環境変数 | 既定 | 意味 |
 | --- | --- | --- |
@@ -301,18 +309,28 @@ DDD_HOST=127.0.0.1 DDD_ALLOWED_HOSTS=ddd.example.com DDD_SECURE_COOKIES=1 DDD_AI
 | `PORT` / `DDD_PORT` | `4870` | ポート |
 | `DDD_ALLOWED_HOSTS` | （なし） | `localhost`・`127.0.0.1`・`[::1]` のほかに受け付けるホスト名（カンマ区切り）。`DDD_HOST` に具体的なアドレスを指定したときはそれも許可。`*` はすべて許可（非推奨）。ほかのホスト名は 421 |
 | `DDD_DEV_LOGIN` | （自動） | `1` で簡易ログインを常に有効（ネットワークに公開しないこと）、`0` で常に無効。未設定なら「このマシンだけから届く（loopback で待ち受け、`DDD_ALLOWED_HOSTS` に外向きの名前がなく、プロキシのヘッダーを信頼していない。`X-Forwarded-For` などが付いた要求は除く）」かつ「パスワード付きアカウントがない」ときだけ有効 |
-| `DDD_REGISTRATION` | `open` | `closed` で画面からの登録を止める |
+| `DDD_REGISTRATION` | loopback なら `open`、それ以外は `closed` | `open` で画面からの登録を受け付け、`closed` で止める |
+| `DDD_TRUST_PROXY` | （なし） | `1` で `X-Forwarded-For` の最後の値を接続元のアドレスとみなす（ログインの失敗回数・回数の上限に使う）。リバースプロキシの裏でだけ設定する |
+| `DDD_DB` | `packages/server/data/ddd.sqlite` | データベースのファイル（`bun run admin` も同じものを使う） |
 | `DDD_TRUSTED_USER_HEADER` | （なし） | 認証プロキシが付けるユーザー名のヘッダー（例 `X-Forwarded-User`）。設定したときだけ使う |
 | `DDD_SECURE_COOKIES` | （なし） | `1` で Cookie に Secure を付ける |
 | `DDD_AI_ADMINS` | （下記） | AI をオンにできるユーザー名（カンマ区切り）。未設定なら、このマシンだけから届くときは最初に作られたユーザー、それ以外では誰も（`DDD_AI_WORKSPACES` も未設定のとき） |
 | `DDD_AI_WORKSPACES` | （なし） | オーナーなら誰でも AI をオンにできるワークスペース ID（カンマ区切り、`*` はすべて） |
 | `DDD_AI_RATE_PER_MIN` / `DDD_AI_BURST` | `30` / `10` | 1人あたりの AI 呼び出しの上限（毎分の補充数・まとめて使える数）。超えると 429 |
+| `DDD_AI` | （なし） | `off` で AI を使わない。`api,claude-code,codex` のように並べると、その中から選べる。未設定なら使えるものすべて（API キーがあれば Claude API、`claude` / `codex` が PATH にあれば各 CLI） |
+| `DDD_AI_MODEL` / `DDD_AI_INLINE_MODEL` | `claude-opus-5`（CLI は CLI の既定）/ API は同じモデル、Claude Code は `haiku` | Claude API と Claude Code のモデル。INLINE は入力中の補完に使う |
+| `DDD_AI_CODEX_MODEL` / `DDD_AI_CODEX_INLINE_MODEL` | （CLI の既定） | Codex のモデル |
+| `DDD_CLAUDE_BIN` / `DDD_CODEX_BIN` | （PATH から探す） | `claude` / `codex` の実行ファイル |
+| `DDD_AI_REDACT` | （なし） | AI の答えから消す文字列（カンマ区切り）。Claude Code のアカウントのメールアドレスは設定しなくても消す |
 | `DDD_AI_QUEUE` | `8` | ローカル CLI の待ち行列の長さ（同時実行は 2）。あふれた要求は 429 |
 | `DDD_AI_PASS_ENV` | （なし） | ローカル CLI に追加で渡す環境変数名（カンマ区切り）。既定では PATH・HOME・ロケール・プロキシ設定と、その CLI の認証情報だけを渡す |
 | `DDD_CODEX_USER_CONFIG` | （なし） | `1` で Codex の `~/.codex/config.toml`（MCP サーバーなど）を読む。既定は読まない（認証は `~/.codex` のまま） |
+| `DDD_PROOFS` | （なし） | `off` でレビュータブの証明（Z3）を止める |
+| `DDD_PROOF_BUDGET_MS` | `60000` | 1 つの版の証明にかける時間。使い切ると、そこまでの結果に「時間切れ（全体）」の残りを付けて返し（途中までの結果は保存しない）、Z3 の問い合わせが止まらないまま猶予（予算と 5 秒の短いほう）も過ぎたら「時間切れ」と答える（Z3 は途中で止められないので、終わるまで次の証明は待つ。遅れて出た完全な結果は保存する）。結果はモデルの本文ごとに保存し、同じ本文の版は証明し直さない。証明は同時に 1 つ、待ちは 4 つまでで、あふれると 429 |
+| `DDD_PROOF_WAIT_MS` | `8000` | 証明が終わるのを 1 回の要求で待つ時間。過ぎると 202「実行中」を返し、画面が聞き直す |
 | `DDD_SERVE_SOURCEMAPS` | （なし） | `1` で `bun run start` でもソースマップを配信する |
 
-セッションは 14 日で切れ、期限切れは 1 時間ごとに消す。右上のメニューの「すべての端末からログアウト」で自分のセッションをすべて終了できる。要求の本文は 4 MB まで（モデルは 1 MB、ボードは 2 MB・付箋 3000 枚まで）。詳しい決定は docs/09 §11。
+セッションは 14 日で切れ、期限切れは 1 時間ごとに消す。データベースにはセッションのトークンそのものではなくハッシュを保存する（データベースの写しを手に入れてもログインできない）。右上のメニューの「すべての端末からログアウト」で自分のセッションをすべて終了できる。要求の本文は 4 MB まで（モデルは 1 MB、ボードは 2 MB・付箋 3000 枚まで）。詳しい決定は docs/09 §11。
 
 ## 生成されるもの
 
@@ -394,7 +412,7 @@ accept(args: { readonly at: Instant }): Transition<CleaningStaffInvitation> {
 | `packages/core` | YAML → IR、Rule式の parser / 型検査、意味検証、ルール追跡、構造編集、言語サービス（補完など）、ディスカバリーボードの整理とモデル化、diff、[JSON Schema](packages/core/schema/model.schema.json)。ブラウザでも動く |
 | `packages/generator` | Python / pytest と TypeScript（Zod）/ vitest・bun test の生成、マニフェスト、差分プラン、破壊的変更の検出 |
 | `packages/cli` | `ddd` コマンド。原子的な書き込み、lock、手編集の検知 |
-| `packages/server` | Hono + bun:sqlite。Workspace / 権限 / テナント分離 / モデル版（楽観排他）/ プレビュー / 監査ログ |
+| `packages/server` | Hono + bun:sqlite。Workspace / 権限 / テナント分離 / モデル版（楽観排他）/ プレビュー / 監査ログ。`src/app.ts` が `src/routes/` の資源ごとのモジュール（auth・workspaces・projects・generation・layouts・review・proofs・assist・boards）を順に登録し、共有の DB と補助関数は `src/deps.ts` |
 | `packages/web` | React + Vite。ディスカバリーボード、YAML エディタ（補完つき）、アウトライン、インスペクタ、図（React Flow）、ルール、シナリオ、プレビュー、履歴 |
 | `packages/lsp` | Language Server（stdio / IPC）。core の言語サービスと検証を LSP で提供 |
 | `packages/vscode` | VS Code 拡張（`*.ddd.yaml`、`.domain` / `.flow` / `.proto` の複数ファイル形式） |
@@ -417,6 +435,7 @@ accept(args: { readonly at: Instant }): Transition<CleaningStaffInvitation> {
 | [10-dsl-reference.md](docs/10-dsl-reference.md) | モデルDSLのリファレンス |
 | [11-discovery-and-editing.md](docs/11-discovery-and-editing.md) | ディスカバリーボード（draw.io の読み込み・書き出しを含む）、ワークショップの進行（AI 進行役のチャットを含む）、ボードとモデルの同期、エディタ補完、Tab で確定する予測と AI の提案、アーキテクチャ図（3レベル・図からの操作・書き出し）、プロダクトマネージャーのレビュー（はい／いいえの質問、フロー図と `.flow` の編集）、証明（Z3 の証明と反例、Lean、振る舞いの変化、プロパティテスト） |
 | [12-tutorial.md](docs/12-tutorial.md) | チュートリアル：DDD の基本から、画面での作成、CLI での生成・テストまで |
+| [13-from-zero.md](docs/13-from-zero.md) | 0 から作るとしたら：全体の見直しで決めた目標の設計、この見直しで直したこと、残りの移行計画と決めてほしいこと |
 
 ## 用語
 

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol
+from types import TracebackType
+from typing import Protocol, Self
 from uuid import UUID
 
 from cleaning_platform.generated._runtime import DomainEvent
@@ -63,11 +64,27 @@ class EventPublisher(Protocol):
 
 
 class UnitOfWork(Protocol):
-    """Transaction boundary of a use case."""
+    """One transaction of the Staffing context and the repositories bound to it.
+
+    Use cases take a factory (`Callable[[], UnitOfWork]`) and open one per call: `with
+    unit_of_work() as uow:`. Each one owns its connection, transaction and the versions its
+    repositories loaded, so use cases can be shared by concurrent requests. `commit()` makes the
+    writes so far durable; leaving the block without it, or with an exception, rolls back.
+    """
+
+    @property
+    def staff_member_repository(self) -> StaffMemberRepository: ...
 
     def commit(self) -> None: ...
 
-    def rollback(self) -> None: ...
+    def __enter__(self) -> Self: ...
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None: ...
 
 
 class Extensions(Protocol):

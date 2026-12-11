@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, describeError, type Me } from "./api.ts";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { api, ApiError, describeError, UNAUTHORIZED_EVENT, type Me } from "./api.ts";
 import { LoginPage } from "./pages/LoginPage.tsx";
 import { HomePage } from "./pages/HomePage.tsx";
 import { WorkspacePage } from "./pages/WorkspacePage.tsx";
-import { ProjectPage } from "./pages/ProjectPage.tsx";
-import { TutorialPage } from "./pages/TutorialPage.tsx";
+import { DialogHost } from "./components/Modal.tsx";
+import { setCurrentUser } from "./lib/currentUser.ts";
+
+// The project and tutorial pages carry the editor, the board and the model library: loaded on first use.
+const ProjectPage = lazy(() => import("./pages/ProjectPage.tsx").then((m) => ({ default: m.ProjectPage })));
+const TutorialPage = lazy(() => import("./pages/TutorialPage.tsx").then((m) => ({ default: m.TutorialPage })));
 
 export type Route = { page: "home" } | { page: "tutorial" } | { page: "workspace"; ws: string } | { page: "project"; id: string; tab?: string };
 
@@ -36,7 +40,9 @@ export function App() {
   const refreshMe = useCallback(async () => {
     try {
       await api.health();
-      setMe(await api.me());
+      const m = await api.me();
+      setCurrentUser(m.user.id);
+      setMe(m);
       setConnectionError(undefined);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -51,8 +57,14 @@ export function App() {
   useEffect(() => {
     void refreshMe();
     const onHash = () => setRoute(parseHash(window.location.hash));
+    // Any request that finds the session gone returns to the sign-in page; the route and unsaved work stay.
+    const onUnauthorized = () => setMe(null);
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    };
   }, [refreshMe]);
 
   if (connectionError && !me) {
@@ -79,17 +91,27 @@ export function App() {
     } catch {
       // Even if the server is unreachable, leave the signed-in view; the session expires on its own.
     }
+    // Unsaved work of this user must not be saved under the next one's name.
+    setCurrentUser(undefined);
     setMe(null);
   };
 
-  switch (route.page) {
-    case "tutorial":
-      return <TutorialPage me={me} onLogout={logout} />;
-    case "workspace":
-      return <WorkspacePage me={me} ws={route.ws} onLogout={logout} onChanged={refreshMe} />;
-    case "project":
-      return <ProjectPage me={me} id={route.id} tab={route.tab} onLogout={logout} />;
-    default:
-      return <HomePage me={me} onLogout={logout} onChanged={refreshMe} />;
-  }
+  const page = (() => {
+    switch (route.page) {
+      case "tutorial":
+        return <TutorialPage me={me} onLogout={logout} />;
+      case "workspace":
+        return <WorkspacePage me={me} ws={route.ws} onLogout={logout} onChanged={refreshMe} />;
+      case "project":
+        return <ProjectPage key={route.id} me={me} id={route.id} tab={route.tab} onLogout={logout} />;
+      default:
+        return <HomePage me={me} onLogout={logout} onChanged={refreshMe} />;
+    }
+  })();
+  return (
+    <>
+      <Suspense fallback={<div className="page muted">読み込み中…</div>}>{page}</Suspense>
+      <DialogHost />
+    </>
+  );
 }

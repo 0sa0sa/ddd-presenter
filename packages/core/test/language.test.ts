@@ -201,6 +201,12 @@ describe("rename", () => {
     expect(r.ok && r.text.includes("require: [still_open]")).toBe(true);
   });
 
+  test("CORE-9: refuses a rename that would leave new errors", () => {
+    const [t, o] = inSample("raises: InvitationAlreadyClosed", 10);
+    expect(rename(t, o, "Principal")).toEqual({ ok: false, error: '名前を変えるとエラーになります: "Principal" is defined by the generated security code' });
+    expect(rename(t, o, "String")).toMatchObject({ ok: false });
+  });
+
   test("refuses symbols that cannot be renamed safely", () => {
     expect(prepareRename(...inSample("expression: expires_at > created_at", 14)).ok).toBe(false);
   });

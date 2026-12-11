@@ -388,6 +388,16 @@ export function sumDecimals<T>(
   return list.reduce((total: Decimal, item) => total.plus(value(item)), new Decimal(0));
 }
 
+/**
+ * The model's `/`: a Decimal quotient, also of two Integers (never floating point). Dividing by
+ * zero is a ConstraintViolation (the proofs treat it as one), not Infinity or NaN.
+ */
+export function divide(dividend: Decimal | number, divisor: Decimal | number): Decimal {
+  const by = new Decimal(divisor);
+  if (by.isZero()) throw new ConstraintViolation({}, "Division by zero");
+  return new Decimal(dividend).div(by);
+}
+
 export const days = (n: number): Duration => n * 86_400_000;
 export const hours = (n: number): Duration => n * 3_600_000;
 export const minutes = (n: number): Duration => n * 60_000;

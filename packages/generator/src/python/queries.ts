@@ -10,8 +10,6 @@ import {
   otherRoles,
   planQuery,
   queryParamsOwner,
-  queryScope,
-  requiresPrincipal,
   scenarioPrincipal,
   tableOf,
   type ColumnIR,
@@ -21,13 +19,15 @@ import {
   type Type,
   usesPermissions,
 } from "@ddd/core";
-import { requirementKwargs, requirementText, rolesTuple, securityModule } from "./security.ts";
+import { requirementKwargs, rolesTuple, securityModule } from "./security.ts";
 import { constructAggregate, defaultTenantPy, otherTenantPy, principalPy, tenantPy } from "./tests.ts";
 
 import { psycopgText, queryStatements, repositorySql, type SqlArg } from "../sql.ts";
 import { fieldLines, type PyFile } from "./domain.ts";
+import { repoAttr } from "./application.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
-import { assertEquals, Code, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, toSnake, type ValueContext } from "./support.ts";
+import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, toSnake, type ValueContext } from "./support.ts";
+import { otherPrincipalId, otherValue, protectedQuery, requirementText, scopeMembers, spaced, valueKind } from "../shared.ts";
 
 
 export function pyContextPlans(L: Layout): QueryPlan[] {
@@ -36,24 +36,6 @@ export function pyContextPlans(L: Layout): QueryPlan[] {
 
 export function pyHasQueries(L: Layout): boolean {
   return (L.ca.ir.queries ?? []).length > 0;
-}
-
-/** Whether running the query needs an authenticated principal (`security` with roles / authenticated). */
-function protectedQuery(L: Layout, plan: QueryPlan): boolean {
-  return !!L.model.security && requiresPrincipal(plan.query);
-}
-
-/** Principal members the rows are scoped to, with whether the claim may be missing. */
-function scopeMembers(L: Layout, plan: QueryPlan): { member: string; optional: boolean }[] {
-  const sec = L.model.security;
-  if (!sec) return [];
-  return queryScope(plan.query).map((member) => ({ member, optional: member !== "id" && !sec.principal.claims.find((c) => c.name === member)?.required }));
-}
-
-/** An id of the principal's type other than `id` (a cursor of another principal). */
-function otherPrincipalId(L: Layout, id: string): string {
-  if (L.model.security!.principal.idType === "UUID") return id === "00000000-0000-4000-8000-0000000000ff" ? "00000000-0000-4000-8000-0000000000fe" : "00000000-0000-4000-8000-0000000000ff";
-  return id === "other-principal" ? "another-principal" : "other-principal";
 }
 
 function tables(L: Layout): TableIR[] {
@@ -78,10 +60,6 @@ const adapterName = (aggregate: string, c: ColumnIR) => `_${snake(aggregate).toU
 
 const SEARCH_MAX = 200;
 export const PY_TEST_SECRET = "generated-tests-cursor-secret-0123456789";
-
-function valueKind(c: ColumnIR): string {
-  return ({ text: "text", bigint: "integer", numeric: "decimal", boolean: "boolean", uuid: "uuid", timestamptz: "instant", date: "date", jsonb: "text" } as const)[c.sql];
-}
 
 function vctxOf(L: Layout, imp: Imports): ValueContext {
   return { imports: imp, typeModule: L.typeModule, fieldTypes: L.ca.fieldTypes };
@@ -480,7 +458,7 @@ export function pyPostgresFile(L: Layout): PyFile {
       c.indent(() => {
         c.docstring(
           [
-            `${ag}Repository on PostgreSQL with optimistic locking, one tenant per call: every statement filters by the tenant (another tenant's ${ag} is not found; saving one for another tenant is TenantMismatch). Use one instance per unit of work (it remembers the versions it read).`,
+            `${ag}Repository on PostgreSQL with optimistic locking, one tenant per call: every statement filters by the tenant (another tenant's ${ag} is not found; saving one for another tenant is TenantMismatch). PostgresUnitOfWork creates one per block (it remembers the versions it read).`,
             ...(L.model.security?.tenancy?.rls ? ["", "Row level security: it sets `app.tenant_id` for the transaction before its statements, so the connection must be inside a transaction (the unit of work's)."] : []),
           ].join("\n"),
         );
@@ -498,7 +476,7 @@ export function pyPostgresFile(L: Layout): PyFile {
     }
     c.indent(() => {
       c.docstring(
-        `${ag}Repository on PostgreSQL with optimistic locking: \`save\` inserts what it did not load and updates what it loaded only if the row still has the loaded version (else ConcurrencyConflict). Use one instance per unit of work (it remembers the versions it read).`,
+        `${ag}Repository on PostgreSQL with optimistic locking: \`save\` inserts what it did not load and updates what it loaded only if the row still has the loaded version (else ConcurrencyConflict). PostgresUnitOfWork creates one per block (it remembers the versions it read).`,
       );
       c.line();
       c.line("def __init__(self, connection: SqlConnection) -> None:");
@@ -511,6 +489,7 @@ export function pyPostgresFile(L: Layout): PyFile {
       c.indent(() => c.line("self._store.save(aggregate)"));
     });
   }
+  postgresUnitOfWork(L, c, imp);
   const KEYS: Record<string, string> = { first: "first", next: "next", searchFirst: "search_first", searchNext: "search_next" };
   for (const plan of pyContextPlans(L)) {
     const inTenant = !!plan.table.tenant && !!L.model.security?.tenancy?.rls;
@@ -534,42 +513,76 @@ export function pyPostgresFile(L: Layout): PyFile {
     c.line().line();
     c.line(`class Postgres${readerName(plan)}:`);
     c.indent(() => {
-      if (inTenant) {
-        imp.from(L.persistenceRuntime, "SqlTransactions");
-        c.docstring(
-          `${readerName(plan)} on PostgreSQL: each page is read in a transaction (\`connection.transaction()\`) with \`app.tenant_id\` set for row level security; the statement filters by the tenant as well.`,
-        );
-        c.line();
-        c.line("def __init__(self, connection: SqlTransactions) -> None:");
-        c.indent(() => c.line("self._connection = connection"));
-        c.line();
-        c.line(`def read(self, request: QueryRequest) -> QueryResult[${itemName(plan)}]:`);
+      imp.from(L.persistenceRuntime, "SqlConnect");
+      const doc = inTenant
+        ? `${readerName(plan)} on PostgreSQL: each page is read on a connection of its own (\`connect\`), in a transaction with \`app.tenant_id\` set for row level security; the statement filters by the tenant as well.`
+        : `${readerName(plan)} on PostgreSQL: each page is read on a connection of its own (\`connect\`, e.g. psycopg_pool's \`pool.connection\`)${plan.table.tenant ? "; every statement filters by the request's tenant" : ""}.`;
+      c.docstring(doc);
+      c.line();
+      c.line("def __init__(self, connect: SqlConnect) -> None:");
+      c.indent(() => c.line("self._connect = connect"));
+      c.line();
+      c.line(`def read(self, request: QueryRequest) -> QueryResult[${itemName(plan)}]:`);
+      c.indent(() => {
+        const fn = inTenant ? "read_sql_in_tenant" : "read_sql";
+        const args = ["connection", specName(plan), sqlName(plan), "request", itemFromRow(plan)];
+        c.line("with self._connect() as connection:");
         c.indent(() => {
-          const call = `return read_sql_in_tenant(self._connection, ${specName(plan)}, ${sqlName(plan)}, request, ${itemFromRow(plan)})`;
-          const args = ["self._connection", specName(plan), sqlName(plan), "request", itemFromRow(plan)];
-          if (call.length + 8 <= MAX_LINE) c.line(call);
-          else if (args.join(", ").length + 12 <= MAX_LINE) {
-            c.line("return read_sql_in_tenant(");
+          const call = `return ${fn}(${args.join(", ")})`;
+          if (call.length + 12 <= MAX_LINE) c.line(call);
+          else if (args.join(", ").length + 16 <= MAX_LINE) {
+            c.line(`return ${fn}(`);
             c.indent(() => c.line(args.join(", ")));
             c.line(")");
           } else {
-            c.line("return read_sql_in_tenant(");
+            c.line(`return ${fn}(`);
             c.indent(() => args.forEach((a) => c.line(`${a},`)));
             c.line(")");
           }
         });
-        return;
-      }
-      c.docstring(plan.table.tenant ? `${readerName(plan)} on PostgreSQL (every statement filters by the request's tenant).` : `${readerName(plan)} on PostgreSQL.`);
-      c.line();
-      c.line("def __init__(self, connection: SqlConnection) -> None:");
-      c.indent(() => c.line("self._connection = connection"));
-      c.line();
-      c.line(`def read(self, request: QueryRequest) -> QueryResult[${itemName(plan)}]:`);
-      c.indent(() => c.line(`return read_sql(self._connection, ${specName(plan)}, ${sqlName(plan)}, request, ${itemFromRow(plan)})`));
+      });
     });
   }
   return { path: L.path(mod), content: assemble(L.model, `PostgreSQL adapters of the ${L.ca.ir.name} context: repositories (optimistic locking) and query readers over a psycopg 3 compatible connection.`, imp, c.toString()) };
+}
+
+/** `PostgresUnitOfWork`: the context's UnitOfWork on PostgreSQL, its repositories bound to the block's connection. */
+function postgresUnitOfWork(L: Layout, c: Code, imp: Imports): void {
+  const idempotent = L.ca.ir.useCases.some((u) => u.idempotencyKey);
+  imp.from(L.persistenceRuntime, "SqlUnitOfWork");
+  c.line().line();
+  c.line("class PostgresUnitOfWork(SqlUnitOfWork):");
+  c.indent(() => {
+    c.docstring(
+      [
+        `UnitOfWork of the ${L.ca.ir.name} context on PostgreSQL: per \`with\` block a connection of its own from \`connect\` (e.g. psycopg_pool's \`pool.connection\`), one transaction, and repositories bound to both.`,
+        "",
+        `Give use cases a factory, e.g. \`unit_of_work=lambda: PostgresUnitOfWork(pool.connection${idempotent ? ", idempotency_store=MyStore" : ""})\`, so each call gets its own connection, transaction and loaded versions.${idempotent ? " `idempotency_store` builds the IdempotencyStore on the block's connection, so records commit with the aggregates." : ""}`,
+      ].join("\n"),
+    );
+    c.line();
+    for (const ag of L.ca.ir.aggregates) c.line(`${repoAttr(ag.name)}: Postgres${ag.name}Repository`);
+    if (idempotent) {
+      imp.from(L.ports, "IdempotencyStore");
+      imp.from("collections.abc", "Callable");
+      imp.from(L.persistenceRuntime, "SqlConnect");
+      c.line("idempotency_store: IdempotencyStore");
+      c.line();
+      c.line("def __init__(");
+      c.indent(() => c.line("self, connect: SqlConnect, *, idempotency_store: Callable[[SqlConnection], IdempotencyStore]"));
+      c.line(") -> None:");
+      c.indent(() => {
+        c.line("super().__init__(connect)");
+        c.line("self._idempotency_store = idempotency_store");
+      });
+    }
+    c.line();
+    c.line("def _bind(self, connection: SqlConnection) -> None:");
+    c.indent(() => {
+      for (const ag of L.ca.ir.aggregates) c.line(`self.${repoAttr(ag.name)} = Postgres${ag.name}Repository(connection)`);
+      if (idempotent) c.line("self.idempotency_store = self._idempotency_store(connection)");
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -629,33 +642,15 @@ function inputCall(L: Layout, plan: QueryPlan, params: Record<string, unknown>, 
   return `${inputName(plan)}(${parts.join(", ")})`;
 }
 
-function otherValue(L: Layout, t: Type, avoid: unknown, imp: Imports): string {
+/** `otherValue` as a Python expression. */
+function otherInput(L: Layout, t: Type, avoid: unknown, imp: Imports): string {
   const b = t.k === "optional" ? t.inner : t;
-  const v = vctxOf(L, imp);
-  if (b.k === "enum") {
-    const values = L.ca.ir.enums.find((e) => e.name === b.name)!.values;
-    return pyValue(values.find((x) => x !== avoid) ?? values[0], b, v);
-  }
-  if (b.k === "ref") return pyValue("00000000-0000-0000-0000-00000000ffff", b, v);
-  if (b.k === "primitive") {
-    switch (b.name) {
-      case "Integer":
-        return String(typeof avoid === "number" ? avoid + 1 : 1);
-      case "Decimal":
-        return pyValue(avoid === "1" ? "2" : "1", b, v);
-      case "Boolean":
-        return avoid === true ? "False" : "True";
-      case "UUID":
-        return pyValue("00000000-0000-0000-0000-00000000ffff", b, v);
-      case "DateTime":
-        return pyValue("2000-01-01T00:00:00+00:00", b, v);
-      case "Date":
-        return pyValue("2000-01-01", b, v);
-      default:
-        return pyString(`${typeof avoid === "string" ? avoid : ""}~other`);
-    }
-  }
-  return "None";
+  const value = otherValue(L, t, avoid);
+  if (value === null) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "number") return String(value);
+  if (b.k === "primitive" && b.name === "String") return pyString(String(value));
+  return pyValue(value, b, vctxOf(L, imp));
 }
 
 export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
@@ -830,7 +825,7 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
     else if (plan.params[0]) {
       const p = plan.params[0];
       const rest = Object.fromEntries(Object.entries(params).filter(([k]) => k !== p.field.name));
-      changed = inputCall(L, plan, rest, imp, [`${p.field.name}=${otherValue(L, p.type, params[p.field.name], imp)}`, "cursor=cursor"]);
+      changed = inputCall(L, plan, rest, imp, [`${p.field.name}=${otherInput(L, p.type, params[p.field.name], imp)}`, "cursor=cursor"]);
     }
     if (changed) {
       body.line().line();
@@ -863,7 +858,7 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
     }
     if (secured) {
       const p = scenarioPrincipal(sec!, q, sample);
-      const other = makePrincipal(sec!, { id: otherPrincipalId(L, p.id), roles: p.roles, claims: p.claims, ...(p.tenant !== undefined ? { tenant: p.tenant } : {}), ...(p.platformRoles ? { platformRoles: p.platformRoles } : {}) });
+      const other = makePrincipal(sec!, { id: otherPrincipalId(sec!, p.id), roles: p.roles, claims: p.claims, ...(p.tenant !== undefined ? { tenant: p.tenant } : {}), ...(p.platformRoles ? { platformRoles: p.platformRoles } : {}) });
       body.line().line();
       body.line("def test_a_cursor_is_bound_to_the_principal_it_was_issued_to() -> None:");
       body.indent(() => {
@@ -1035,6 +1030,21 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
     c.line("def fetchall(self) -> Sequence[Any]:");
     c.indent(() => c.line("return self._rows"));
   });
+  imp.from("types", "TracebackType");
+  c.line().line();
+  c.line("class _Transaction:");
+  c.indent(() => {
+    c.line("def __init__(self, events: list[str]) -> None:");
+    c.indent(() => c.line("self._events = events"));
+    c.line();
+    c.line("def __enter__(self) -> None:");
+    c.indent(() => c.line('self._events.append("begin")'));
+    c.line();
+    c.line("def __exit__(");
+    c.indent(() => EXIT_PARAMS.forEach((p) => c.line(p)));
+    c.line(") -> None:");
+    c.indent(() => c.line('self._events.append("commit" if exc_type is None else "rollback")'));
+  });
   c.line().line();
   c.line("class _ScriptedConnection:");
   c.indent(() => {
@@ -1045,6 +1055,7 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
       c.line("self._answers = list(answers)");
       c.line("self.queries: list[str] = []");
       c.line("self.params: list[Mapping[str, Any]] = []");
+      c.line("self.transactions: list[str] = []");
     });
     c.line();
     c.line("def execute(self, query: str, params: Mapping[str, Any]) -> _Cursor:");
@@ -1053,6 +1064,9 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
       c.line("self.params.append(params)");
       c.line("return _Cursor(self._answers.pop(0) if self._answers else [])");
     });
+    c.line();
+    c.line("def transaction(self) -> _Transaction:");
+    c.indent(() => c.line("return _Transaction(self.transactions)"));
   });
   imp.from("datetime", "UTC", "date", "datetime");
   imp.from("decimal", "Decimal");
@@ -1119,6 +1133,7 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
       c.line(`assert loaded.params[1][${pyString(versionParam)}] == 7`);
     });
   }
+  unitOfWorkTest(L, c, imp, data);
   const NEW = "new-secret-0123456789-0123456789-0123";
   const OLD = "old-secret-0123456789-0123456789-0123";
   c.line().line();
@@ -1161,9 +1176,72 @@ export function pyPersistenceTestFile(L: Layout): PyFile {
   return { path: L.testPath("persistence"), content: assemble(L.model, `PostgreSQL mapping, optimistic locking, cursor codec and trigram similarity of the ${L.ca.ir.name} context (no database needed).`, imp, c.toString(), { exports: false }) };
 }
 
-/** JSON with a space after each separator, so long doc lines can wrap at spaces. */
-function spaced(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(spaced).join(", ")}]`;
-  if (v && typeof v === "object") return `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${spaced(x)}`).join(", ")}}`;
-  return JSON.stringify(v ?? null);
+/**
+ * The unit of work of the context on scripted connections: two blocks never share the versions their repositories
+ * loaded (a stale save conflicts instead of overwriting the other block's commit), and only commit() commits.
+ */
+function unitOfWorkTest(L: Layout, c: Code, imp: Imports, data: Map<string, Record<string, unknown>>): void {
+  const t = tables(L).find((x) => data.has(x.aggregate));
+  if (!t) return;
+  const ag = t.aggregate;
+  const agIr = L.ca.ir.aggregates.find((a) => a.name === ag)!;
+  const rls = !!t.tenant && !!L.model.security?.tenancy?.rls;
+  const idempotent = L.ca.ir.useCases.some((u) => u.idempotencyKey);
+  const repo = `uow.${repoAttr(ag)}`;
+  const tenant = t.tenant ? tenantPy(L, imp, defaultTenantPy(L)) : undefined;
+  const bound = tenant ? "tenant, " : "";
+  imp.from("contextlib", "nullcontext");
+  imp.from(L.postgres, "PostgresUnitOfWork", tableName(ag));
+  if (idempotent) {
+    imp.from(L.ports, "IdempotencyStore", "RecordedResult");
+    imp.from(L.persistenceRuntime, "SqlConnection");
+    c.line().line();
+    c.line("class _UnusedIdempotencyStore:");
+    c.indent(() => {
+      c.line("def get(self, use_case: str, key: str) -> RecordedResult | None:");
+      c.indent(() => c.line('raise AssertionError("not used")'));
+      c.line();
+      c.line("def record(self, use_case: str, key: str, result: RecordedResult) -> None:");
+      c.indent(() => c.line('raise AssertionError("not used")'));
+    });
+    c.line().line();
+    c.line("def _unused_idempotency_store(connection: SqlConnection) -> IdempotencyStore:");
+    c.indent(() => c.line("return _UnusedIdempotencyStore()"));
+  }
+  const open = (conn: string) => `PostgresUnitOfWork(lambda: nullcontext(${conn})${idempotent ? ", idempotency_store=_unused_idempotency_store" : ""})`;
+  const get = rls ? '[], [{"tenant": str(tenant)}], [row]' : "[row]";
+  const save = (answer: string) => (rls ? `[], ${answer}` : answer);
+  const versionParam = `p${t.columns.length + (t.tenant ? 2 : 1)}`;
+  c.line().line();
+  c.line("def test_unit_of_work_blocks_do_not_share_loaded_versions() -> None:");
+  c.indent(() => {
+    c.docstring(
+      "Two concurrent units of work load the same row at version 1. The second saves and commits; the first one's stale save then expects version 1 (its own load) and conflicts instead of overwriting. Each block has its own connection and transaction, and only commit() commits.",
+    );
+    if (tenant) c.line(`tenant = ${tenant}`);
+    c.line(`aggregate = ${construct(L, ag, data.get(ag)!, imp)}`);
+    c.line(`row = {**_database_row(${toRowName(ag)}(aggregate)), "version": 1}`);
+    c.line(`first = _ScriptedConnection(${get}, ${save("[]")})`);
+    c.line(`second = _ScriptedConnection(${get}, ${save('[{"version": 2}]')})`);
+    c.line(`with ${open("first")} as uow:`);
+    c.indent(() => {
+      c.line(`stale = ${repo}.get(${bound}aggregate.${agIr.identity})`);
+      c.line("assert stale is not None");
+      c.line(`with ${open("second")} as other:`);
+      c.indent(() => {
+        c.line(`fresh = other.${repoAttr(ag)}.get(${bound}aggregate.${agIr.identity})`);
+        c.line("assert fresh is not None");
+        c.line(`other.${repoAttr(ag)}.save(${bound}fresh)`);
+        c.line("other.commit()");
+      });
+      c.line("with pytest.raises(ConcurrencyConflict):");
+      c.indent(() => c.line(`${repo}.save(${bound}stale)`));
+    });
+    c.line("pairs = zip(first.queries, first.params, strict=True)");
+    c.line(`updates = [p for q, p in pairs if q == ${tableName(ag)}.update]`);
+    c.line(`assert [p[${pyString(versionParam)}] for p in updates] == [1]`);
+    c.line('assert first.transactions == ["begin", "rollback"]');
+    c.line('assert second.transactions == ["begin", "commit", "begin", "rollback"]');
+  });
 }
+

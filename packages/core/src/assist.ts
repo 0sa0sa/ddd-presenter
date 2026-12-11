@@ -4,12 +4,13 @@
  * Everything here is deterministic and never leaves the machine.
  */
 import { parse as yamlParse } from "yaml";
-import { suggestAggregates, type Board, type StickyKind } from "./discovery.ts";
+import { operationsRunBy } from "./discovery.ts";
 import { applyEdits, type EditOp } from "./edit.ts";
 import type { AggregateIR, ContextIR, ModelIR, OperationIR } from "./ir.ts";
 import { parseModel } from "./parse.ts";
 import { resolveType, type Type } from "./types.ts";
-import { analyzeModel, pascal, toSnake, validateModelText } from "./validate.ts";
+import { pascal, SNAKE, toSnake } from "./names.ts";
+import { analyzeModel, validateModelText } from "./validate.ts";
 
 // ---------------------------------------------------------------------------
 // Words
@@ -218,7 +219,7 @@ function reachedStates(ag: AggregateIR, field: string): Set<string> {
   const out = new Set<string>();
   for (const m of [...ag.operations.map((o) => o.changes), ...ag.factories.map((f) => f.fields)]) {
     const v = m[field];
-    if (v && /^[a-z][a-z0-9_]*$/.test(v)) out.add(v);
+    if (v && SNAKE.test(v)) out.add(v);
   }
   return out;
 }
@@ -338,7 +339,7 @@ export function scenarioFor(ag: AggregateIR, ctx: ContextIR, fieldTypes: Ctx["fi
     const g = op.require.map((r) => ag.stateGuards.find((x) => r.startsWith(x.name))).find(Boolean);
     const cond = g && sf ? new RegExp(`\\b${sf.field}\\s*==\\s*([a-z][a-z0-9_]*)`).exec(g.expression) : null;
     const state: string[] = Object.entries(op.changes)
-      .filter(([, v]) => /^[a-z][a-z0-9_]*$/.test(v) && !op.parameters.some((p) => p.name === v))
+      .filter(([, v]) => SNAKE.test(v) && !op.parameters.some((p) => p.name === v))
       .map(([k, v]) => `${k}: ${v}`);
     const then = [...(state.length ? [`state: { ${state.join(", ")} }`] : []), ...(op.emits.length ? [`emits: [${op.emits.map((e) => e.name).join(", ")}]`] : [])];
     if (!then.length) continue;
@@ -471,9 +472,9 @@ function suggestUnchecked(text: string, offset: number): InlineSuggestion | unde
       if (s) return accept({ text: lead + indentBlock(s.lines, keyIndent, true), label: `シナリオ: ${s.name}` });
     }
     if (list === "use_cases") {
-      const invoked = new Set(ctx.useCases.flatMap((u) => JSON.stringify(u.steps).match(/"operation":"(\w+)"/g) ?? []).map((m) => m.slice(13, -1)));
+      const invoked = new Set(ctx.useCases.flatMap((u) => operationsRunBy(u.steps).map((r) => `${r.aggregate}.${r.operation}`)));
       for (const a of ctx.aggregates) {
-        const op = a.operations.find((o) => !invoked.has(o.name) && o.parameters.every((p) => !p.required || /DateTime/.test(p.type)));
+        const op = a.operations.find((o) => !invoked.has(`${a.name}.${o.name}`) && o.parameters.every((p) => !p.required || /DateTime/.test(p.type)));
         if (!op) continue;
         const idField = `${toSnake(a.name)}_id`;
         const variable = toSnake(a.name);
@@ -547,6 +548,60 @@ export interface Proposal {
   source: "local" | "llm";
 }
 
+/**
+ * An LLM's proposal answer (untrusted JSON, PROPOSAL_SCHEMA): undefined unless `yaml` is a non-empty string.
+ * The lists keep only their string entries.
+ */
+export function readProposalAnswer(raw: unknown): Omit<Proposal, "source"> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.yaml !== "string" || !r.yaml.trim()) return undefined;
+  const lines = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  return { yaml: r.yaml, summary: lines(r.summary), facts: lines(r.facts), assumptions: lines(r.assumptions), questions: lines(r.questions) };
+}
+
+/** What a proposal changes beyond what was asked for (shown apart from the diff so it is not approved unseen). */
+export interface ProposalScope {
+  /** Changed places outside the target: another context, or another aggregate of the target context. */
+  outside: string[];
+  /** Changed places that decide access (security, authorize, tenancy, rate_limit), wherever they are. */
+  sensitive: string[];
+}
+
+const SENSITIVE_KEYS = new Set(["security", "authorize", "tenancy", "rate_limit"]);
+
+/**
+ * Compares the model before and after a proposal for `context` (and `aggregate`, when the proposal is about one).
+ * Places are dotted paths; list items with a name are addressed by it (`contexts.Billing.aggregates.Invoice`).
+ */
+export function proposalScope(before: string, after: string, context: string, aggregate?: string): ProposalScope {
+  let a: unknown;
+  let b: unknown;
+  try {
+    a = yamlParse(before);
+    b = yamlParse(after);
+  } catch {
+    return { outside: ["(モデル全体)"], sensitive: [] };
+  }
+  const changed: string[][] = [];
+  const named = (v: unknown): v is { name: string }[] => Array.isArray(v) && v.every((x) => typeof x === "object" && x !== null && typeof (x as { name?: unknown }).name === "string");
+  const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const walk = (x: unknown, y: unknown, path: string[]) => {
+    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    if (named(x) && named(y)) {
+      for (const name of new Set([...x, ...y].map((i) => i.name))) walk(x.find((i) => i.name === name), y.find((i) => i.name === name), [...path, name]);
+    } else if (isMap(x) && isMap(y)) {
+      for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[k], y[k], [...path, k]);
+    } else changed.push(path);
+  };
+  walk(a, b, []);
+  const inScope = (p: string[]) => p[0] === "contexts" && p[1] === context && p.length > 2 && (!aggregate || p[2] !== "aggregates" || p[3] === aggregate);
+  return {
+    outside: changed.filter((p) => !inScope(p)).map((p) => p.join(".") || "(モデル全体)"),
+    sensitive: changed.filter((p) => p.some((k) => SENSITIVE_KEYS.has(k))).map((p) => p.join(".")),
+  };
+}
+
 /** Structural proposal for one aggregate, computed locally. Returns undefined when there is nothing to propose. */
 export function proposeLocally(text: string, contextName: string, aggregateName: string, kind: ProposalKind): Proposal | undefined {
   const c = load(text);
@@ -601,7 +656,7 @@ export function proposeLocally(text: string, contextName: string, aggregateName:
       const doc = parseModel(working);
       if (!doc.model) break;
       const valueYaml = s.lines.join("\n");
-      const value = parseYamlBlock(valueYaml);
+      const value = yamlParse(valueYaml);
       const r = applyEdits(working, [{ op: "add", path: [...base, "scenarios"], value }]);
       if (!r.ok) break;
       working = r.text;
@@ -628,105 +683,4 @@ export function proposeLocally(text: string, contextName: string, aggregateName:
   const r = applyEdits(text, ops);
   if (!r.ok) return undefined;
   return { yaml: r.text, summary, facts, assumptions, questions, source: "local" };
-}
-
-function parseYamlBlock(src: string): unknown {
-  return yamlParse(src);
-}
-
-// ---------------------------------------------------------------------------
-// Board suggestions (ghost stickies)
-// ---------------------------------------------------------------------------
-
-export interface BoardGhost {
-  id: string;
-  kind: StickyKind;
-  text: string;
-  x: number;
-  y: number;
-  /** Connector to add when the ghost is accepted. */
-  connect?: { from: string; to: string };
-  reason: string;
-  source: "local" | "llm";
-}
-
-const MAX_GHOSTS = 12;
-/** A ghost keeps this distance from existing stickies (|dx| < 120 and |dy| < 70 counts as taken). */
-const CLEAR_X = 120;
-const CLEAR_Y = 70;
-const STEP = 40;
-/** Upper bound on jumps when looking for a free spot (each jump skips a whole blocking sticky). */
-const MAX_JUMPS = 5000;
-
-/**
- * Free spots along a row in near-linear time: stickies are bucketed in a grid of CLEAR_X × CLEAR_Y cells,
- * so a probe only looks at the 3 × 3 neighbouring cells, and the search jumps past a blocking sticky in STEP
- * increments (the same spot the one-step-at-a-time search reaches, without visiting every step).
- */
-function freeSpotFinder(items: readonly { x: number; y: number }[]) {
-  const grid = new Map<number, { x: number; y: number }[]>();
-  // Numeric keys; a collision (only for coordinates in the hundreds of millions) just adds candidates to check.
-  const key = (cx: number, cy: number) => cx * 4_194_304 + cy;
-  for (const i of items) {
-    const k = key(Math.floor(i.x / CLEAR_X), Math.floor(i.y / CLEAR_Y));
-    const cell = grid.get(k);
-    if (cell) cell.push(i);
-    else grid.set(k, [i]);
-  }
-  /** The sticky blocking (x, y) that reaches furthest in the search direction; undefined when the spot is free. */
-  const blocker = (x: number, y: number, dir: 1 | -1) => {
-    const cx = Math.floor(x / CLEAR_X);
-    const cy = Math.floor(y / CLEAR_Y);
-    let best: { x: number; y: number } | undefined;
-    for (let gx = cx - 1; gx <= cx + 1; gx++) {
-      for (let gy = cy - 1; gy <= cy + 1; gy++) {
-        for (const i of grid.get(key(gx, gy)) ?? []) {
-          if (Math.abs(i.x - x) < CLEAR_X && Math.abs(i.y - y) < CLEAR_Y && (!best || (dir === 1 ? i.x > best.x : i.x < best.x))) best = i;
-        }
-      }
-    }
-    return best;
-  };
-  return (x: number, y: number, dir: 1 | -1): number => {
-    for (let n = 0; n < MAX_JUMPS; n++) {
-      const b = blocker(x, y, dir);
-      if (!b) return x;
-      // Every step short of the blocker's far edge is still blocked by it: jump to the first step past it.
-      const distance = dir === 1 ? b.x + CLEAR_X - x : x - (b.x - CLEAR_X);
-      x += dir * Math.max(1, Math.ceil(distance / STEP)) * STEP;
-    }
-    return x;
-  };
-}
-
-/** Predicts the next stickies from the board's structure (EventStorming grammar). */
-export function boardGhosts(board: Board): BoardGhost[] {
-  const out: BoardGhost[] = [];
-  const byId = new Map(board.items.map((i) => [i.id, i]));
-  const freeX = freeSpotFinder(board.items);
-  const hasEvent = new Set<string>(); // stickies with an arrow to an event
-  const caused = new Set<string>(); // events with an arrow from a command / policy / external system / aggregate
-  for (const k of board.connectors) {
-    if (byId.get(k.to)?.kind !== "event") continue;
-    hasEvent.add(k.from);
-    if (["command", "policy", "external_system", "aggregate"].includes(byId.get(k.from)?.kind ?? "")) caused.add(k.to);
-  }
-  for (const c of board.items) {
-    if (out.length >= MAX_GHOSTS) return out;
-    if (c.kind !== "command" || !c.text.trim() || hasEvent.has(c.id)) continue;
-    const x = freeX(c.x + c.w + 40, c.y, 1);
-    out.push({ id: `ghost-evt-${c.id}`, kind: "event", text: eventTextFor(c.text), x, y: c.y, connect: { from: c.id, to: `ghost-evt-${c.id}` }, reason: `「${c.text}」が成功したときに起きる出来事`, source: "local" });
-  }
-  for (const e of board.items) {
-    if (out.length >= MAX_GHOSTS) return out;
-    if (e.kind !== "event" || !e.text.trim() || caused.has(e.id)) continue;
-    const x = freeX(e.x - 200, e.y, -1);
-    out.push({ id: `ghost-cmd-${e.id}`, kind: "command", text: commandTextFor(e.text), x, y: e.y, connect: { from: `ghost-cmd-${e.id}`, to: e.id }, reason: `「${e.text}」を起こす操作`, source: "local" });
-  }
-  for (const cand of suggestAggregates(board)) {
-    if (out.length >= MAX_GHOSTS) return out;
-    if (cand.aggregateItemId || !cand.commandIds.length || !cand.name) continue;
-    out.push({ id: `ghost-agg-${cand.id}`, kind: "aggregate", text: cand.name, x: cand.position.x, y: cand.position.y, reason: `${cand.commandIds.length} 個のコマンドを受け止める集約の案`, source: "local" });
-  }
-  return out;
 }

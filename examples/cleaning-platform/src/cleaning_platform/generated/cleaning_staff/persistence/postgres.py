@@ -15,9 +15,10 @@ from cleaning_platform.generated._persistence import (
     QueryRequest,
     QueryResult,
     QueryStatements,
+    SqlConnect,
     SqlConnection,
     SqlStatement,
-    SqlTransactions,
+    SqlUnitOfWork,
     TableMapping,
     read_sql_in_tenant,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "SEARCH_INVITATIONS_SQL",
     "PostgresCleaningStaffInvitationRepository",
     "PostgresSearchInvitationsReader",
+    "PostgresUnitOfWork",
 ]
 
 # How CleaningStaffInvitation maps to cleaning_staff.cleaning_staff_invitation (see
@@ -74,7 +76,7 @@ WHERE tenant_id = %(p1)s::uuid AND id = %(p2)s::uuid""",
   %(p7)s::timestamptz,
   1
 )
-ON CONFLICT (id) DO NOTHING
+ON CONFLICT (tenant_id, id) DO NOTHING
 RETURNING version""",
     update="""UPDATE cleaning_staff.cleaning_staff_invitation SET
   email_value = %(p3)s::text,
@@ -96,7 +98,7 @@ RETURNING version""",
 class PostgresCleaningStaffInvitationRepository:
     """CleaningStaffInvitationRepository on PostgreSQL with optimistic locking, one tenant per call:
     every statement filters by the tenant (another tenant's CleaningStaffInvitation is not found;
-    saving one for another tenant is TenantMismatch). Use one instance per unit of work (it
+    saving one for another tenant is TenantMismatch). PostgresUnitOfWork creates one per block (it
     remembers the versions it read).
 
     Row level security: it sets `app.tenant_id` for the transaction before its statements, so the
@@ -113,6 +115,23 @@ class PostgresCleaningStaffInvitationRepository:
         self._store.save(tenant, aggregate)
 
 
+class PostgresUnitOfWork(SqlUnitOfWork):
+    """UnitOfWork of the CleaningStaff context on PostgreSQL: per `with` block a connection of its
+    own from `connect` (e.g. psycopg_pool's `pool.connection`), one transaction, and repositories
+    bound to both.
+
+    Give use cases a factory, e.g. `unit_of_work=lambda: PostgresUnitOfWork(pool.connection)`, so
+    each call gets its own connection, transaction and loaded versions.
+    """
+
+    cleaning_staff_invitation_repository: PostgresCleaningStaffInvitationRepository
+
+    def _bind(self, connection: SqlConnection) -> None:
+        self.cleaning_staff_invitation_repository = PostgresCleaningStaffInvitationRepository(
+            connection
+        )
+
+
 # Statements of search_invitations: keyset pagination (no OFFSET), first and next page, with and
 # without the search.
 SEARCH_INVITATIONS_SQL: Final = QueryStatements(
@@ -123,7 +142,7 @@ SEARCH_INVITATIONS_SQL: Final = QueryStatements(
   status,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
-  created_at::text AS _k0,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k0,
   id::text AS _k1
 FROM cleaning_staff.cleaning_staff_invitation
 WHERE tenant_id = %(p1)s::uuid
@@ -145,7 +164,7 @@ LIMIT %(p4)s::integer""",
   status,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
-  created_at::text AS _k0,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k0,
   id::text AS _k1
 FROM cleaning_staff.cleaning_staff_invitation
 WHERE tenant_id = %(p1)s::uuid
@@ -177,7 +196,7 @@ LIMIT %(p6)s::integer""",
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
   _s._score::float8::text AS _k0,
-  created_at::text AS _k1,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k1,
   id::text AS _k2
 FROM cleaning_staff.cleaning_staff_invitation
 CROSS JOIN LATERAL (SELECT similarity(lower(email_value), lower(%(p4)s::text)) AS _score) AS _s
@@ -207,7 +226,7 @@ LIMIT %(p5)s::integer""",
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
   _s._score::float8::text AS _k0,
-  created_at::text AS _k1,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k1,
   id::text AS _k2
 FROM cleaning_staff.cleaning_staff_invitation
 CROSS JOIN LATERAL (SELECT similarity(lower(email_value), lower(%(p4)s::text)) AS _score) AS _s
@@ -245,19 +264,20 @@ LIMIT %(p8)s::integer""",
 
 
 class PostgresSearchInvitationsReader:
-    """SearchInvitationsReader on PostgreSQL: each page is read in a transaction
-    (`connection.transaction()`) with `app.tenant_id` set for row level security; the statement
+    """SearchInvitationsReader on PostgreSQL: each page is read on a connection of its own
+    (`connect`), in a transaction with `app.tenant_id` set for row level security; the statement
     filters by the tenant as well.
     """
 
-    def __init__(self, connection: SqlTransactions) -> None:
-        self._connection = connection
+    def __init__(self, connect: SqlConnect) -> None:
+        self._connect = connect
 
     def read(self, request: QueryRequest) -> QueryResult[SearchInvitationsItem]:
-        return read_sql_in_tenant(
-            self._connection,
-            SEARCH_INVITATIONS_SPEC,
-            SEARCH_INVITATIONS_SQL,
-            request,
-            search_invitations_item_from_row,
-        )
+        with self._connect() as connection:
+            return read_sql_in_tenant(
+                connection,
+                SEARCH_INVITATIONS_SPEC,
+                SEARCH_INVITATIONS_SQL,
+                request,
+                search_invitations_item_from_row,
+            )

@@ -1,3 +1,5 @@
+import { DEFAULT_MAX_BODY_BYTES, mediaType, readBody, RequestRejected } from "./runtime.js";
+
 /**
  * Shape of a field in protobuf JSON (https://protobuf.dev/programming-guides/json/): strings (also
  * UUID, Decimal, Date, Timestamp), int64 as a decimal string, booleans, enums by value name,
@@ -505,14 +507,49 @@ export function connectCode(status: number, code: string | undefined): ConnectCo
   }
 }
 
-/** A Connect error response; the domain error code travels in the `ddd-error-code` header. */
+/**
+ * Type of the Connect error detail that carries the HTTP API's error `details`; its `value` is the
+ * UTF-8 JSON of the details (base64), not a protobuf message.
+ */
+export const ERROR_DETAILS_TYPE = "ddd.ErrorDetails";
+
+/**
+ * A Connect error response. The domain error code travels in the `ddd-error-code` header, the
+ * HTTP API's error details (which can be large) in the body as an `ddd.ErrorDetails` detail.
+ */
 export function connectError(
   code: ConnectCode,
   message: string,
   headers: Headers = new Headers(),
+  details?: Record<string, unknown>,
 ): Response {
   headers.set("content-type", "application/json");
-  return new Response(JSON.stringify({ code, message }), { status: CONNECT_STATUS[code], headers });
+  const value = details && bytesBase64(new TextEncoder().encode(JSON.stringify(details)));
+  const body = value
+    ? { code, message, details: [{ type: ERROR_DETAILS_TYPE, value }] }
+    : { code, message };
+  return new Response(JSON.stringify(body), { status: CONNECT_STATUS[code], headers });
+}
+
+function bytesBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text).replace(/=+$/, "");
+}
+
+/** The HTTP API's error details of a Connect error body (its `ddd.ErrorDetails` detail). */
+function errorDetails(error: unknown): unknown {
+  if (!isRecord(error) || !Array.isArray(error.details)) return undefined;
+  for (const detail of error.details as unknown[]) {
+    if (
+      isRecord(detail) &&
+      detail.type === ERROR_DETAILS_TYPE &&
+      typeof detail.value === "string"
+    ) {
+      return JSON.parse(new TextDecoder().decode(base64Bytes(detail.value))) as unknown;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -545,20 +582,21 @@ async function readMessage(
   request: Request,
   procedure: ConnectProcedure,
   url: URL,
+  maxBodyBytes: number,
 ): Promise<
   { readonly response: Response } | { readonly message: unknown; readonly codec: ConnectCodec }
 > {
   if (request.method === "POST") {
-    const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+    const type = mediaType(request);
     if (type === "application/proto") {
-      const data = new Uint8Array(await request.arrayBuffer());
+      const data = await readBody(request, maxBodyBytes);
       return { message: decodeMessage(schema, procedure.request, data), codec: "proto" };
     }
     if (type !== "application/json") {
       const accept = "application/json, application/proto";
       return { response: new Response(null, { status: 415, headers: { "accept-post": accept } }) };
     }
-    const text = await request.text();
+    const text = new TextDecoder().decode(await readBody(request, maxBodyBytes));
     const message: unknown = text.trim() === "" ? {} : JSON.parse(text);
     return { message, codec: "json" };
   }
@@ -601,9 +639,14 @@ async function readMessage(
 export function connectHandler(
   rest: (request: Request) => Promise<Response>,
   schema: ConnectSchema,
-  options: { readonly basePath?: string } = {},
+  options: {
+    readonly basePath?: string;
+    /** The largest request message read, in bytes; the HTTP API's `maxBodyBytes` (1 MiB). */
+    readonly maxBodyBytes?: number | undefined;
+  } = {},
 ): (request: Request) => Promise<Response> {
   const base = options.basePath ?? "";
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   return async (request) => {
     const url = new URL(request.url);
     const path =
@@ -613,8 +656,14 @@ export function connectHandler(
       return connectError("unimplemented", `Unknown procedure ${path}`, new Headers());
     let read: Awaited<ReturnType<typeof readMessage>>;
     try {
-      read = await readMessage(schema, request, procedure, url);
+      read = await readMessage(schema, request, procedure, url, maxBodyBytes);
     } catch (error) {
+      if (error instanceof RequestRejected) {
+        // The HTTP status and code the HTTP API would answer, for the generated client.
+        const headers = new Headers({ "ddd-error-code": error.code });
+        headers.set("ddd-http-status", String(error.status));
+        return connectError("resource_exhausted", error.message, headers);
+      }
       const why = error instanceof ConnectInputError ? error.message : "not valid JSON";
       return connectError("invalid_argument", `The request message could not be read: ${why}`);
     }
@@ -684,10 +733,9 @@ export function connectHandler(
     if (restCode !== undefined) out.set("ddd-error-code", restCode);
     // What the generated Connect client needs to rebuild the HTTP API's error exactly.
     out.set("ddd-http-status", String(response.status));
-    if (isRecord(errorBody) && isRecord(errorBody.details)) {
-      out.set("ddd-error-details", encodeURIComponent(JSON.stringify(errorBody.details)));
-    }
-    return connectError(connectCode(response.status, restCode), text, out);
+    const details =
+      isRecord(errorBody) && isRecord(errorBody.details) ? errorBody.details : undefined;
+    return connectError(connectCode(response.status, restCode), text, out, details);
   };
 }
 
@@ -801,8 +849,7 @@ export function connectFetch(
     const code = response.headers.get("ddd-error-code") ?? fromBody;
     const text = isRecord(error) && typeof error.message === "string" ? error.message : "";
     const status = Number(response.headers.get("ddd-http-status") ?? String(response.status));
-    const rawDetails = response.headers.get("ddd-error-details");
-    const details: unknown = rawDetails ? JSON.parse(decodeURIComponent(rawDetails)) : undefined;
+    const details = errorDetails(error);
     const restError = { code, message: text, ...(isRecord(details) ? { details } : {}) };
     return new Response(JSON.stringify(restError), { status, headers: out });
   };

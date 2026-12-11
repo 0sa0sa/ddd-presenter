@@ -4,6 +4,7 @@
  * Same parser, validator and language service as the CLI and the Web editor.
  */
 import {
+  collectModelSources,
   complete,
   definition,
   hover,
@@ -24,7 +25,7 @@ import {
   type SplitSymbol,
   type SplitSymbolKind,
 } from "@ddd/core";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -102,8 +103,6 @@ function publish(doc: TextDocument): void {
 // Multi-file models: every source of the project (the directory holding ddd.yaml) is validated together.
 // ---------------------------------------------------------------------------
 
-const SKIP_DIRS = new Set(["node_modules", "__pycache__", "dist", "build", "venv", "generated"]);
-
 const pathOf = (uri: string): string | undefined => (uri.startsWith("file:") ? fileURLToPath(uri) : undefined);
 
 /** The multi-file project a document belongs to: the nearest directory above it with ddd.yaml. */
@@ -128,49 +127,55 @@ interface Project {
 }
 const projects = new Map<string, Project>();
 
-function readSources(root: string): Record<string, string> {
-  const files: Record<string, string> = {};
-  const walk = (dir: string, depth: number) => {
-    if (depth > 8) return;
-    let entries;
+const disk = {
+  list(dir: string) {
+    let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
-      return;
+      return undefined;
     }
-    for (const e of entries) {
-      if (e.name.startsWith(".") || SKIP_DIRS.has(e.name)) continue;
-      const abs = join(dir, e.name);
-      if (e.isDirectory()) walk(abs, depth + 1);
-      else if (e.isFile() && sourceKind(e.name)) {
-        const rel = relative(root, abs).split(sep).join("/");
-        if (sourceKind(rel) === "manifest" && rel !== MANIFEST_FILE) continue;
-        try {
-          const text = readFileSync(abs, "utf8");
-          if (isModelSource(rel, text)) files[rel] = text;
-        } catch {
-          // unreadable: leave it out
-        }
-      }
+    return entries.filter((e) => e.isDirectory() || e.isFile()).map((e) => ({ name: e.name, directory: e.isDirectory() }));
+  },
+  read(path: string) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return undefined;
     }
-  };
-  walk(root, 0);
+  },
+};
+
+/** The project's sources: the disk, with the open documents of this project over it. */
+function readSources(root: string): Record<string, string> {
+  const { files } = collectModelSources(root, disk);
   for (const doc of documents.all()) {
     const p = pathOf(doc.uri);
-    if (!p) continue;
+    if (!p || projectRoot(doc.uri) !== root) continue;
     const rel = relative(root, p).split(sep).join("/");
-    if (rel.startsWith("..") || !sourceKind(rel) || (sourceKind(rel) === "manifest" && rel !== MANIFEST_FILE)) continue;
     if (isModelSource(rel, doc.getText())) files[rel] = doc.getText();
     else delete files[rel];
   }
   return files;
 }
 
+/**
+ * The declarations to offer: a file that does not read keeps the ones it had before, so completion, hover and
+ * definition still know its names while it is being typed.
+ */
+function currentSymbols(result: ReturnType<typeof validateModelFiles>, prev: SplitSymbol[]): SplitSymbol[] {
+  if (!result.model) return prev;
+  const broken = new Set(result.diagnostics.filter((d) => d.code === "syntax" || d.code === "yaml-syntax").map((d) => d.file));
+  const fresh = splitSymbols(result.model, result.parsed.locate);
+  if (!broken.size) return fresh;
+  return [...fresh.filter((s) => !broken.has(s.loc?.file)), ...prev.filter((s) => broken.has(s.loc?.file))];
+}
+
 function publishProject(root: string): void {
   const files = readSources(root);
   const result = validateModelFiles(files);
   const prev = projects.get(root);
-  const symbols = result.model ? splitSymbols(result.model, result.parsed.locate) : prev?.symbols ?? [];
+  const symbols = currentSymbols(result, prev?.symbols ?? []);
   const byFile = new Map<string, ModelDiagnostic[]>();
   for (const d of result.diagnostics) {
     const f = d.file ?? MANIFEST_FILE;
@@ -275,12 +280,20 @@ connection.onCompletion((params) => {
   };
 });
 
-/** Declarations named like the word under the cursor (the current context's first). */
+/** The context a source file belongs to: its `context X` header, or the name in `(ddd.v1.context)`. */
+function contextOf(text: string): string | undefined {
+  return /^\s*context:?\s+([A-Za-z_]\w*)/m.exec(text)?.[1] ?? /option\s*\(\s*\.?ddd\.v1\.context\s*\)\s*=\s*\{[^}]*?name:\s*"([^"]+)"/.exec(text)?.[1];
+}
+
+/** Declarations named like the word under the cursor; those of the file's own context when it has any. */
 function symbolsAt(doc: TextDocument, position: { line: number; character: number }, project: Project | undefined) {
-  const w = wordAt(doc.getText(), doc.offsetAt(position));
+  const text = doc.getText();
+  const w = wordAt(text, doc.offsetAt(position));
   if (!w || !project) return undefined;
   const found = project.symbols.filter((s) => s.name === w.word);
-  return found.length ? { w, found } : undefined;
+  const ctx = contextOf(text);
+  const local = found.filter((s) => s.context === ctx);
+  return found.length ? { w, found: local.length ? local : found } : undefined;
 }
 
 connection.onHover((params) => {

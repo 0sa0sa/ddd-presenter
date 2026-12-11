@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { assistantsFromEnv, PROVIDER_LABEL, type ProviderId } from "./ai.ts";
+import { assistantsFrom, PROVIDER_LABEL, type ProviderId } from "./ai.ts";
 import { createApp, purgeExpiredSessions } from "./app.ts";
 import { configFromEnv } from "./config.ts";
 import { openDatabase } from "./db.ts";
@@ -8,10 +8,10 @@ import { serveWebApp } from "./static.ts";
 
 const config = configFromEnv();
 const { port, host } = config;
-const dbPath = process.env.DDD_DB ?? join(import.meta.dir, "../data/ddd.sqlite");
+const dbPath = config.dbPath ?? join(import.meta.dir, "../data/ddd.sqlite");
 if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
 const db = openDatabase(dbPath);
-const assistants = assistantsFromEnv();
+const assistants = assistantsFrom(config.ai);
 const app = createApp(db, { ...config.app, assistants });
 
 // Serve the built web app (packages/web/dist) when present; the Vite dev server proxies /api otherwise.

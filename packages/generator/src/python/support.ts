@@ -1,9 +1,7 @@
 import { pascal, T, toSnake, type AccessScope, type TExpr, type Type } from "@ddd/core";
+import { isDecimal, wrapWords } from "../shared.ts";
 
 export { pascal, toSnake };
-
-export const GENERATOR_NAME = "ddd-presenter";
-export const GENERATOR_VERSION = "0.1.0";
 
 export function enumMember(value: string): string {
   return value.toUpperCase();
@@ -69,25 +67,30 @@ function nameKind(n: string): number {
   return n.length > 1 && n === n.toUpperCase() && /[A-Z]/.test(n) ? 0 : /^[A-Z]/.test(n) ? 1 : 2;
 }
 
-const STDLIB = new Set(["abc", "base64", "collections", "copy", "dataclasses", "datetime", "decimal", "enum", "hashlib", "hmac", "io", "json", "logging", "math", "re", "threading", "time", "types", "typing", "urllib", "uuid", "wsgiref"]);
+const STDLIB = new Set(["abc", "base64", "collections", "contextlib", "copy", "dataclasses", "datetime", "decimal", "enum", "hashlib", "hmac", "io", "json", "logging", "math", "re", "threading", "time", "types", "typing", "urllib", "uuid", "wsgiref"]);
+
+/** The parameters of a context manager's `__exit__`, one per line as ruff formats them (needs `TracebackType`). */
+export const EXIT_PARAMS = ["self,", "exc_type: type[BaseException] | None,", "exc: BaseException | None,", "tb: TracebackType | None,"];
 
 /** Maximum length of a generated line (code is wrapped in layout.ts, docstrings and comments here). */
 export const MAX_LINE = 100;
 
-/** Greedy word wrap; a single word longer than `width` stays on its own line. */
-export function wrapWords(text: string, width: number): string[] {
-  const out: string[] = [];
-  let cur = "";
-  for (const w of text.split(" ")) {
-    if (cur && cur.length + 1 + w.length > width) {
-      out.push(cur);
-      cur = w;
-    } else {
-      cur = cur ? `${cur} ${w}` : w;
-    }
-  }
-  out.push(cur);
-  return out;
+/**
+ * Model text as the body of a `"""` string: backslashes and control characters escaped and `"""` broken up. With
+ * `closingFollows`, quotes at the end are escaped too (they would merge with the closing quotes on the same line).
+ */
+function docstringText(text: string, closingFollows: boolean): string {
+  const escaped = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\\/g, "\\\\")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  const body = closingFollows ? escaped.replace(/"+$/, "") : escaped;
+  return body.replace(/"""/g, '\\"\\"\\"') + '\\"'.repeat(escaped.length - body.length);
+}
+
+/** A `#` comment with model text: one line, whatever line breaks the text has. */
+export function comment(text: string): string {
+  return `# ${text.replace(/\s+/g, " ").trim()}`;
 }
 
 /**
@@ -95,9 +98,9 @@ export function wrapWords(text: string, width: number): string[] {
  * continue (plus the width of a "1. " list marker), so step lists stay readable.
  */
 export function docstringLines(text: string, pad: string, max = MAX_LINE): string[] {
-  const safe = text.replace(/\\/g, "\\\\").replace(/"""/g, '\\"\\"\\"');
+  const safe = docstringText(text, false);
   const src = safe.split("\n");
-  const single = `${pad}"""${safe}"""`;
+  const single = `${pad}"""${docstringText(text, true)}"""`;
   if (src.length === 1 && single.length <= max) return [single];
   const out: string[] = [];
   src.forEach((raw, i) => {
@@ -237,6 +240,8 @@ export function pyType(t: Type, imp: Imports, typeModule: (kind: "enum" | "vo" |
 export interface ExprContext {
   /** Python expression for the current object (`self`, `aggregate`, …). */
   self: string;
+  /** Module of the generated runtime (`divide`). */
+  runtime: string;
   /** Local names that are command inputs (emitted as `command.<name>`). */
   inputs?: Set<string>;
   imports: Imports;
@@ -280,11 +285,6 @@ function negated(e: TExpr, ctx: ExprContext): [string, Prec] {
  */
 export function emitAs(e: TExpr, target: Type | undefined, ctx: ExprContext): string {
   return emitCoerced(e, target, ctx)[0];
-}
-
-function isDecimal(t: Type | undefined): boolean {
-  if (t?.k === "optional") return isDecimal(t.inner);
-  return t?.k === "primitive" && t.name === "Decimal";
 }
 
 function emitCoerced(e: TExpr, target: Type | undefined, ctx: ExprContext): [string, Prec] {
@@ -459,14 +459,12 @@ function emit(e: TExpr, ctx: ExprContext): [string, Prec] {
         };
         return [`${side(e.left)} ${e.op} ${side(e.right)}`, p];
       }
-      if (e.op === "+" || e.op === "-" || e.op === "*" || e.op === "/") {
+      if (e.op === "/") {
+        ctx.imports.from(ctx.runtime, "divide");
+        return [`divide(${emitExpr(e.left, ctx)}, ${emitExpr(e.right, ctx)})`, ATOM];
+      }
+      if (e.op === "+" || e.op === "-" || e.op === "*") {
         const p: Prec = e.op === "+" || e.op === "-" ? 4 : 5;
-        const intType = (x: TExpr) => x.type.k === "primitive" && x.type.name === "Integer";
-        // Integer / Integer is exact: it divides as Decimal (never float).
-        if (e.op === "/" && intType(e.left) && intType(e.right)) {
-          ctx.imports.from("decimal", "Decimal");
-          return [`Decimal(${emitExpr(e.left, ctx)}) / ${wrap(emit(e.right, ctx), 6)}`, 5];
-        }
         return [`${wrap(emit(e.left, ctx), p)} ${e.op} ${wrap(emit(e.right, ctx), (p + 1) as Prec)}`, p];
       }
       return [`${wrap(emit(e.left, ctx), 4)} ${e.op} ${wrap(emit(e.right, ctx), 4)}`, 3];

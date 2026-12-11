@@ -129,7 +129,7 @@ tests/
 - Domain操作をHTTP handlerに直接結合しない。
 - トランザクション境界とイベント公開タイミングの保証を設定に記録する。
 - 再試行がある処理（`retry: true`）はidempotency keyがなければエラーにする。
-- `idempotency_key` を持つUse caseは `IdempotencyStore` Portで成功した結果をキーごとに記録し、同じキーの2回目は手順を実行せず記録した結果を返す。記録はコミット前に同じトランザクションの中で行う。
+- `idempotency_key` を持つUse caseは `IdempotencyStore` Portで成功した結果をキーごとに記録し、同じキーの2回目は手順を実行せず記録した結果を返す。記録はコミット前に同じトランザクションの中で行う。Python は記録にコマンドの SHA-256 を添え、同じキーで別のコマンドが来たら `IdempotencyKeyReused` を投げる（キーはスコープとキーの JSON 配列なので、区切り文字を含む値どうしでも衝突しない）。
 
 ## 6. WebとCLIの責務
 
@@ -193,8 +193,8 @@ tests/generated/<context>-<name>.test.ts
 | イベント | `type: "<Context>.<Event>"` を持つ凍結したオブジェクト。companion は `X.schema`（`type` を含むイベント全体の strict スキーマ）、`X.create(payload)`、`X.parse(unknown)`（シリアライズしたイベント用）、型ガード `X.is`（アロー関数なので `events.filter(X.is)` と渡せる）。コンテキストごとに判別共用体 `<Ctx>EventSchema` と `parse<Ctx>Event(unknown)`。`when` があれば変更後の状態で評価 |
 | 日時 | DateTime は `Instant`（UTC に正規化した `2026-01-08T10:00:00.000Z` のブランド付き文字列、`InstantSchema`）。入力はオフセット付きの ISO 文字列か `Date`、出力は常にこの形なので `===` が値の等しさ、`<` が時刻の順になり、JSON でもそのまま。年は UTC で 0001〜9999。Date は `LocalDate`（`LocalDateSchema`）。runtime の `instant()`・`toDate()`・`nowInstant()`・`addDuration` / `subtractDuration` / `durationBetween`・`addDays` / `subtractDays` / `daysBetween`。`Clock.now()` は `Instant` を返す |
 | Use case | 必要なポートだけをコンストラクタ（`deps` オブジェクト）で受け取るクラス。`execute(command): Promise<R>`。ポートは同期・非同期のどちらでも実装できる（`Awaitable<T>`）。手順を実行する `#run` は手順が `await` するときだけ `async`、コマンドを読むときだけ `command` を受け取る |
-| トランザクション | `transaction: required` は UnitOfWork でくくり、失敗時は rollback して例外を投げ直す。`publish` はその場で、`publish_after_commit` はコミット成功後に公開 |
-| 冪等性 | `IdempotencyStore` で `String(command.<key>)` ごとに成功した結果を記録（コミット前・同じトランザクション）し、同じキーでは手順を実行せず記録を返す |
+| トランザクション | `transaction: required` は UnitOfWork でくくり、失敗時は rollback して例外を投げ直す。`publish` はその場で、`publish_after_commit` はコミット成功後に公開。Python の Use case は UnitOfWork のファクトリ（`unit_of_work: Callable[[], UnitOfWork]`）を受け取り、呼び出しごとに `with self._unit_of_work() as uow:` で開く。リポジトリと IdempotencyStore は `uow.<aggregate>_repository` / `uow.idempotency_store`（UnitOfWork が持つ）。`required` は最後に1回 `commit()`、`none` は save のたびに `commit()` |
+| 冪等性 | `IdempotencyStore` で `String(command.<key>)` ごとに成功した結果を記録（コミット前・同じトランザクション）し、同じキーでは手順を実行せず記録を返す（Python はキーを `idempotency_key(...)` で作り、別のコマンドなら `IdempotencyKeyReused`） |
 | ポリシー | ハンドラクラス（`handle(event)` と、イベントバス用の `onEvent`）と `subscriptions({...})`（イベントの `type` → ハンドラ）。下流は上流の生成したイベントを名前空間 import で使う。anticorruption_layer は `<Upstream>Translator` を通す。コマンドがイベントから何も取らないときの引数名は `_event` |
 | 生成テスト | シナリオ、導出した違反値（`details.rule` まで確認）、冪等性、ポリシーの対応付けをテストにする。期待値の比較は `plain(...)`（Decimal は値、Entity は識別子で比べる）。日時は正規化した文字列（`expect(String(x)).toBe("2026-01-08T10:00:00.000Z")`）で比べる。イベントを確かめるシナリオは、発生したイベントが JSON を経由して `parse<Ctx>Event` で同じイベントに戻ることも確かめる（Entity を含むイベントを持つコンテキストを除く）。保存された Aggregate は、Entity のフィールドを持たなければ JSON から `X.from` で同じ状態に戻ることも確かめる（`aggregateViaJson`）。インメモリのテストダブルは同期なので `await` しない |
 | Extension point | モデルが宣言したときだけ `Extensions` インターフェース・`StubExtensions`・scaffold を出す。scaffold のメソッドは引数を取らない形で生成する（インターフェースに代入でき、使う引数だけ足す） |
@@ -237,7 +237,9 @@ tests/generated/<context>-api.test.ts
 
 - Web 標準の `Request` → `Response` なので、Bun.serve・Deno.serve・Hono（`c.req.raw`）・Next.js の route handler・Cloudflare Workers などでそのまま使える。`dependencies` はオブジェクトか、リクエストごとの関数（リクエストごとの UnitOfWork など）。
 - **渡したものだけを公開する**: `ApiDependencies` のコンテキスト・Use case・リポジトリはすべて省略可能で、渡していない Use case / リポジトリのパスは 404。ポリシーから動かすシステム用の Use case（例 `register_staff`）は渡さなければ公開されない。`security` があれば `authorize: internal` の Use case にはそもそもエンドポイントがない。
-- **認証・認可**: `security` を書かなければ生成しないので、ハンドラの前（ミドルウェア、ルーター）に置く。書けば、認証のフック・認可・レート制限を生成する（下の「認証・認可・レート制限」）。本文の大きさの制限と CORS はホスト側で行う。
+- **認証・認可**: `security` を書かなければ生成しないので、ハンドラの前（ミドルウェア、ルーター）に置く。書けば、認証のフック・認可・レート制限を生成する（下の「認証・認可・レート制限」）。CORS はホスト側で行う。
+- **本文**: ハンドラは `Content-Type: application/json` の本文だけを読む（ほかは 415 `unsupported_media_type`。クロスサイトのフォームや `no-cors` の fetch はプリフライトなしに `application/json` を送れないので、Cookie で認証するアプリでも CSRF にならない）。`maxBodyBytes`（既定 1 MiB）を超える本文は、読み切る前に 413 `content_too_large`。Connect のハンドラ（`createConnectHandler`）も同じ上限で、超えれば `resource_exhausted`（`ddd-http-status: 413`）。
+- **想定外のエラー**: 宣言していないエラー（`TenantMismatch` などのプログラムの誤りを含む）は 500 で詳細を返さず、`onError` に渡す。宣言していない Domain Error のコードは 422。
 - 入力は `parseWith(コマンドのスキーマ)` で検証し、Use case を呼び、結果を `JSON.stringify` で返す（Instant・Decimal はそのまま JSON になる）。
 
 | 状況 | ステータス | 本文 |
@@ -277,7 +279,7 @@ useMutation(mutations.cleaningStaff.acceptInvitation).mutate(input, { onSuccess:
 await queryClient.query({ ...queries.cleaningStaff.cleaningStaffInvitation.detail(id), staleTime: "static" }); // loader
 ```
 
-- **クエリファクトリ**: Aggregate ごとに1つのオブジェクトに、無効化用のキーと `queryOptions` をまとめる。`create<Context>Queries(api)` が `{ <aggregate>: { all(), lists(), details(), detail(id), detailOrSkip(id) } }` を返す。`api` を引数に取るのは、SSR（リクエストごとの Cookie）とテスト（ハンドラにつなぐ `fetch`）で別のクライアントが要るため。リクエストごとに作るなら、ルーターの context などに `createApiQueries(api)` を入れる。`api` はキーに入れない（1つの QueryClient に1つの API クライアント）。
+- **クエリファクトリ**: Aggregate ごとに1つのオブジェクトに、無効化用のキーと `queryOptions` をまとめる。`create<Context>Queries(api)` が `{ <aggregate>: { all(), lists(), details(), detail(id), detailOrSkip(id) } }` を返す。`api` を引数に取るのは、SSR（リクエストごとの Cookie）とテスト（ハンドラにつなぐ `fetch`）で別のクライアントが要るため。リクエストごとに作るなら、ルーターの context などに `createApiQueries(api)` を入れる。`api` はキーに入れない（1つの QueryClient に1つの API クライアント）。キーは呼び出し元も入れないので、キャッシュはサインイン中の1人のもの: `security` があれば、トークンのプリンシパル（`tenancy` ならアクティブなテナントも）が変わったとき（サインアウト・別のユーザー・テナントの切り替え）に `queryClient.clear()` を呼ぶ（`createApiQueries` の doc にも書く）。
 - **一覧のクエリ**（§9）: モデルのクエリは、読む Aggregate のファクトリに `infiniteQueryOptions` として入る（`queries.<context>.<aggregate>.<query>(params)`）。キーは `[{ scope, entity, kind: "list", query: "<query>", params }]` で `lists()` の下にあるので、その Aggregate を保存するミューテーションの無効化がそのまま当たる。`queryFn` は `({ queryKey: [{ params }], pageParam, signal })` でキーからパラメータを読み、`initialPageParam: null`、`getNextPageParam: (lastPage) => lastPage.nextCursor`（null で終わり）。`useInfiniteQuery` / `useSuspenseInfiniteQuery` / `queryClient.infiniteQuery(options)`（5.102 以上）で使う。
 - **キー**: どれも「オブジェクトを1つだけ持つ配列」。`all()` = `[{ scope: "<context>", entity: "<aggregate>" }]`、`lists()` = `[{ …, kind: "list" }]`、`details()` = `[{ …, kind: "detail" }]`、`detail(id).queryKey` = `[{ …, kind: "detail", id }]`（kebab-case の文字列）。フィルタは名前で部分一致する（順序に依存しない）ので、`[{ scope: "cleaning-staff" }]` はそのコンテキストのすべて、`all()` はその Aggregate のすべて、`details()` はすべての detail、`detail(id).queryKey` はその ID だけに一致する。`detail(id)` は UUID の ID を小文字にする（スキーマと同じ正規化。`ABC…` と `abc…` が同じキャッシュになる）。String の識別子はそのまま、Integer の識別子は `number`（キーも引数も数値。パスの `:id` は数字の並びだけ数値として読む。契約の `idType: "number"`）。`lists()` はモデルのクエリ（§9）の接頭辞で、手で書く一覧クエリもその下に置ける（`[{ ...queries.x.y.lists()[0], filters }]`）。
 - **query options**: `detail(id)` は `queryOptions({ queryKey, queryFn })`。`queryFn` は ID をキーから名前で取り出し（`({ queryKey: [{ id }], signal })`）、TanStack Query の `signal` を fetch に渡す。useQuery・useSuspenseQuery・`queryClient.query`・`getQueryData`（DataTag で型が付く）で使える。`detailOrSkip(id | undefined)` は id が undefined の間 `skipToken` で無効にする useQuery 用（useSuspenseQuery と `queryClient.query` の型は `skipToken` を受け付けないので、`detail` と分けた）。無効の間のキーは `id: undefined` で、ハッシュでは `details()` と同じになる（`details()` そのものはクエリにしないので衝突しない）。
@@ -380,7 +382,7 @@ tests/generated/security.test.ts
 | 制限のあるエンドポイントのそのほかの応答 | | `RateLimit-Policy: "<name>";q=<requests>;w=<秒>`、`RateLimit: "<name>";r=<残り>;t=<秒>`（IETF draft-ietf-httpapi-ratelimit-headers） | |
 
   `<name>` は Use case 名、`read_<aggregate>`、クエリ名。`t` は許可なら満杯に戻るまで、拒否なら次のトークンまでの秒数（`Retry-After` と同じ）。
-- **トークンバケット**: 容量 `requests`、`windowSeconds` の間に均等に補充。キーは `<policy>\0<by>\0<principal id | IP | *>`。`takeToken(state, policy, now)` は純粋関数なので、ストアの実装はそれを原子的に実行すればよい。`RateLimitStore.consume(key, policy, now)` はキーごとに原子的でなければならない（2つのリクエストが最後の1つを取らない）。生成した `InMemoryRateLimitStore` は1プロセス用（満杯のバケットは `maxKeys` を超えたら捨てる）。複数のインスタンスでは共有のストアを実装する: Redis / Upstash なら、`{ tokens, updatedAt }` を1つのキーに保存し、`takeToken` と同じ計算を Lua スクリプト（`EVAL`）で行い、`PEXPIRE` を `windowSeconds` にする（Upstash の `@upstash/ratelimit` の token bucket もこの形）。Cloudflare なら Durable Object の中で `takeToken` を呼ぶ。
+- **トークンバケット**: 容量 `requests`、`windowSeconds` の間に均等に補充。キーは `<policy>\0<by>\0<principal id | IP | *>`。`takeToken(state, policy, now)` は純粋関数なので、ストアの実装はそれを原子的に実行すればよい。`RateLimitStore.consume(key, policy, now)` はキーごとに原子的でなければならない（2つのリクエストが最後の1つを取らない）。生成した `InMemoryRateLimitStore` は1プロセス用で、バケットは `maxKeys`（既定 10000）までの LRU（超えたら最も長く使っていないものを捨て、その呼び出し元は満杯のバケットからやり直す。1リクエストあたり O(1)）。複数のインスタンスでは共有のストアを実装する: Redis / Upstash なら、`{ tokens, updatedAt }` を1つのキーに保存し、`takeToken` と同じ計算を Lua スクリプト（`EVAL`）で行い、`PEXPIRE` を `windowSeconds` にする（Upstash の `@upstash/ratelimit` の token bucket もこの形）。Cloudflare なら Durable Object の中で `takeToken` を呼ぶ。
 - **クライアント**: `createApiClient({ getToken })` は、リクエストのたびに `getToken()` を呼んで `Authorization: Bearer <token>` を付ける（更新したトークンがすぐ使われる。`null` / `undefined` なら付けない）。401 は `Unauthenticated`、403 は `NotAuthorized`（どちらも `code` から復元する Domain Error）、429 は `RateLimitedError`（`ApiError` のサブクラス、`retryAfter` は秒か `undefined`）で reject する。
 - **再試行の方針**（生成した options には入れない。TkDodo のとおりアプリの `QueryClient` の既定に書く）:
 
@@ -394,7 +396,7 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: apiRet
 #### Python（HTTP 層は生成しない）
 
 - 認可はアプリケーション層なので TypeScript と同じ（`execute(command, principal)`、`read_<aggregate>`）。
-- `authentication.py` の `BearerJwtAuthenticator(key=... | jwks_url=..., issuer=None, audience=None, leeway=...)` は PyJWT で検証する（`algorithms` はモデルのものだけ、`require: exp, sub, iss, aud`、`leeway`）。`authenticate(authorization_header)` は principal か `None` を返し、不正なトークンは `Unauthenticated(error="invalid_token")`。依存に `pyjwt[crypto]`（RS256 / ES256 / EdDSA は cryptography が要る）を足す。
+- `authentication.py` の `BearerJwtAuthenticator(key=... | jwks_url=..., issuer=None, audience=None, leeway=...)` は PyJWT で検証する（`algorithms` はモデルのものだけ、`require: exp, sub, iss, aud`、`leeway`）。`authenticate(authorization_header)` は principal か `None` を返し、不正なトークンは `Unauthenticated(error="invalid_token")`。`jwks_url` の鍵は 5 秒のタイムアウトで取りに行き、キャッシュする。依存に `pyjwt[crypto]>=2.14`（RS256 / ES256 / EdDSA は cryptography が要る）を足す。
 - `rate_limit.py` の `RateLimiter(store, clock)` と `security.RATE_LIMITS`（エンドポイント名 → `RateLimit`。クエリはクエリ名）。
 
 FastAPI の例（Starlette でも同じ考え方）:
@@ -447,7 +449,7 @@ def accept(command: AcceptInvitation, who: Principal | None = Depends(principal)
 
 - `security` を書かないプロジェクトは何も変わらない。
 - 書くと、すべての Use case・Aggregate・クエリに `authorize` が要る（`ddd validate` が示す）。principal が要る Use case の `execute` に引数が増える（`ddd diff` は破壊的変更として表示する）。呼び出し側（ハンドラ、ジョブ、手書きのテスト）は principal を渡す。ポリシーが動かす Use case は `authorize: internal`。
-- TypeScript の HTTP API で `scheme: bearer_jwt` なら、顧客所有の `package.json` に `"jose": "^6.1.0"` を手で足す（新しいプロジェクトの scaffold には入る）。Python で `bearer_jwt` なら `pyjwt[crypto]>=2.8` を足す（例の `pyproject.toml` を参照）。
+- TypeScript の HTTP API で `scheme: bearer_jwt` なら、顧客所有の `package.json` に `"jose": "^6.1.0"` を手で足す（新しいプロジェクトの scaffold には入る）。Python で `bearer_jwt` なら `pyjwt[crypto]>=2.14` を足す（例の `pyproject.toml` を参照）。2.14 から、未知の `kid` のトークンによる JWKS の再取得が 30 秒に 1 回までになる。それより古いと、でたらめな `kid` のトークンのたびに発行者へ取りに行く。
 - `internal` にした Use case はエンドポイントがなくなる（`mutations.<context>.<useCase>` も消える）。
 
 ### マルチテナントと権限（`security.tenancy`・マップ形式の `roles`, 2026-10-12）
@@ -467,7 +469,7 @@ tests/generated/<context>-<use case>.test.ts  # 追加: テナントのないト
 
 - **Principal**: `tenantId` / `tenant_id`（`TenantId | null`、トークンの `tenancy.claim` だけから）と `platformRoles` / `platform_roles` が増える。テナントのロールはそのテナントの中だけで、テナントのないトークンは `roles: []`。テストでは `Principal.create({ id, tenantId, roles, platformRoles })` / `Principal(id=..., tenant_id=TenantId(UUID(...)), roles=(...))`。
 - **認可**（`execute` の最初の文）: テナントの中の操作は `authorizeInTenant(principal, action, { roles, permissions })`（Python は `principal, tenant = authorize_in_tenant(principal, action, roles=..., permissions=...)`）。principal がなければ `Unauthenticated({ action })`、テナントがなければ `Unauthenticated({ action, error: "missing_tenant" })`、要求を満たさなければ `NotAuthorized({ action, requiredRoles?, requiredPermissions? })`。`cross_tenant` は `authorizeAcrossTenants`（プラットフォームのロールだけ）の後に `CrossTenantAudit.record({ action, principal, tenantId: command.tenantId })`。共有データの操作は `authorize(principal, action, { roles, permissions })`。
-- **リポジトリ**: テナントの Aggregate は `get(tenant, id)` / `save(tenant, aggregate)`。Use case は認可が保証したテナントだけを渡す。別テナントの `get` は null（→ `not_found`）、`save` で集約のテナントが違えば `TenantMismatch`（HTTP にはマップしない = 500）。インメモリのダブル（`InMemory<Agg>Repository`）も同じ意味論で、`seed` はどのテナントの集約も入れられる（各自の `tenantId` を持つ）。
+- **リポジトリ**: テナントの Aggregate は `get(tenant, id)` / `save(tenant, aggregate)`。Use case は認可が保証したテナントだけを渡す。別テナントの `get` は null（→ `not_found`）、`save` で集約のテナントが違えば `TenantMismatch`（プログラムの誤りなので Domain Error ではなく `Error`。HTTP では 500 で `onError` に渡る）。インメモリのダブル（`InMemory<Agg>Repository`）も同じ意味論で、`seed` はどのテナントの集約も入れられる（各自の `tenantId` を持つ）。
 - **ファクトリとイベント**: `X.issue({ tenantId, ... })` / `X.issue(tenant_id=..., ...)`。テナントの Aggregate のイベントは `tenantId` / `tenant_id` を持つ。
 - **内部の Use case とポリシー**: テナントのデータに触れる内部の Use case は `execute(command, context: TenantContext)`。ポリシーは `execute(command, { tenantId: event.tenantId })` で、イベントのテナントで動かす。ジョブから動かすときは対象のテナントを渡す。
 - **冪等性キー**: `"<tenant>:<principal>:<key>"`（cross_tenant はコマンドのテナント、内部の Use case は `"<tenant>:<key>"`）。
@@ -506,7 +508,7 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA cleaning_staff TO app;
 ```
 
 - **リポジトリ**は作業単位のトランザクションの接続で使う（今までどおり作業単位ごとに作る）。各呼び出しの前に `SELECT set_config('app.tenant_id', $1, true)` を送り、最初の呼び出しでは設定が残ることを確かめる（トランザクションの外 = autocommit なら明示的なエラー）。
-- **リーダー**（テナントのクエリ）は `SqlTransactions`（TypeScript）/ `SqlTransactions` のプロトコル（Python、psycopg 3 の `Connection`）を受け取り、各ページを自分のトランザクションで読む: PGlite はそのまま、node-postgres は `poolTransactions(pool)`、psycopg は `connection.transaction()`（開いたトランザクションの中ならセーブポイント）。
+- **リーダー**（テナントのクエリ）は `SqlTransactions`（TypeScript）/ `SqlTransactions` のプロトコル（Python、psycopg 3 の `Connection`）を受け取り、各ページを自分のトランザクションで読む: PGlite はそのまま、node-postgres は `poolTransactions(pool)`、psycopg は `connection.transaction()`（開いたトランザクションの中ならセーブポイント）。Python のリーダーは接続そのものではなく接続のファクトリ（`SqlConnect`、psycopg_pool の `pool.connection` など）を受け取り、ページごとに接続を借りる。
 
 ```ts
 import { Pool } from "pg";
@@ -525,7 +527,7 @@ const repository = new PostgresCleaningStaffInvitationRepository(client);
 
 - 既存のモデルは何も変わらない（`tenancy` も、マップ形式の `roles` もないとき）。
 - マップ形式の `roles` にすると `authorize(principal, action, required)` の第3引数がロールの配列から `{ roles, permissions }` になる（Python はキーワード引数）。
-- `tenancy` を足すと、テナントの Aggregate・イベント・リポジトリ・ファクトリ・内部の Use case・ポリシーの型が変わる（`ddd diff` が破壊的変更として示す）。既存のテーブルには `tenant_id` 列・`UNIQUE (tenant_id, id)`・ポリシーを足すマイグレーションが要る（既存の行のテナントの埋め方はモデルから決まらないので生成しない）。
+- `tenancy` を足すと、テナントの Aggregate・イベント・リポジトリ・ファクトリ・内部の Use case・ポリシーの型が変わる（`ddd diff` が破壊的変更として示す）。既存のテーブルには `tenant_id` 列・主キー `(tenant_id, id)`・ポリシーを足すマイグレーションが要る（既存の行のテナントの埋め方はモデルから決まらないので生成しない）。
 - 手書きのコード（テスト・ジョブ・拡張）は、リポジトリにテナントを、Principal に `tenantId` を、内部の Use case にテナントの文脈を渡す。
 
 ### 移行メモ（2026-10-03、ベストプラクティスの見直し）
@@ -574,7 +576,7 @@ src/<package>/generated/<context>/testing.ts        # InMemory<Query>Reader が�
 src/<package>/generated/api/query-runtime.ts        # API があるとき: GET のエンドポイント・ルート・クライアント
 tests/generated/<context>-<query>.test.ts, <context>-persistence.test.ts
 # Python
-src/<package>/generated/_persistence.py             # 同上（SqlConnection は psycopg 3 の同期 Connection 互換）
+src/<package>/generated/_persistence.py             # 同上（SqlConnection は psycopg 3 の同期 Connection 互換、SqlUnitOfWork）
 src/<package>/generated/<context>/application/queries.py
 src/<package>/generated/<context>/persistence/{__init__,rows,postgres}.py
 tests/generated/test_<context>_<query>.py, test_<context>_persistence.py
@@ -611,7 +613,7 @@ tests/generated/test_<context>_<query>.py, test_<context>_persistence.py
 
 ### 永続化の契約
 
-- **SqlClient / SqlConnection**: TypeScript は `{ query(text, values): Promise<{ rows }> }`（node-postgres の `Pool` / `Client`、PGlite がそのまま入る）。Python は `execute(query, params) -> cursor`（`description` と `fetchall()`。psycopg 3 の同期 `Connection`。行はタプルでも dict でもよい）。トランザクションはアプリが接続の上で管理する（Use case の `UnitOfWork` を接続の `commit` / `rollback` で実装する）。
+- **SqlClient / SqlConnection**: TypeScript は `{ query(text, values): Promise<{ rows }> }`（node-postgres の `Pool` / `Client`、PGlite がそのまま入る）。Python は `execute(query, params) -> cursor`（`description` と `fetchall()`。psycopg 3 の同期 `Connection`。行はタプルでも dict でもよい）。TypeScript ではトランザクションはアプリが接続の上で管理する（Use case の `UnitOfWork` を接続の `commit` / `rollback` で実装する）。Python は生成する `PostgresUnitOfWork(connect)`（`_persistence.SqlUnitOfWork` の派生）が `with` ブロックごとに `connect()` から接続を借り、1つのトランザクションを開き、その接続でリポジトリ（と `idempotency_store=` のファクトリで作る IdempotencyStore）を作る。`commit()` はそこまでを確定して次のトランザクションを開き、`commit()` せずに抜けるか例外で抜けると rollback する。Use case には `unit_of_work=lambda: PostgresUnitOfWork(pool.connection)` のようにファクトリを渡すので、Use case を使い回しても（WSGI のスレッドをまたいでも）呼び出しごとに接続・トランザクション・楽観ロックの版が分かれる。
 - **リポジトリ**: `Postgres<Agg>Repository(client)` が生成したポート（`get` / `save`）を実装する。`get` は検証して Aggregate を作る（`X.from` / `model_validate`）。
 - **楽観ロック**: Aggregate は不変のまま、リポジトリ（`PostgresStore`）が読み込んだ・保存した Aggregate の `version` を識別子ごとに覚える。読み込んでいない Aggregate の保存は `INSERT … ON CONFLICT (id) DO NOTHING RETURNING version`（version 1）、読み込んだものは `UPDATE … SET …, version = version + 1 WHERE id = … AND version = <読んだ版> RETURNING version`。行が返らなければ `ConcurrencyConflict`（HTTP 409）。`RETURNING` で判定するので、ドライバの `rowCount` に依存しない。**リポジトリは作業単位（リクエスト）ごとに作る**。
 - **行の形**: 必須の Value Object は列に展開、省略可能な Value Object・List・Entity は jsonb（モデルのフィールド名。TypeScript は camelCase との変換を生成する）。両 target が同じスキーマを読み書きできる。
@@ -637,7 +639,7 @@ tests/generated/test_<context>_<query>.py, test_<context>_persistence.py
 
 ### テナントのデータ（`security.tenancy`, 2026-10-12）
 
-テナントの Aggregate のテーブルは `tenant_id`（`tenancy.type` が UUID なら uuid、String なら text）・`UNIQUE (tenant_id, id)`・（`rls: on` なら）`ENABLE` / `FORCE ROW LEVEL SECURITY` と `tenant_isolation` ポリシー（`USING` / `WITH CHECK` とも `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`。String のテナントでは `::uuid` なし。冪等にするため `DROP POLICY IF EXISTS` してから作る）を持つ。リポジトリの SELECT / UPDATE は `WHERE tenant_id = $1 AND id = $2`、INSERT は `tenant_id` を最初の値にし、UPDATE で `tenant_id` は変えない。クエリの文は WHERE の先頭が `tenant_id = $n`（引数 `{ tenant: true }` / `("tenant", None)`）、並び順のインデックスは `tenant_id` が先頭。共有（`tenancy: global`）のテーブルには何も足さない。インメモリのリーダーも `request.tenant` の行だけを読む（テナントのない要求は0行）。接続のロールとトランザクションの要件は §8「マルチテナントと権限」。
+テナントの Aggregate のテーブルは `tenant_id`（`tenancy.type` が UUID なら uuid、String なら text）・主キー `(tenant_id, id)`・（`rls: on` なら）`ENABLE` / `FORCE ROW LEVEL SECURITY` と `tenant_isolation` ポリシー（`USING` / `WITH CHECK` とも `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`。String のテナントでは `::uuid` なし。冪等にするため `DROP POLICY IF EXISTS` してから作る）を持つ。リポジトリの SELECT / UPDATE は `WHERE tenant_id = $1 AND id = $2`、INSERT は `tenant_id` を最初の値にし、UPDATE で `tenant_id` は変えない。クエリの文は WHERE の先頭が `tenant_id = $n`（引数 `{ tenant: true }` / `("tenant", None)`）、並び順のインデックスは `tenant_id` が先頭。共有（`tenancy: global`）のテーブルには何も足さない。インメモリのリーダーも要求のテナント（TypeScript は `request.tenant`、Python は `request.scope.tenant`）の行だけを読む（テナントのない要求は0行）。接続のロールとトランザクションの要件は §8「マルチテナントと権限」。
 
 ### 移行メモ（2026-10-06）
 

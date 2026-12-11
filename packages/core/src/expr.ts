@@ -258,6 +258,7 @@ export function parseExpr(src: string): Expr {
     const t = next();
     if (t.k === "num") {
       const isDec = t.v.includes(".");
+      if (!isDec && !Number.isSafeInteger(Number(t.v))) throw new ExprSyntaxError(`Integer ${t.v} is too large (at most ${Number.MAX_SAFE_INTEGER})`, t.s);
       return { t: "lit", value: isDec ? t.v : Number(t.v), kind: isDec ? "decimal" : "integer", start: t.s, end: t.e };
     }
     if (t.k === "str") return { t: "lit", value: t.v, kind: "string", start: t.s, end: t.e };
@@ -276,7 +277,7 @@ export function parseExpr(src: string): Expr {
       const items: Expr[] = [];
       if (!isOp("]")) {
         for (;;) {
-          items.push(parseOr());
+          items.push(nested(parseOr));
           if (isOp(",")) {
             next();
             continue;

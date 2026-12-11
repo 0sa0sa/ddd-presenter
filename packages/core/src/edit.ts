@@ -5,6 +5,7 @@
 import { isMap, isPair, isScalar, isSeq, parse, parseDocument, visit, type Document, type Node, type Pair, type Scalar } from "yaml";
 import type { Path } from "./diagnostics.ts";
 import { keepLayout } from "./diff.ts";
+import { pascal, SNAKE, toSnake } from "./names.ts";
 
 export type EditOp =
   | { op: "set"; path: Path; value: unknown }
@@ -32,27 +33,55 @@ export function applyEdits(text: string, ops: EditOp[]): EditResult {
       if (doc.errors.length) return { ok: false, error: `The model has YAML syntax errors: ${doc.errors[0]!.message.split("\n")[0]}` };
       if (op.op === "renameType" || op.op === "renameGuard") {
         const edits: TextEdit[] = [];
-        const replace = (node: Scalar, value: string) => {
+        const source = current;
+        const edit: Rewrite = (node, rewrite) => {
           if (!node.range) throw new Error("Cannot locate a value to rename");
-          const raw = current.slice(node.range[0], node.range[1]);
-          const old = String(node.value);
-          // Plain scalars are replaced whole; quoted / block scalars keep their quoting.
-          edits.push({ from: node.range[0], to: node.range[1], text: raw === old ? value : raw.split(old).join(value) });
+          const [from, to] = node.range;
+          const raw = source.slice(from, to);
+          // Rewrite the source text, not the parsed value: a folded or multi-line scalar's value has its line
+          // breaks replaced by spaces, so it does not occur in the file. Quotes stay as written.
+          const quoted = node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE";
+          const body = quoted ? raw.slice(1, -1) : raw;
+          const next = rewrite(body);
+          if (next !== body) edits.push({ from, to, text: quoted ? raw[0] + next + raw[raw.length - 1] : next });
         };
-        if (op.op === "renameType") renameType(doc, op.context, op.from, op.to, replace);
-        else renameGuard(doc, op.context, op.aggregate, op.from, op.to, replace);
+        if (op.op === "renameType") renameType(doc, op.context, op.from, op.to, edit);
+        else renameGuard(doc, op.context, op.aggregate, op.from, op.to, edit);
         current = applyTextEdits(current, edits);
         i++;
         continue;
       }
       // Batch consecutive structural operations into one round-trip.
       while (i < ops.length && ops[i]!.op !== "renameType" && ops[i]!.op !== "renameGuard") apply(doc, ops[i++]!);
-      current = keepLayout(current, doc.toString({ lineWidth: 0, flowCollectionPadding: false }), sameYaml);
+      current = keepLayout(current, doc.toString({ lineWidth: 0, flowCollectionPadding: false, ...indentOf(current) }), sameYaml);
     }
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
   return { ok: true, text: current };
+}
+
+/**
+ * The author's indentation (`indent` spaces per level; whether `- ` items are indented under their key), so a
+ * structural edit of a file indented with 4 spaces does not rewrite every line. Defaults to the YAML library's.
+ */
+export function indentOf(text: string): { indent: number; indentSeq: boolean } {
+  let indent: number | undefined;
+  let indentSeq: boolean | undefined;
+  const lines = text.split("\n").filter((l) => l.trim() !== "" && !l.trimStart().startsWith("#"));
+  for (let i = 0; i + 1 < lines.length && (indent === undefined || indentSeq === undefined); i++) {
+    // A key that opens a block: `key:` alone on its line (possibly as the first key of a `- ` item).
+    const parent = /^(\s*)(- )?[^\s#:][^:#]*:\s*(#.*)?$/.exec(lines[i]!);
+    if (!parent) continue;
+    const column = parent[1]!.length + (parent[2] ? 2 : 0);
+    const child = /^(\s*)(-\s)?/.exec(lines[i + 1]!)!;
+    const step = child[1]!.length - column;
+    if (child[2]) {
+      if (step >= 0) indentSeq ??= step > 0;
+      if (step > 0) indent ??= step;
+    } else if (step > 0) indent ??= step;
+  }
+  return { indent: indent ?? 2, indentSeq: indentSeq ?? true };
 }
 
 function sameYaml(a: string, b: string): boolean {
@@ -75,7 +104,17 @@ function applyTextEdits(text: string, edits: TextEdit[]): string {
   return out;
 }
 
-type Replace = (node: Scalar, value: string) => void;
+/** Rewrites a scalar's source text (inside its quotes, if any). */
+type Rewrite = (node: Scalar, rewrite: (src: string) => string) => void;
+
+/** Replaces a scalar that is exactly a name. */
+function replaceName(edit: Rewrite, node: Scalar, from: string, to: string): void {
+  edit(node, (src) => src.replace(from, to));
+}
+
+function replaceTokens(edit: Rewrite, node: Scalar, from: string, to: string): void {
+  edit(node, (src) => replaceToken(src, from, to));
+}
 
 function apply(doc: Document, op: EditOp): void {
   switch (op.op) {
@@ -159,7 +198,7 @@ function isExpressionPosition(keys: string[]): boolean {
   const key = keys[keys.length - 1] ?? "";
   const parent = keys[keys.length - 2] ?? "";
   if (keys.includes("scenarios")) return false; // scenario data are literals, never expressions
-  if (["expression", "condition", "when", "return", "by"].includes(key)) return true;
+  if (["expression", "condition", "when", "return", "by", "allow_if"].includes(key)) return true;
   if (key === "value" && (keys.includes("emits") || parent === "let")) return true;
   if (parent === "changes" || parent === "args") return true;
   if (parent === "fields" && keys.includes("factories")) return true;
@@ -177,9 +216,25 @@ function nearestKeys(path: Ancestors): string[] {
   return path.filter(isPair).map((p) => keyOf(p) ?? "");
 }
 
-function renameType(doc: Document, context: string, from: string, to: string, replace: Replace): void {
+/** Mapping keys whose `- name:` entries declare a type (or, under `emits`, an event). */
+const DEFINITION_COLLECTIONS = ["errors", "enums", "value_objects", "aggregates", "entities", "emits"];
+
+function renameType(doc: Document, context: string, from: string, to: string, edit: Rewrite): void {
   if (!IDENT.test(to)) throw new Error(`"${to}" is not a valid name`);
   const ctx = findContext(doc, context);
+  if (to !== from) {
+    // Renaming onto an existing name would merge the two types' references, and renaming back could not split them.
+    visit(ctx, {
+      Scalar(_key, node: Scalar, path) {
+        if (node.value !== to) return;
+        const keys = nearestKeys(path);
+        const key = keys[keys.length - 1];
+        if ((key === "name" && DEFINITION_COLLECTIONS.includes(keys[keys.length - 2] ?? "")) || (key === "command" && keys[keys.length - 2] === "use_cases")) {
+          throw new Error(`${to} already names something in context ${context}`);
+        }
+      },
+    });
+  }
   let definitions = 0;
   visit(ctx, {
     Scalar(_key, node: Scalar, path) {
@@ -190,33 +245,35 @@ function renameType(doc: Document, context: string, from: string, to: string, re
       // Definition sites: `- name: From` directly under a type collection, or an emitted event name.
       if (key === "name" && v === from) {
         const collection = keys[keys.length - 2];
-        if (["errors", "enums", "value_objects", "aggregates", "entities", "emits"].includes(collection ?? "")) {
-          replace(node, to);
+        if (DEFINITION_COLLECTIONS.includes(collection ?? "")) {
+          replaceName(edit, node, from, to);
           definitions++;
         }
         return;
       }
       if (key === "type" || key === "returns") {
-        if (replaceToken(v, from, to) !== v) replace(node, replaceToken(v, from, to));
+        replaceTokens(edit, node, from, to);
         return;
       }
-      if (["aggregate", "error", "not_found", "raises", "fail", "publish", "publish_after_commit", "event", "command"].includes(key ?? "") && v === from) {
-        replace(node, to);
+      // `then: { emits: [Opened] }` lists event names as plain scalars.
+      const eventName = key === "emits" && keys.includes("scenarios");
+      if ((eventName || ["aggregate", "error", "not_found", "raises", "fail", "publish", "publish_after_commit", "event", "command"].includes(key ?? "")) && v === from) {
+        replaceName(edit, node, from, to);
         if (key === "command") definitions++;
         return;
       }
       if (key === "from" && keys.includes("queries")) {
         // The aggregate a query reads.
-        if (v === from) replace(node, to);
+        if (v === from) replaceName(edit, node, from, to);
         return;
       }
       if (key === "when" && keys.includes("policies")) {
         // A policy's event: `Event` or `Context.Event`; another context's event of the same name is left alone.
         const ref = /^\s*(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)\s*$/.exec(v);
-        if (ref && (!ref[1] || ref[1] === context) && ref[2] === from) replace(node, v.replace(new RegExp(`${from}(\\s*)$`), `${to}$1`));
+        if (ref && (!ref[1] || ref[1] === context) && ref[2] === from) edit(node, (src) => src.replace(new RegExp(`${from}(\\s*)$`), `${to}$1`));
         return;
       }
-      if (isExpressionPosition(keys) && replaceToken(v, from, to) !== v) replace(node, replaceToken(v, from, to));
+      if (isExpressionPosition(keys)) replaceTokens(edit, node, from, to);
     },
   });
   if (definitions === 0) throw new Error(`No type named ${from} in context ${context}`);
@@ -230,7 +287,7 @@ function renameType(doc: Document, context: string, from: string, to: string, re
       if (!isSeq(policies)) continue;
       for (const p of policies.items) {
         const w = isMap(p) ? p.get("when", true) : undefined;
-        if (isScalar(w) && typeof w.value === "string" && qualified.test(w.value)) replace(w, w.value.replace(qualified, `$1${to}$2`));
+        if (isScalar(w) && typeof w.value === "string" && qualified.test(w.value)) edit(w, (src) => src.replace(new RegExp(`(${context}\\s*\\.\\s*)${from}\\b`), `$1${to}`));
       }
     }
   }
@@ -239,13 +296,13 @@ function renameType(doc: Document, context: string, from: string, to: string, re
     for (const r of relationships.items) {
       if (!isMap(r) || r.get("upstream") !== context) continue;
       const events = r.get("events", true);
-      if (isSeq(events)) for (const e of events.items) if (isScalar(e) && e.value === from) replace(e, to);
+      if (isSeq(events)) for (const e of events.items) if (isScalar(e) && e.value === from) replaceName(edit, e, from, to);
     }
   }
 }
 
-function renameGuard(doc: Document, context: string, aggregate: string, from: string, to: string, replace: Replace): void {
-  if (!/^[a-z][a-z0-9_]*$/.test(to)) throw new Error(`"${to}" must be snake_case`);
+function renameGuard(doc: Document, context: string, aggregate: string, from: string, to: string, edit: Rewrite): void {
+  if (!SNAKE.test(to)) throw new Error(`"${to}" must be snake_case`);
   const ctx = findContext(doc, context);
   const aggs = (ctx as unknown as { get: (k: string, keep: boolean) => unknown }).get("aggregates", true);
   if (!isSeq(aggs)) throw new Error(`Context ${context} has no aggregates`);
@@ -256,12 +313,13 @@ function renameGuard(doc: Document, context: string, aggregate: string, from: st
   if (!isMap(guard)) throw new Error(`${aggregate} has no state guard ${from}`);
   const nameNode = guard.get("name", true);
   if (!isScalar(nameNode)) throw new Error(`${aggregate}.${from} has no name`);
-  replace(nameNode, to);
+  if (to !== from && isSeq(guards) && guards.items.some((g) => isMap(g) && g.get("name") === to)) throw new Error(`${aggregate} already has a state guard ${to}`);
+  replaceName(edit, nameNode, from, to);
   // require lists of the aggregate's operations
   visit(agg, {
     Scalar(_k, node: Scalar, path) {
       if (node === nameNode) return;
-      if (typeof node.value === "string" && nearestKeys(path).includes("require") && replaceToken(node.value, from, to) !== node.value) replace(node, replaceToken(node.value, from, to));
+      if (typeof node.value === "string" && nearestKeys(path).includes("require")) replaceTokens(edit, node, from, to);
     },
   });
   // use case conditions / returns / args in the same context (receiver.guard(...) syntax)
@@ -273,10 +331,9 @@ function renameGuard(doc: Document, context: string, aggregate: string, from: st
         const keys = nearestKeys(path);
         const key = keys[keys.length - 1] ?? "";
         if (["condition", "return"].includes(key) || keys[keys.length - 2] === "args" || (key === "value" && keys[keys.length - 2] === "let")) {
-          const next = node.value.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\.([A-Za-z_][A-Za-z0-9_]*)\b/g, (m, str, name) =>
-            str ? m : name === from ? `.${to}` : m,
+          edit(node, (src) =>
+            src.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\.([A-Za-z_][A-Za-z0-9_]*)\b/g, (m, str, name) => (str ? m : name === from ? `.${to}` : m)),
           );
-          if (next !== node.value) replace(node, next);
         }
       },
     });
@@ -289,7 +346,7 @@ function renameGuard(doc: Document, context: string, aggregate: string, from: st
 
 export const templates = {
   context: (name: string) => ({ name, description: "", errors: [], aggregates: [], use_cases: [] }),
-  error: (name: string) => ({ name, code: snake(name), message: name }),
+  error: (name: string) => ({ name, code: toSnake(name), message: name }),
   enum: (name: string) => ({ name, values: ["value_a", "value_b"] }),
   valueObject: (name: string) => ({ name, fields: [{ name: "value", type: "String" }] }),
   aggregate: (name: string) => ({ name, identity: "id", fields: [{ name: "id", type: "UUID" }] }),
@@ -297,17 +354,5 @@ export const templates = {
   invariant: (name: string, error: string) => ({ name, expression: "true", error, check_on: ["construct", "transition"] }),
   stateGuard: (name: string, error: string) => ({ name, expression: "true", error }),
   operation: (name: string) => ({ name, changes: {} }),
-  useCase: (name: string) => ({ name, command: pascalCase(name), transaction: "required", input: [], steps: [] }),
+  useCase: (name: string) => ({ name, command: pascal(name), transaction: "required", input: [], steps: [] }),
 };
-
-function snake(s: string): string {
-  return s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
-}
-
-function pascalCase(s: string): string {
-  return s
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((w) => w[0]!.toUpperCase() + w.slice(1))
-    .join("");
-}

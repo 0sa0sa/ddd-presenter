@@ -12,7 +12,7 @@
  */
 import type { Path } from "./diagnostics.ts";
 import type { AuthorizeIR, ContextIR, GenerationTarget, ModelIR, RateLimitIR, StepIR, UseCaseIR } from "./ir.ts";
-import type { Analysis } from "./validate.ts";
+import { parseEventRef, pascal, type Analysis } from "./validate.ts";
 import { effectiveRateLimit, isTenantScoped, servedOverHttp, touchedAggregates } from "./security.ts";
 
 export type ArchLevel = "system" | "containers" | `context:${string}`;
@@ -149,17 +149,10 @@ export function patternLabel(pattern: string): string {
   return PATTERN_LABEL[pattern] ?? pattern;
 }
 
-const pascal = (s: string) =>
-  s
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((w) => w[0]!.toUpperCase() + w.slice(1))
-    .join("");
-
 /** The event a policy consumes: `Event` (own context) or `Context.Event`. */
 function policyEvent(ctx: ContextIR, when: string): { context: string; name: string } {
-  const m = /^\s*(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)\s*$/.exec(when);
-  return m ? { context: m[1] ?? ctx.name, name: m[2]! } : { context: ctx.name, name: when };
+  const ref = parseEventRef(when);
+  return ref ? { context: ref.context ?? ctx.name, name: ref.name } : { context: ctx.name, name: when };
 }
 
 function stepStrings(steps: StepIR[], out: string[] = []): string[] {

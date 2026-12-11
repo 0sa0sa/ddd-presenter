@@ -12,7 +12,6 @@ from uuid import UUID
 import pytest
 
 from cleaning_platform.generated.cleaning_staff.application.use_cases import IssueInvitationUseCase
-from cleaning_platform.generated.cleaning_staff.domain.aggregates import CleaningStaffInvitation
 from cleaning_platform.generated.cleaning_staff.domain.commands import IssueInvitation
 from cleaning_platform.generated.cleaning_staff.domain.enums import InvitationStatus
 from cleaning_platform.generated.cleaning_staff.domain.errors import (
@@ -25,7 +24,6 @@ from cleaning_platform.generated.cleaning_staff.testing import (
     CapturingEventPublisher,
     FakeUnitOfWork,
     FixedClock,
-    InMemoryCleaningStaffInvitationRepository,
     SequentialIds,
     StubExtensions,
 )
@@ -42,18 +40,17 @@ def test_invitation_is_issued() -> None:
     "pending", "expires_at": "2026-01-08T10:00:00+00:00"}}]; emits InvitationIssued
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
+    cleaning_staff_invitation_repository = unit_of_work.cleaning_staff_invitation_repository
     clock = FixedClock(datetime.fromisoformat("2026-01-01T10:00:00+00:00"))
     ids = SequentialIds([UUID("00000000-0000-0000-0000-0000000000aa")])
     extensions = StubExtensions()
     event_publisher = CapturingEventPublisher()
     use_case = IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         ids=ids,
         extensions=extensions,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = IssueInvitation(
         email=EmailAddress(value="new@example.com"),
@@ -92,18 +89,16 @@ def test_blocked_email_is_rejected() -> None:
     Then: raises EmailBlocked; emits nothing
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
     clock = FixedClock(datetime.fromisoformat("2026-01-01T10:00:00+00:00"))
     ids = SequentialIds([])
     extensions = StubExtensions(is_blocked_email=True)
     event_publisher = CapturingEventPublisher()
     use_case = IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         ids=ids,
         extensions=extensions,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = IssueInvitation(
         email=EmailAddress(value="blocked@example.com"),
@@ -129,18 +124,16 @@ def test_past_expiry_is_rejected() -> None:
     Then: raises InvalidInvitationWindow; emits nothing
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
     clock = FixedClock(datetime.fromisoformat("2026-01-01T10:00:00+00:00"))
     ids = SequentialIds([UUID("00000000-0000-0000-0000-0000000000aa")])
     extensions = StubExtensions()
     event_publisher = CapturingEventPublisher()
     use_case = IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         ids=ids,
         extensions=extensions,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = IssueInvitation(
         email=EmailAddress(value="new@example.com"),
@@ -158,31 +151,21 @@ def test_past_expiry_is_rejected() -> None:
     assert [type(event).__name__ for event in event_publisher.published] == []
 
 
-class _UntouchedCleaningStaffInvitationRepository:
-    """A CleaningStaffInvitationRepository that fails the test when it is used: authorization comes
-    first.
-    """
-
-    def get(self, tenant: TenantId, id: UUID) -> NoReturn:
-        raise AssertionError("loaded before authorization")
-
-    def save(self, tenant: TenantId, aggregate: CleaningStaffInvitation) -> NoReturn:
-        raise AssertionError("saved before authorization")
+def _unopened_unit_of_work() -> NoReturn:
+    raise AssertionError("unit of work opened before authorization")
 
 
 def test_authorization_anonymous_is_unauthenticated() -> None:
     """Without a principal issue_invitation raises Unauthenticated before it touches a
     repository.
     """
-    unit_of_work = FakeUnitOfWork()
     event_publisher = CapturingEventPublisher()
     use_case = IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
+        unit_of_work=_unopened_unit_of_work,
         clock=FixedClock(datetime.fromisoformat("1970-01-01T00:00:00+00:00")),
         ids=SequentialIds([]),
         extensions=StubExtensions(),
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = IssueInvitation(
         email=EmailAddress(value="new@example.com"),
@@ -191,7 +174,6 @@ def test_authorization_anonymous_is_unauthenticated() -> None:
     with pytest.raises(Unauthenticated) as raised:
         use_case.execute(command, None)
     assert raised.value.details == {"action": "issue_invitation"}
-    assert not unit_of_work.committed
     assert event_publisher.published == []
 
 
@@ -199,15 +181,13 @@ def test_authorization_without_tenant_is_unauthenticated() -> None:
     """A principal whose token names no tenant (and so holds no tenant role) cannot act on tenant
     data: issue_invitation raises Unauthenticated (missing_tenant) before it touches a repository.
     """
-    unit_of_work = FakeUnitOfWork()
     event_publisher = CapturingEventPublisher()
     use_case = IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
+        unit_of_work=_unopened_unit_of_work,
         clock=FixedClock(datetime.fromisoformat("1970-01-01T00:00:00+00:00")),
         ids=SequentialIds([]),
         extensions=StubExtensions(),
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = IssueInvitation(
         email=EmailAddress(value="new@example.com"),
@@ -217,7 +197,6 @@ def test_authorization_without_tenant_is_unauthenticated() -> None:
     with pytest.raises(Unauthenticated) as raised:
         use_case.execute(command, principal)
     assert raised.value.details == {"action": "issue_invitation", "error": "missing_tenant"}
-    assert not unit_of_work.committed
     assert event_publisher.published == []
 
 
@@ -225,15 +204,13 @@ def test_authorization_missing_role_or_permission_is_refused() -> None:
     """A principal with only the other roles (candidate) lacks invitation.issue: issue_invitation
     raises NotAuthorized naming the requirement, before it touches a repository.
     """
-    unit_of_work = FakeUnitOfWork()
     event_publisher = CapturingEventPublisher()
     use_case = IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
+        unit_of_work=_unopened_unit_of_work,
         clock=FixedClock(datetime.fromisoformat("1970-01-01T00:00:00+00:00")),
         ids=SequentialIds([]),
         extensions=StubExtensions(),
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = IssueInvitation(
         email=EmailAddress(value="new@example.com"),
@@ -250,5 +227,4 @@ def test_authorization_missing_role_or_permission_is_refused() -> None:
         "action": "issue_invitation",
         "required_permissions": ["invitation.issue"],
     }
-    assert not unit_of_work.committed
     assert event_publisher.published == []

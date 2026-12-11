@@ -122,11 +122,18 @@ const MIGRATIONS: string[] = [
      answered_at TEXT NOT NULL,
      PRIMARY KEY (project_id, question_id)
    );`,
+  // Session tokens are stored as their SHA-256 (accounts.ts sessionKey); the plaintext ones issued before are dropped.
+  `DELETE FROM sessions;`,
+  // Whether a version generates code: 0 = no (it has errors), 1 = yes, NULL = not known yet. The preview picks its
+  // base with it instead of regenerating every earlier draft.
+  `ALTER TABLE model_versions ADD COLUMN generates INTEGER;`,
 ];
 
 export function openDatabase(path = ":memory:"): Database {
   const db = new Database(path, { create: true, strict: true });
   db.exec("PRAGMA foreign_keys = ON;");
+  // `bun run admin` next to a running server: a writer waits for the other's transaction instead of failing.
+  db.exec("PRAGMA busy_timeout = 5000;");
   if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
   db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
   const done = new Set((db.query("SELECT version FROM schema_migrations").all() as { version: number }[]).map((r) => r.version));

@@ -49,6 +49,25 @@ describe("geometry", () => {
     expect(b.connectors).toEqual([]);
     expect(normalizeBoard("nope")).toBeUndefined();
   });
+
+  test("duplicate ids keep the first element; an arrow to a long id survives the id being cut", () => {
+    const long = "L".repeat(70);
+    const b = normalizeBoard({
+      items: [
+        { id: "a", kind: "event", text: "first" },
+        { id: "a", kind: "command", text: "second" },
+        { id: long, kind: "command", text: "long" },
+      ],
+      frames: [{ id: "f", title: "one" }, { id: "f", title: "two" }],
+      connectors: [
+        { id: "k", from: long, to: "a" },
+        { id: "k", from: "a", to: long },
+      ],
+    })!;
+    expect(b.items.map((i) => i.text)).toEqual(["first", "long"]);
+    expect(b.frames.map((f) => f.title)).toEqual(["one"]);
+    expect(b.connectors).toEqual([{ id: "k", from: "L".repeat(64), to: "a" }]);
+  });
 });
 
 describe("assistance", () => {
@@ -303,5 +322,79 @@ describe("board → model: policies and the context map", () => {
     expect(validateModelText(r.yaml!).model!.contexts[0]!.policies[0]!.name).toBe("archive_invitation_on_invitation_accepted");
     const named = boardToModel(b, EMPTY_MODEL, { p: "archive_on_acceptance" });
     expect(validateModelText(named.yaml!).model!.contexts[0]!.policies[0]!.name).toBe("archive_on_acceptance");
+  });
+});
+
+describe("board → model: what the team already wrote", () => {
+  const header = "schema_version: 1\nproject: staff\ngeneration:\n  package: staff\n";
+
+  test("contexts with a description, a subdomain or relationships are kept, even without aggregates", () => {
+    const model = `${header}contexts:
+  - name: Billing
+    description: "請求。チームで決めた説明"
+    subdomain: core
+    aggregates: []
+  - name: Identity
+    aggregates: []
+relationships:
+  - { upstream: Identity, downstream: Billing, pattern: conformist }
+`;
+    const r = boardToModel(sampleBoard(), model);
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    const m = validateModelText(r.yaml!).model!;
+    expect(m.contexts.map((c) => c.name)).toEqual(["Billing", "Identity", "StaffInvitation", "Notification"]);
+    expect(m.contexts[0]).toMatchObject({ description: "請求。チームで決めた説明", subdomain: "core" });
+    expect(m.relationships.map((x) => `${x.upstream}→${x.downstream}`)).toContain("Identity→Billing");
+  });
+
+  test("rule stickies next to an aggregate the model already has are listed as written by hand", () => {
+    const model = `${header}contexts:
+  - name: StaffInvitation
+    aggregates:
+      - name: Invitation
+        identity: id
+        fields: [{ name: id, type: UUID }]
+`;
+    const r = boardToModel(sampleBoard(), model);
+    expect(r.ok).toBe(true);
+    const rules = r.skipped.filter((s) => s.id.startsWith("r-"));
+    expect(rules.map((s) => s.id).sort()).toEqual(["r-expiry", "r-once"]);
+    expect(rules[0]!.reason).toContain("Invitation");
+  });
+
+  test("an event sticky placed in another frame still belongs to the context of the aggregate that emits it", () => {
+    const b = sampleBoard();
+    const accepted = b.items.find((i) => i.id === "e-accepted")!;
+    accepted.x = 1300;
+    accepted.y = 400;
+    const r = boardToModel(b, EMPTY_MODEL);
+    expect(r.skipped.find((s) => s.id === "p-welcome")).toBeUndefined();
+    const m = validateModelText(r.yaml!).model!;
+    expect(m.contexts.find((c) => c.name === "Notification")!.policies.map((p) => p.when)).toEqual(["StaffInvitation.InvitationAccepted"]);
+  });
+
+  test("an operation counts as run by a use case only when a step really invokes it", () => {
+    const model = `${header}contexts:
+  - name: StaffInvitation
+    errors:
+      - { name: InvitationNotFound, code: invitation_not_found, message: x }
+    aggregates:
+      - name: Invitation
+        identity: id
+        fields: [{ name: id, type: UUID }]
+        operations:
+          - name: accept_invitation
+    use_cases:
+      - name: look_up
+        command: LookUp
+        input: [{ name: accept_invitation, type: UUID }]
+        steps:
+          - load: { aggregate: Invitation, by: accept_invitation, as: invitation, not_found: InvitationNotFound }
+          - return: invitation.id
+`;
+    const r = boardToModel(sampleBoard(), model);
+    expect(r.ok).toBe(true);
+    expect(validateModelText(r.yaml!).model!.contexts[0]!.useCases.map((u) => u.name)).toContain("accept_invitation");
   });
 });

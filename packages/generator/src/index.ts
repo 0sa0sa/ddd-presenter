@@ -7,18 +7,17 @@ import { aggregatesFile, commandsFile, entitiesFile, enumsFile, errorsFile, even
 import { assemble, header, Layout, ModuleImports } from "./python/layout.ts";
 import { policiesFile, policyTestFile, translatorScaffolds } from "./python/policies.ts";
 import { ADAPTERS_PY, RUNTIME_PY } from "./python/runtime.ts";
-import { Code, docstringLines, GENERATOR_NAME, GENERATOR_VERSION, pyType } from "./python/support.ts";
+import { Code, docstringLines, pyType } from "./python/support.ts";
 import { aggregateTestFile, invariantTestFile, testingFile, useCaseTestFile } from "./python/tests.ts";
 import { propertyTestFile } from "./python/properties.ts";
 import { readAccessFile, securityFiles, servedOverHttp } from "./python/security.ts";
 import { securityTestFile } from "./python/security-tests.ts";
-import { modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "./output.ts";
+import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "./output.ts";
 import { generateTypeScript } from "./typescript/index.ts";
 import { persistenceRuntime } from "./python/persistence.ts";
 import { pyContextPlans, pyHasQueries, pyPersistenceTestFile, pyPostgresFile, pyQueriesFile, pyQueryTestFile, pyRowsFile } from "./python/queries.ts";
 import { contextSqlFile } from "./sql.ts";
 
-export { GENERATOR_NAME, GENERATOR_VERSION };
 export * from "./plan.ts";
 export * from "./output.ts";
 export { generateTypeScript } from "./typescript/index.ts";

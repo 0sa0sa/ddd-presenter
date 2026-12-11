@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import UUID
 
 from cleaning_platform.generated._runtime import DomainEvent
@@ -12,7 +13,6 @@ from cleaning_platform.generated.security import TenantContext, TenantId
 from cleaning_platform.generated.staffing.application.ports import (
     EventPublisher,
     IdGenerator,
-    StaffMemberRepository,
     UnitOfWork,
 )
 from cleaning_platform.generated.staffing.domain.aggregates import StaffMember
@@ -41,36 +41,35 @@ class RegisterStaffUseCase:
     def __init__(
         self,
         *,
-        staff_member_repository: StaffMemberRepository,
+        unit_of_work: Callable[[], UnitOfWork],
         ids: IdGenerator,
         event_publisher: EventPublisher,
-        unit_of_work: UnitOfWork,
     ) -> None:
-        self._staff_member_repository = staff_member_repository
+        self._unit_of_work = unit_of_work
         self._ids = ids
         self._event_publisher = event_publisher
-        self._unit_of_work = unit_of_work
 
     def execute(self, command: RegisterStaff, context: TenantContext) -> UUID:
-        """Runs the steps in one transaction. Events marked publish_after_commit are published only
-        after a successful commit.
+        """Runs the steps in one unit of work and commits once at the end. Events marked
+        publish_after_commit are published only after a successful commit.
 
         `context` names the tenant it runs in (a policy passes its event's tenant); every repository
         call is bound to it.
         """
         after_commit: list[DomainEvent] = []
-        try:
-            result = self._run(command, context.tenant_id, after_commit)
-            self._unit_of_work.commit()
-        except BaseException:
-            self._unit_of_work.rollback()
-            raise
+        with self._unit_of_work() as uow:
+            result = self._run(uow, command, context.tenant_id, after_commit)
+            uow.commit()
         if after_commit:
             self._event_publisher.publish(tuple(after_commit))
         return result
 
     def _run(
-        self, command: RegisterStaff, tenant: TenantId, after_commit: list[DomainEvent]
+        self,
+        uow: UnitOfWork,
+        command: RegisterStaff,
+        tenant: TenantId,
+        after_commit: list[DomainEvent],
     ) -> UUID:
         emitted: list[DomainEvent] = []
         # 1. create StaffMember via register
@@ -83,7 +82,7 @@ class RegisterStaffUseCase:
         staff = transition_1.aggregate
         emitted.extend(transition_1.events)
         # 2. save staff
-        self._staff_member_repository.save(tenant, staff)
+        uow.staff_member_repository.save(tenant, staff)
         # 3. publish StaffRegistered after commit
         after_commit.extend(event for event in emitted if isinstance(event, StaffRegistered))
         # 4. return

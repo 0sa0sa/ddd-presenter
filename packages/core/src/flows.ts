@@ -6,11 +6,12 @@
  */
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, ContextIR, ModelIR, StepIR, UseCaseIR } from "./ir.ts";
-import type { QueryIR } from "./queries.ts";
+import type { QueryIR } from "./ir.ts";
 import { generatesHttpApi } from "./architecture.ts";
 import { conditionWords, plainName } from "./conditions.ts";
 import { isTenantScoped } from "./security.ts";
-import type { Analysis } from "./validate.ts";
+import { parseEventRef, type Analysis } from "./validate.ts";
+import { fnv1a, mermaidText } from "./text-escape.ts";
 
 /** `context`: the application of another context (a policy runs one of its use cases). */
 export type SeqParticipantKind = "person" | "server" | "security" | "app" | "aggregate" | "db" | "events" | "context";
@@ -111,10 +112,6 @@ function entryOf(model: ModelIR): SeqParticipant | undefined {
 }
 
 /** Who runs a use case: its actor, the event dispatch (a policy runs it), or a caller. */
-function runnersOf(model: ModelIR, ctx: ContextIR, u: UseCaseIR): string[] {
-  return model.contexts.flatMap((c) => (c === ctx ? c.policies.filter((p) => p.run === u.name).map((p) => `${c.name}.${p.name}`) : []));
-}
-
 const label = (description: string | undefined, name: string) => (description ? `「${description}」${name}` : name);
 const argList = (args: Record<string, string>) => Object.entries(args).map(([k, v]) => `${k}: ${v}`).join(", ");
 const guardName = (call: string) => call.split("(")[0]!.trim();
@@ -158,7 +155,7 @@ function opening(model: ModelIR, ctx: ContextIR, b: SeqBuilder, items: SeqItem[]
     items.push({ kind: "msg", from: caller, to: s, text: a?.kind === "public" ? "レート制限" : "認証・レート制限", style: "call", path: sec.path });
     if (a?.kind !== "public") items.push({ kind: "block", type: "opt", branches: [{ label: "ログインしていない", items: [{ kind: "msg", from: s, to: actor, text: "失敗: 認証が必要（401）", style: "fail" }] }] });
   }
-  items.push({ kind: "msg", from: caller, to: o.app, text: entry ? o.request : o.request, style: "call", path: o.path });
+  items.push({ kind: "msg", from: caller, to: o.app, text: o.request, style: "call", path: o.path });
   if (sec && model.security?.tenancy) items.push({ kind: "note", over: [o.app], text: a?.crossTenant ? "入力の tenant_id の組織で動く（運営側のロール）" : "ログインした人の組織の中で動く", path: sec.tenancy?.path ?? sec.path });
   if (a?.kind === "principal" && (a.roles.length || a.permissions?.length)) {
     const who = [a.roles.length ? `ロール ${a.roles.join("・")}` : "", a.permissions?.length ? `権限 ${a.permissions.join("・")}` : ""].filter(Boolean).join("、");
@@ -171,7 +168,7 @@ function opening(model: ModelIR, ctx: ContextIR, b: SeqBuilder, items: SeqItem[]
 function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis: Analysis | undefined): SequenceDiagram {
   const b = new SeqBuilder();
   const items: SeqItem[] = [];
-  const runners = runnersOf(model, ctx, u);
+  const runners = ctx.policies.filter((p) => p.run === u.name).map((p) => `${ctx.name}.${p.name}`);
   const viaEvents = runners.length > 0 && (!u.actor || u.authorize?.kind === "internal");
   const app = `app:${ctx.name}`;
   const request = `${u.command}(${u.input.map((f) => f.name).join(", ")})`;
@@ -409,10 +406,14 @@ export function eventFlow(model: ModelIR): EventFlowGraph {
     return n.id;
   };
   const ucId = (ctx: string, name: string) => `uc:${ctx}.${name}`;
+  const eventKey = (ctx: string, when: string) => {
+    const ref = parseEventRef(when);
+    return ref ? `${ref.context ?? ctx}.${ref.name}` : `${ctx}.${when}`;
+  };
   const ran = new Set<string>();
   for (const ctx of model.contexts) for (const p of ctx.policies) ran.add(ucId(ctx.name, p.run));
   const consumed = new Set<string>();
-  for (const ctx of model.contexts) for (const p of ctx.policies) consumed.add(p.when.includes(".") ? p.when : `${ctx.name}.${p.when}`);
+  for (const ctx of model.contexts) for (const p of ctx.policies) consumed.add(eventKey(ctx.name, p.when));
 
   for (const ctx of model.contexts) {
     for (const u of ctx.useCases) {
@@ -430,7 +431,7 @@ export function eventFlow(model: ModelIR): EventFlowGraph {
   }
   for (const ctx of model.contexts) {
     for (const p of ctx.policies) {
-      const evKey = p.when.includes(".") ? p.when : `${ctx.name}.${p.when}`;
+      const evKey = eventKey(ctx.name, p.when);
       const [evCtx, evName] = evKey.split(".") as [string, string];
       const ev = node({ id: `ev:${evKey}`, kind: "event", label: evName, context: evCtx });
       const pol = node({ id: `pol:${ctx.name}.${p.name}`, kind: "policy", label: p.description ?? p.name, detail: p.name, context: ctx.name, path: p.path, ref: { context: ctx.name, kind: "policy", name: p.name } });
@@ -445,25 +446,20 @@ export function eventFlow(model: ModelIR): EventFlowGraph {
 // Mermaid
 // ---------------------------------------------------------------------------
 
-/** Text safe inside Mermaid labels (`;` and `#` end statements / start entities). */
-function mm(s: string): string {
-  return s.replace(/[\r\n]+/g, " ").replace(/#/g, "#35;").replace(/;/g, "#59;").replace(/"/g, "#quot;");
-}
-
 const ARROW: Record<SeqMessageStyle, string> = { call: "->>", reply: "-->>", async: "-)", fail: "--x" };
 
 export function sequenceToMermaid(d: SequenceDiagram): string {
   const ids = new Map(d.participants.map((p, i) => [p.id, `p${i}`]));
   const lines = ["sequenceDiagram"];
-  for (const p of d.participants) lines.push(`  ${p.kind === "person" ? "actor" : "participant"} ${ids.get(p.id)} as ${mm(p.sub && p.kind !== "person" ? `${p.label}（${p.sub}）` : p.label)}`);
+  for (const p of d.participants) lines.push(`  ${p.kind === "person" ? "actor" : "participant"} ${ids.get(p.id)} as ${mermaidText(p.sub && p.kind !== "person" ? `${p.label}（${p.sub}）` : p.label)}`);
   const write = (items: SeqItem[], depth: number) => {
     const pad = "  ".repeat(depth);
     for (const it of items) {
-      if (it.kind === "msg") lines.push(`${pad}${ids.get(it.from)}${ARROW[it.style]}${ids.get(it.to)}: ${mm(it.text)}`);
-      else if (it.kind === "note") lines.push(`${pad}Note over ${it.over.map((x) => ids.get(x)).filter(Boolean).join(",")}: ${mm(it.text)}`);
+      if (it.kind === "msg") lines.push(`${pad}${ids.get(it.from)}${ARROW[it.style]}${ids.get(it.to)}: ${mermaidText(it.text)}`);
+      else if (it.kind === "note") lines.push(`${pad}Note over ${it.over.map((x) => ids.get(x)).filter(Boolean).join(",")}: ${mermaidText(it.text)}`);
       else {
         it.branches.forEach((br, i) => {
-          lines.push(`${pad}${i === 0 ? it.type : "else"} ${mm(br.label)}`);
+          lines.push(`${pad}${i === 0 ? it.type : "else"} ${mermaidText(br.label)}`);
           write(br.items, depth + 1);
         });
         lines.push(`${pad}end`);
@@ -478,7 +474,7 @@ export function eventFlowToMermaid(g: EventFlowGraph): string {
   const ids = new Map(g.nodes.map((n, i) => [n.id, `n${i}`]));
   const lines = ["flowchart LR"];
   const shape = (n: EventNode) => {
-    const text = mm(n.detail && n.detail !== n.label ? `${n.label}<br/>${n.detail}` : n.label);
+    const text = mermaidText(n.detail && n.detail !== n.label ? `${n.label}<br/>${n.detail}` : n.label);
     if (n.kind === "actor") return `${ids.get(n.id)}(["${text}"])`;
     if (n.kind === "event") return `${ids.get(n.id)}>"${text}"]`;
     if (n.kind === "policy") return `${ids.get(n.id)}{{"${text}"}}`;
@@ -487,7 +483,7 @@ export function eventFlowToMermaid(g: EventFlowGraph): string {
   for (const n of g.nodes.filter((x) => !x.context)) lines.push(`  ${shape(n)}`);
   const contexts = [...new Set(g.nodes.flatMap((n) => (n.context ? [n.context] : [])))];
   contexts.forEach((c, i) => {
-    lines.push(`  subgraph c${i}["${mm(c)}"]`);
+    lines.push(`  subgraph c${i}["${mermaidText(c)}"]`);
     for (const n of g.nodes.filter((x) => x.context === c)) lines.push(`    ${shape(n)}`);
     lines.push("  end");
   });
@@ -495,7 +491,7 @@ export function eventFlowToMermaid(g: EventFlowGraph): string {
     const a = ids.get(e.from);
     const b = ids.get(e.to);
     if (!a || !b) continue;
-    lines.push(`  ${a} ${e.dashed ? "-.->" : "-->"}${e.label ? `|"${mm(e.label)}"|` : ""} ${b}`);
+    lines.push(`  ${a} ${e.dashed ? "-.->" : "-->"}${e.label ? `|"${mermaidText(e.label)}"|` : ""} ${b}`);
   }
   const dangling = g.nodes.filter((n) => n.dangling).map((n) => ids.get(n.id));
   if (dangling.length) lines.push(`  classDef dangling stroke-dasharray: 4 3`, `  class ${dangling.join(",")} dangling`);
@@ -524,16 +520,6 @@ export function flowsMarkdown(model: ModelIR, analysis?: Analysis): string {
 // Review
 // ---------------------------------------------------------------------------
 
-/** FNV-1a (32 bit) as 8 hex digits: a short fingerprint of what a reviewer saw. */
-function fingerprint(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, "0");
-}
-
 /** The content of a diagram without its links into the model (moving an element in the YAML does not change it). */
 const content = (v: unknown) => JSON.stringify(v, (k, x: unknown) => (k === "path" ? undefined : x));
 
@@ -550,10 +536,10 @@ export interface FlowReviewTarget {
 export function flowReviewTargets(model: ModelIR, diagrams: FlowDiagrams): FlowReviewTarget[] {
   const out: FlowReviewTarget[] = [];
   if (diagrams.events.edges.length) {
-    out.push({ id: `flow:events:${fingerprint(content(diagrams.events))}`, diagram: "events", title: "イベントのつながり", element: model.project, path: ["contexts"] });
+    out.push({ id: `flow:events:${fnv1a(content(diagrams.events))}`, diagram: "events", title: "イベントのつながり", element: model.project, path: ["contexts"] });
   }
   for (const d of [...diagrams.useCases, ...diagrams.queries]) {
-    out.push({ id: `flow:${d.id}:${fingerprint(content({ participants: d.participants, items: d.items }))}`, diagram: d, title: d.title, element: `${d.ref.context} › ${d.ref.name}`, path: d.path });
+    out.push({ id: `flow:${d.id}:${fnv1a(content({ participants: d.participants, items: d.items }))}`, diagram: d, title: d.title, element: `${d.ref.context} › ${d.ref.name}`, path: d.path });
   }
   return out;
 }

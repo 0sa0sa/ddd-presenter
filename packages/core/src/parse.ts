@@ -35,7 +35,20 @@ import type {
   UseCaseScenarioIR,
   ValueObjectIR,
 } from "./ir.ts";
-import { readQueries } from "./queries.ts";
+import {
+  DEFAULT_MAX_PAGE_SIZE,
+  DEFAULT_MIN_SIMILARITY,
+  DEFAULT_PAGE_SIZE,
+  QUERY_OPS,
+  RELEVANCE,
+  SEARCH_MODES,
+  type QueryFilterIR,
+  type QueryIR,
+  type QueryOp,
+  type QueryScenarioIR,
+  type QuerySearchIR,
+  type SearchMode,
+} from "./ir.ts";
 import { AGGREGATE_TENANCIES, API_CLIENTS, AUTH_SCHEMES, GENERATION_TARGETS, TENANT_ID_TYPES, TENANT_ISOLATIONS, RATE_LIMIT_KEYS, RATE_LIMIT_UNITS, type ApiSettings, RELATIONSHIP_PATTERNS, SCHEMA_VERSION, SUBDOMAIN_KINDS, TEST_RUNNERS, type SubdomainKind } from "./ir.ts";
 
 export interface ParseResult {
@@ -127,10 +140,13 @@ export class Reader {
     return out;
   }
 
-  /** A single expression value (scalar, or a YAML list such as `[]`). */
-  expr(o: Obj, key: string, path: Path, required: boolean): string | undefined {
+  /**
+   * A single expression value (scalar, or a YAML list such as `[]`). `nullLiteral: false` reads an empty value
+   * (`when:`) as absent, for positions where the null literal could never be meant.
+   */
+  expr(o: Obj, key: string, path: Path, required: boolean, nullLiteral = true): string | undefined {
     const v = o[key];
-    if (v === undefined) {
+    if (v === undefined || (v === null && !nullLiteral)) {
       if (required) this.bag.error("missing-key", `Missing required key "${key}"`, path);
       return undefined;
     }
@@ -151,13 +167,30 @@ export class Reader {
  * literal so the empty list needs no quotes; its items are expressions.
  */
 function exprText(v: unknown): string | undefined {
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return String(v);
+  if (typeof v === "number") return numberText(v);
+  if (typeof v === "string" || typeof v === "boolean") return String(v);
   if (v === null) return "null";
   if (Array.isArray(v)) {
     const items = v.map(exprText);
     return items.every((x) => x !== undefined) ? `[${items.join(", ")}]` : undefined;
   }
   return undefined;
+}
+
+/**
+ * Expression text of a YAML number, never in exponent form (`0.0000001`, not `1e-7`), which the expression
+ * language has no syntax for. Integers beyond 2^53 are already rounded by YAML; the expression lexer rejects them.
+ */
+function numberText(n: number): string {
+  if (Number.isInteger(n)) return BigInt(n).toString();
+  const s = String(n);
+  const m = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+  if (!m) return s;
+  const [, sign, int, frac = "", exp] = m;
+  const digits = int! + frac;
+  const point = int!.length + Number(exp);
+  if (point <= 0) return `${sign}0.${"0".repeat(-point)}${digits}`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 const CONSTRAINT_KEYS = [
@@ -197,7 +230,7 @@ function readConstraints(r: Reader, o: Obj, path: Path): Constraints {
 function readField(r: Reader, value: unknown, path: Path): FieldIR | undefined {
   const o = r.obj(value, path, "field");
   if (!o) return undefined;
-  r.keys(o, ["name", "type", "required", "description", "constraints"], path, "field");
+  r.keys(o, ["name", "type", "required", "description", "constraints", "number"], path, "field");
   const name = r.str(o, "name", path, true);
   if (Array.isArray(o.type)) {
     r.bag.error("invalid-shape", "Type expressions with brackets must be quoted in YAML", [...path, "type"], {
@@ -207,12 +240,18 @@ function readField(r: Reader, value: unknown, path: Path): FieldIR | undefined {
   }
   const type = r.str(o, "type", path, true);
   if (!name || !type) return undefined;
+  let number: number | undefined;
+  if (o.number !== undefined && o.number !== null) {
+    if (typeof o.number === "number" && Number.isSafeInteger(o.number)) number = o.number;
+    else r.bag.error("invalid-shape", '"number" must be a whole number', [...path, "number"]);
+  }
   return {
     name,
     type,
     required: r.bool(o, "required", path, true),
     description: r.str(o, "description", path, false),
     constraints: readConstraints(r, o, path),
+    ...(number !== undefined ? { number } : {}),
     path,
   };
 }
@@ -229,7 +268,7 @@ function readParameters(r: Reader, o: Obj, path: Path): ParameterIR[] {
     const name = r.str(po, "name", p, true);
     const type = r.str(po, "type", p, true);
     if (!name || !type) return [];
-    return [{ name, type, required: r.bool(po, "required", p, true), path: p }];
+    return [{ name, type, required: r.bool(po, "required", p, true), description: r.str(po, "description", p, false), path: p }];
   });
 }
 
@@ -239,10 +278,11 @@ function readInvariants(r: Reader, o: Obj, path: Path): InvariantIR[] {
     if (!io) return [];
     r.keys(io, ["name", "description", "expression", "error", "check_on"], p, "invariant");
     const name = r.str(io, "name", p, true);
-    const expression = r.str(io, "expression", p, true);
+    const expression = r.expr(io, "expression", p, true, false);
     const error = r.str(io, "error", p, true);
     if (!name || !expression || !error) return [];
     const checkOnRaw = io.check_on === undefined ? ["construct", "transition"] : r.strList(io, "check_on", p);
+    if (Array.isArray(io.check_on) && io.check_on.length === 0) r.bag.error("invalid-value", "check_on must list at least one timing", [...p, "check_on"]);
     const checkOn: CheckTiming[] = [];
     checkOnRaw.forEach((t, i) => {
       if (t === "construct" || t === "transition") {
@@ -269,9 +309,9 @@ function readEmits(r: Reader, o: Obj, path: Path): EventEmissionIR[] {
       r.keys(fo, ["name", "value"], fp, "event field");
       const fname = r.str(fo, "name", fp, true);
       if (!fname) return [];
-      return [{ name: fname, value: r.str(fo, "value", fp, false), path: fp }];
+      return [{ name: fname, value: r.expr(fo, "value", fp, false), path: fp }];
     });
-    return [{ name, fields, when: r.str(eo, "when", p, false), path: p }];
+    return [{ name, fields, when: r.expr(eo, "when", p, false, false), path: p }];
   });
 }
 
@@ -392,7 +432,7 @@ function readAggregate(r: Reader, value: unknown, path: Path): AggregateIR | und
     if (!go) return [];
     r.keys(go, ["name", "description", "parameters", "expression", "error"], gp, "state guard");
     const name = r.str(go, "name", gp, true);
-    const expression = r.str(go, "expression", gp, true);
+    const expression = r.expr(go, "expression", gp, true, false);
     const error = r.str(go, "error", gp, true);
     if (!name || !expression || !error) return [];
     return [{ name, description: r.str(go, "description", gp, false), parameters: readParameters(r, go, gp), expression, error, path: gp }];
@@ -520,7 +560,7 @@ function readSteps(r: Reader, items: { value: unknown; path: Path }[]): StepIR[]
         const b = r.obj(body, bpath, "if step");
         if (!b) break;
         r.keys(b, ["condition", "then", "else"], bpath, "if step");
-        const condition = r.str(b, "condition", bpath, true);
+        const condition = r.expr(b, "condition", bpath, true, false);
         if (!condition) break;
         steps.push({
           kind: "if",
@@ -718,7 +758,7 @@ function readContext(r: Reader, value: unknown, path: Path): ContextIR | undefin
     extensionPoints,
     useCases: r.list(o, "use_cases", path).flatMap(({ value: uv, path: up }) => readUseCase(r, uv, up) ?? []),
     policies: r.list(o, "policies", path).flatMap(({ value: pv, path: pp }) => readPolicy(r, pv, pp) ?? []),
-    queries: readQueries(r, o, path, { fields: readFields, access: readAccess, principal: readScenarioPrincipal }),
+    queries: readQueries(r, o, path),
     path,
   };
 }
@@ -734,6 +774,9 @@ function readPolicy(r: Reader, value: unknown, path: Path): PolicyIR | undefined
   return { name, description: r.str(o, "description", path, false), when, run, args: r.exprMap(o, "args", path), path };
 }
 
+/** An HTTP base path: `/api`, `/v1/shop`, or `""` for none. */
+const BASE_PATH = /^(\/[A-Za-z0-9._~-]+)*$/;
+
 /** `generation.typescript.api`: `{ base_path, client }`; absent → no HTTP API is generated. */
 function readApiSettings(r: Reader, bag: DiagnosticBag, value: unknown): ApiSettings | undefined {
   if (value === undefined || value === null) return undefined;
@@ -742,7 +785,7 @@ function readApiSettings(r: Reader, bag: DiagnosticBag, value: unknown): ApiSett
   if (!o) return undefined;
   r.keys(o, ["base_path", "client", "connect"], path, "generation.typescript.api");
   const basePath = r.str(o, "base_path", path, false) ?? "/api";
-  if (!/^(\/[A-Za-z0-9._~-]+)*$/.test(basePath)) {
+  if (!BASE_PATH.test(basePath)) {
     bag.error("invalid-value", `Invalid API base path "${basePath}"`, [...path, "base_path"], {
       hint: 'Write a path starting with "/" without a trailing "/" (e.g. /api or /api/v1), or "" for none',
     });
@@ -930,8 +973,14 @@ function readAuthorize(r: Reader, value: unknown, path: Path): AuthorizeIR | und
   if (!o) return undefined;
   r.keys(o, ["roles", "permissions", "allow_if", "cross_tenant"], path, "authorize");
   const allowIf = r.expr(o, "allow_if", path, false);
-  if (o.roles === undefined && o.permissions === undefined && allowIf === undefined) {
-    r.bag.error("invalid-value", "authorize needs roles, permissions or allow_if", path, { hint: 'Write "authorize: authenticated" for any authenticated principal' });
+  const absent = (v: unknown) => v === undefined || v === null;
+  const none = (v: unknown) => absent(v) || (Array.isArray(v) && v.length === 0);
+  if (none(o.roles) && none(o.permissions) && allowIf === undefined) {
+    // An emptied list would silently widen access to every authenticated caller.
+    const emptied = !absent(o.roles) || !absent(o.permissions);
+    r.bag.error(emptied ? "empty-authorize" : "invalid-value", emptied ? "authorize lists no roles or permissions" : "authorize needs roles, permissions or allow_if", path, {
+      hint: 'Write "authorize: authenticated" for any authenticated principal',
+    });
     return undefined;
   }
   const crossTenant = r.bool(o, "cross_tenant", path, false);
@@ -1189,7 +1238,7 @@ export function readModelData(data: unknown, bag: DiagnosticBag): ModelIR | unde
     const py = gen.python === undefined ? undefined : r.obj(gen.python, ["generation", "python"], "generation.python") ?? {};
     if (py) r.keys(py, ["connect", "base_path"], ["generation", "python"], "generation.python");
     const pyBase = py ? r.str(py, "base_path", ["generation", "python"], false) ?? "/api" : "/api";
-    if (py && !/^(\/[A-Za-z0-9._~-]+)*$/.test(pyBase)) {
+    if (py && !BASE_PATH.test(pyBase)) {
       bag.error("invalid-value", `Invalid base path "${pyBase}"`, ["generation", "python", "base_path"], { hint: 'Write a path starting with "/" without a trailing "/" (e.g. /api), or "" for none' });
     }
     model = {
@@ -1213,4 +1262,148 @@ export function readModelData(data: unknown, bag: DiagnosticBag): ModelIR | unde
   }
 
   return model;
+}
+
+// ---------------------------------------------------------------------------
+// Queries (`queries:` of a context; docs/09 §19)
+// ---------------------------------------------------------------------------
+
+export const QUERY_KEYS = ["name", "description", "from", "authorize", "rate_limit", "params", "where", "search", "order_by", "page", "returns", "scenarios"] as const;
+
+export function readQueries(r: Reader, context: Obj, path: Path): QueryIR[] {
+  return r.list(context, "queries", path).flatMap(({ value, path: qp }) => readQuery(r, value, qp) ?? []);
+}
+
+function intValue(r: Reader, o: Obj, key: string, path: Path, fallback: number): number {
+  const v = o[key];
+  if (v === undefined || v === null) return fallback;
+  if (typeof v === "number" && Number.isInteger(v)) return v;
+  r.bag.error("invalid-shape", `"${key}" must be an integer`, [...path, key]);
+  return fallback;
+}
+
+function readQuery(r: Reader, value: unknown, path: Path): QueryIR | undefined {
+  const o = r.obj(value, path, "query");
+  if (!o) return undefined;
+  r.keys(o, QUERY_KEYS, path, "query");
+  const name = r.str(o, "name", path, true);
+  const from = r.str(o, "from", path, true);
+  if (!name || !from) return undefined;
+  const where = r.list(o, "where", path).flatMap(({ value: wv, path: wp }) => {
+    const wo = r.obj(wv, wp, "filter");
+    if (!wo) return [];
+    r.keys(wo, ["field", "op", "param", "value", "principal"], wp, "filter");
+    const field = r.str(wo, "field", wp, true);
+    const op = r.str(wo, "op", wp, false) ?? "eq";
+    if (!(QUERY_OPS as readonly string[]).includes(op)) {
+      r.bag.error("invalid-value", `Unknown filter operator "${op}"`, [...wp, "op"], { hint: `Use one of ${QUERY_OPS.join(", ")}` });
+    }
+    if (!field) return [];
+    const filter: QueryFilterIR = { field, op: (QUERY_OPS as readonly string[]).includes(op) ? (op as QueryOp) : "eq", path: wp };
+    const param = r.str(wo, "param", wp, false);
+    if (param !== undefined) filter.param = param;
+    if ("value" in wo) filter.value = wo.value;
+    const principal = r.str(wo, "principal", wp, false);
+    if (principal !== undefined) filter.principal = principal;
+    return [filter];
+  });
+  let search: QuerySearchIR | undefined;
+  if (o.search !== undefined && o.search !== null) {
+    const sp = [...path, "search"];
+    const so = r.obj(o.search, sp, "search");
+    if (so) {
+      r.keys(so, ["param", "fields", "mode", "min_similarity"], sp, "search");
+      const param = r.str(so, "param", sp, false) ?? "q";
+      const mode = r.str(so, "mode", sp, false) ?? "trigram";
+      if (!(SEARCH_MODES as readonly string[]).includes(mode)) {
+        r.bag.error("invalid-value", `Unknown search mode "${mode}"`, [...sp, "mode"], { hint: `Use one of ${SEARCH_MODES.join(", ")}` });
+      }
+      const ms = so.min_similarity;
+      let minSimilarity = DEFAULT_MIN_SIMILARITY;
+      if (ms !== undefined && ms !== null) {
+        if (typeof ms === "number" && Number.isFinite(ms)) minSimilarity = ms;
+        else r.bag.error("invalid-shape", '"min_similarity" must be a number', [...sp, "min_similarity"]);
+      }
+      search = { param, fields: r.strList(so, "fields", sp), mode: (SEARCH_MODES as readonly string[]).includes(mode) ? (mode as SearchMode) : "trigram", minSimilarity, path: sp };
+      if (ms !== undefined && mode !== "trigram") {
+        r.bag.error("invalid-value", '"min_similarity" applies to mode: trigram only', [...sp, "min_similarity"], { hint: "Remove it, or use mode: trigram" });
+      }
+    }
+  }
+  const orderBy = r.list(o, "order_by", path).flatMap(({ value: ov, path: op }) => {
+    if (typeof ov === "string") return [{ field: ov, direction: ov === RELEVANCE ? ("desc" as const) : ("asc" as const), path: op }];
+    const oo = r.obj(ov, op, "order");
+    if (!oo) return [];
+    r.keys(oo, ["field", "direction"], op, "order");
+    const field = r.str(oo, "field", op, true);
+    const direction = r.str(oo, "direction", op, false) ?? (field === RELEVANCE ? "desc" : "asc");
+    if (direction !== "asc" && direction !== "desc") {
+      r.bag.error("invalid-value", `direction must be "asc" or "desc"`, [...op, "direction"]);
+    }
+    if (!field) return [];
+    return [{ field, direction: direction === "desc" ? ("desc" as const) : ("asc" as const), path: op }];
+  });
+  const pp = [...path, "page"];
+  const po = o.page === undefined || o.page === null ? {} : r.obj(o.page, pp, "page") ?? {};
+  r.keys(po, ["size", "max_size"], pp, "page");
+  const size = intValue(r, po, "size", pp, DEFAULT_PAGE_SIZE);
+  const page = { size, maxSize: intValue(r, po, "max_size", pp, Math.max(DEFAULT_MAX_PAGE_SIZE, size)), path: pp };
+  // Parameters are optional unless `required: true` (an absent optional parameter disables its filters).
+  const required = new Set(
+    (Array.isArray(o.params) ? o.params : []).flatMap((p: unknown) => (p !== null && typeof p === "object" && (p as Obj).required === true ? [String((p as Obj).name)] : [])),
+  );
+  const query: QueryIR = {
+    name,
+    description: r.str(o, "description", path, false),
+    from,
+    params: readFields(r, o, "params", path).map((f) => ({ ...f, required: required.has(f.name) })),
+    where,
+    orderBy,
+    page,
+    scenarios: r.list(o, "scenarios", path).flatMap(({ value: sv, path: sp }) => readQueryScenario(r, sv, sp) ?? []),
+    path,
+    ...readAccess(r, o, path),
+  };
+  if (search) query.search = search;
+  if (o.returns !== undefined && o.returns !== null) query.returns = r.strList(o, "returns", path);
+  return query;
+}
+
+function readQueryScenario(r: Reader, value: unknown, path: Path): QueryScenarioIR | undefined {
+  const o = r.obj(value, path, "scenario");
+  if (!o) return undefined;
+  r.keys(o, ["name", "description", "given", "when", "then"], path, "scenario");
+  const name = r.str(o, "name", path, true);
+  if (!name) return undefined;
+  const gp = [...path, "given"];
+  const go = o.given === undefined || o.given === null ? {} : r.obj(o.given, gp, "given") ?? {};
+  r.keys(go, ["aggregates", "principal"], gp, "given");
+  const principal = readScenarioPrincipal(r, go, gp);
+  const aggregates = r.list(go, "aggregates", gp).flatMap(({ value: av, path: ap }) => {
+    const ao = r.obj(av, ap, "given aggregate");
+    if (!ao) return [];
+    r.keys(ao, ["type", "fields"], ap, "given aggregate");
+    const type = r.str(ao, "type", ap, false);
+    return [{ ...(type ? { type } : {}), fields: r.dataMap(ao, "fields", ap), path: [...ap, "fields"] }];
+  });
+  const wp = [...path, "when"];
+  const wo = o.when === undefined || o.when === null ? {} : r.obj(o.when, wp, "when") ?? {};
+  r.keys(wo, ["params", "limit", "pages"], wp, "when");
+  const when: QueryScenarioIR["when"] = { params: r.dataMap(wo, "params", wp), pages: intValue(r, wo, "pages", wp, 1), path: wp };
+  if (wo.limit !== undefined && wo.limit !== null) when.limit = intValue(r, wo, "limit", wp, 1);
+  const tp = [...path, "then"];
+  if (o.then === undefined) r.bag.error("missing-key", 'Missing required key "then"', path);
+  const to = o.then === undefined || o.then === null ? {} : r.obj(o.then, tp, "then") ?? {};
+  r.keys(to, ["items", "next_cursor"], tp, "then");
+  const then: QueryScenarioIR["then"] = { path: tp };
+  if (to.items !== undefined) {
+    if (Array.isArray(to.items)) then.items = to.items;
+    else r.bag.error("invalid-shape", '"items" must be a list', [...tp, "items"]);
+  }
+  const nc = r.str(to, "next_cursor", tp, false);
+  if (nc !== undefined) {
+    if (nc === "present" || nc === "absent") then.nextCursor = nc;
+    else r.bag.error("invalid-value", 'next_cursor must be "present" or "absent"', [...tp, "next_cursor"]);
+  }
+  return { name, description: r.str(o, "description", path, false), given: { aggregates, ...(principal ? { principal } : {}), path: gp }, when, then, path };
 }

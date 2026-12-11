@@ -19,7 +19,7 @@ from cleaning_platform.generated.cleaning_staff.domain.commands import InspectIn
 from cleaning_platform.generated.cleaning_staff.domain.enums import InvitationStatus
 from cleaning_platform.generated.cleaning_staff.domain.value_objects import EmailAddress
 from cleaning_platform.generated.cleaning_staff.testing import (
-    InMemoryCleaningStaffInvitationRepository,
+    FakeUnitOfWork,
     RecordingCrossTenantAudit,
 )
 from cleaning_platform.generated.security import NotAuthorized, Principal, TenantId, Unauthenticated
@@ -32,7 +32,8 @@ def test_operator_inspects_another_tenant() -> None:
     When: inspect_invitation
     Then: returns "pending"
     """
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository()
+    unit_of_work = FakeUnitOfWork()
+    cleaning_staff_invitation_repository = unit_of_work.cleaning_staff_invitation_repository
     cleaning_staff_invitation_repository.seed(
         CleaningStaffInvitation(
             tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
@@ -44,10 +45,7 @@ def test_operator_inspects_another_tenant() -> None:
         )
     )
     audit = RecordingCrossTenantAudit()
-    use_case = InspectInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
-        audit=audit,
-    )
+    use_case = InspectInvitationUseCase(unit_of_work=unit_of_work, audit=audit)
     command = InspectInvitation(
         tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
         invitation_id=UUID("00000000-0000-0000-0000-000000000001"),
@@ -60,16 +58,8 @@ def test_operator_inspects_another_tenant() -> None:
     ]
 
 
-class _UntouchedCleaningStaffInvitationRepository:
-    """A CleaningStaffInvitationRepository that fails the test when it is used: authorization comes
-    first.
-    """
-
-    def get(self, tenant: TenantId, id: UUID) -> NoReturn:
-        raise AssertionError("loaded before authorization")
-
-    def save(self, tenant: TenantId, aggregate: CleaningStaffInvitation) -> NoReturn:
-        raise AssertionError("saved before authorization")
+def _unopened_unit_of_work() -> NoReturn:
+    raise AssertionError("unit of work opened before authorization")
 
 
 def test_authorization_anonymous_is_unauthenticated() -> None:
@@ -77,10 +67,7 @@ def test_authorization_anonymous_is_unauthenticated() -> None:
     repository.
     """
     audit = RecordingCrossTenantAudit()
-    use_case = InspectInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
-        audit=audit,
-    )
+    use_case = InspectInvitationUseCase(unit_of_work=_unopened_unit_of_work, audit=audit)
     command = InspectInvitation(
         tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
         invitation_id=UUID("00000000-0000-0000-0000-000000000001"),
@@ -97,10 +84,7 @@ def test_authorization_tenant_roles_do_not_act_across_tenants() -> None:
     loaded.
     """
     audit = RecordingCrossTenantAudit()
-    use_case = InspectInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
-        audit=audit,
-    )
+    use_case = InspectInvitationUseCase(unit_of_work=_unopened_unit_of_work, audit=audit)
     command = InspectInvitation(
         tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
         invitation_id=UUID("00000000-0000-0000-0000-000000000001"),

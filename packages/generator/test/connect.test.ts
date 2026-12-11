@@ -32,7 +32,7 @@ describe("Connect over the generated HTTP API", () => {
     expect(connect).toContain('"/cleaning_staff.v1.CleaningStaffService/SearchInvitations": {\n      method: "GET",\n      path: "/api/cleaning-staff/queries/search-invitations",');
     // register_staff is internal (run by a policy): it has no endpoint, so no procedure either.
     expect(connect).not.toContain("RegisterStaff");
-    expect(server).toContain("return connectHandler(createApiHandler(...args), connectSchema, { basePath: \"/api\" });");
+    expect(server).toContain('const options = { basePath: "/api", maxBodyBytes: args[1]?.maxBodyBytes };\n  return connectHandler(createApiHandler(...args), connectSchema, options);');
     // The typed client over Connect: the REST client's methods with a Connect fetch.
     expect(client).toContain("return createApiClient({ ...rest, fetch: connectFetch(connectSchema, transport) });");
   });
@@ -59,7 +59,7 @@ describe("Connect over the generated HTTP API", () => {
     const { out: ids } = generate(asConnect(IDENTITIES));
     const c = ids.files.find((f) => f.path.endsWith("generated/api/connect-schema.ts"))!.content;
     expect(c).toContain('request: [f(1, "number", T.int64), f(2, "label", T.string)],');
-    expect(ids.files.find((f) => f.path.endsWith("generated/api/connect.ts"))!.content).toContain('{ basePath: "/rpc" }');
+    expect(ids.files.find((f) => f.path.endsWith("generated/api/connect.ts"))!.content).toContain('{ basePath: "/rpc", maxBodyBytes: args[1]?.maxBodyBytes }');
   });
 
   test("without connect: true nothing of it is generated", () => {

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyEdits, templates, validateModelText } from "../src/index.ts";
+import { parse, stringify } from "yaml";
+import { applyEdits, templates, unifiedDiff, validateModelText } from "../src/index.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 const edit = (...ops: Parameters<typeof applyEdits>[1]) => {
@@ -97,5 +98,110 @@ describe("structural edits", () => {
     expect(r.ok).toBe(false);
     const r2 = applyEdits(SAMPLE, [{ op: "add", path: ["project"], value: 1 }]);
     expect(r2.ok).toBe(false);
+  });
+});
+
+describe("review fixes (core-model)", () => {
+  const ORDER = `schema_version: 1
+project: demo
+security:
+  roles: [admin]
+  authentication: { scheme: bearer_jwt, issuer: x, audience: y }
+contexts:
+  - name: Sales
+    errors:
+      - { name: Invalid, code: invalid, message: invalid }
+    enums:
+      - { name: Status, values: [draft, placed] }
+    aggregates:
+      - name: Order
+        identity: id
+        authorize:
+          allow_if: status != Status.draft
+        fields:
+          - { name: id, type: UUID }
+          - { name: status, type: Status }
+          - { name: label, type: String }
+        invariants:
+          - name: known_status
+            expression: >-
+              status == Status.draft
+              or label != "Status.placed"
+            error: Invalid
+          - name: quoted
+            expression: "status != Status.placed or
+              status == Status.placed"
+            error: Invalid
+        factories:
+          - name: open
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, status: Status.draft, label: "'x'" }
+            emits: [{ name: Opened, fields: [id] }]
+        scenarios:
+          - name: opens
+            when: { factory: open, args: { id: "6f1c2a8e-0000-4000-8000-000000000001" } }
+            then: { emits: [Opened] }
+`;
+  const rename = (from: string, to: string, text = ORDER) => {
+    const r = applyEdits(text, [{ op: "renameType", context: "Sales", from, to }]);
+    if (!r.ok) throw new Error(r.error);
+    return r.text;
+  };
+  const errorsOf = (text: string) => validateModelText(text).diagnostics.filter((d) => d.severity === "error").map((d) => d.code);
+
+  test("the fixture validates before any rename", () => {
+    expect(errorsOf(ORDER)).toEqual([]);
+  });
+
+  test("CORE-6/7: renaming a type updates folded and multi-line quoted expressions and allow_if, not string literals", () => {
+    const text = rename("Status", "OrderStatus");
+    expect(errorsOf(text)).toEqual([]);
+    expect(text).toContain("            expression: >-\n              status == OrderStatus.draft\n              or label != \"Status.placed\"\n");
+    expect(text).toContain('            expression: "status != OrderStatus.placed or\n              status == OrderStatus.placed"\n');
+    expect(text).toContain("          allow_if: status != OrderStatus.draft\n");
+    expect(text).not.toMatch(/(?<![\w"])Status\./);
+  });
+
+  test("CORE-8: renaming an event updates the string form of a scenario's then.emits", () => {
+    const text = rename("Opened", "OrderOpened");
+    expect(errorsOf(text)).toEqual([]);
+    expect(text).toContain("then: { emits: [OrderOpened] }");
+  });
+
+  test("CORE-9: a rename onto a name that is already taken is refused", () => {
+    const withUseCase = `${ORDER}    use_cases:\n      - { name: place_order, command: PlaceOrder, authorize: { roles: [admin] }, steps: [] }\n`;
+    for (const [from, to] of [
+      ["Status", "Order"],
+      ["Status", "Invalid"],
+      ["Opened", "Status"],
+      ["Status", "PlaceOrder"],
+    ] as const) {
+      const r = applyEdits(withUseCase, [{ op: "renameType", context: "Sales", from, to }]);
+      expect(r).toEqual({ ok: false, error: `${to} already names something in context Sales` });
+    }
+  });
+
+  test("CORE-19: structural edits keep a file's 4-space indentation and unindented sequences", () => {
+    const four = stringify(parse(ORDER), { indent: 4, lineWidth: 0 });
+    expect(four).toContain("\nsecurity:\n    roles:\n");
+    const r = applyEdits(four, [{ op: "set", path: ["project"], value: "renamed" }]);
+    expect(r.ok && r.text).toBe(four.replace("project: demo", "project: renamed"));
+    const flat = "schema_version: 1\nproject: demo\ncontexts:\n- name: Sales\n  aggregates:\n  - name: Order\n    identity: id\n    fields:\n    - name: id\n      type: UUID\n";
+    const r2 = applyEdits(flat, [{ op: "set", path: ["project"], value: "renamed" }]);
+    expect(r2.ok && r2.text).toBe(flat.replace("project: demo", "project: renamed"));
+  });
+
+  test("CORE-19: a diff of two large, entirely different texts reports every line without an n×m table", () => {
+    const a = Array.from({ length: 5000 }, (_, i) => `a${i}`).join("\n");
+    const b = Array.from({ length: 5000 }, (_, i) => `b${i}`).join("\n");
+    const d = unifiedDiff("m", `same\n${a}\nend\n`, `same\n${b}\nend\n`);
+    const lines = d.split("\n");
+    expect(lines.filter((l) => /^-a\d+$/.test(l))).toHaveLength(5000);
+    expect(lines.filter((l) => /^\+b\d+$/.test(l))).toHaveLength(5000);
+    expect(lines[2]).toBe("@@ -1,5002 +1,5002 @@");
+  });
+
+  test("CORE-24: the error template's code is the snake_case of the name, acronyms included", () => {
+    expect(templates.error("HTTPError").code).toBe("http_error");
   });
 });

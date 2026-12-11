@@ -5,9 +5,10 @@
  * review questions, the warnings and the Markdown. It never runs a solver, so the web and the CLI can show a report
  * computed elsewhere.
  */
+import { exprChildren, type TExpr } from "./checker.ts";
 import { formatPath, type Diagnostic, type Path } from "./diagnostics.ts";
-import type { AggregateIR, ContextIR } from "./ir.ts";
-import type { Analysis } from "./validate.ts";
+import type { AggregateIR, ContextIR, FactoryIR, OperationIR } from "./ir.ts";
+import type { Analysis, ContextAnalysis } from "./validate.ts";
 
 /** What can reject a factory or an operation. */
 export type ProofSourceKind =
@@ -20,7 +21,9 @@ export type ProofSourceKind =
   /** A field constraint (`min`, `max`, `max_length`, `max_items`, …) of the new state or a built object. */
   | "constraint"
   /** A transition-only invariant that a factory may leave false (it is checked only after the next operation). */
-  | "initial";
+  | "initial"
+  /** A Decimal division whose divisor may be zero (the generated code raises ConstraintViolation). */
+  | "division";
 
 export interface ProofSource {
   kind: ProofSourceKind;
@@ -107,15 +110,90 @@ export interface ProofReport {
   assumptions: string[];
   solver: string;
   elapsedMs: number;
+  /** The overall time budget ran out or the run was aborted: some results are "unknown" without having been asked. */
+  partial?: boolean;
 }
+
+/**
+ * The invariants the generated code checks on a record, so the ones a proof may assume hold for any instance: all
+ * of a root's (a transition-only one is checked after every operation, and a factory's new state is checked by the
+ * `initial` obligation), only the construct ones of a value object or an internal entity (nothing ever runs their
+ * transition-only invariants).
+ */
+export function enforcedInvariants<I extends { checkOn: string[] }>(owner: { invariants: I[] }, root: boolean): I[] {
+  return root ? owner.invariants : owner.invariants.filter((i) => i.checkOn.includes("construct"));
+}
+
+/**
+ * The domain errors a factory or operation may raise, for the property tests of both generators: its guards', the
+ * root invariants it can break, the invariants the code enforces on the value objects and entities it builds (in its
+ * changes and its events' payloads), and ConstraintViolation (constraints, a division by zero).
+ */
+export function declaredErrors(ca: ContextAnalysis, ag: AggregateIR, x: FactoryIR | OperationIR, kind: "factory" | "operation"): string[] {
+  const out = new Set<string>(["ConstraintViolation"]);
+  for (const r of x.require) {
+    const g = ag.stateGuards.find((s) => s.name === r.replace(/\(.*$/, ""));
+    if (g) out.add(g.error);
+  }
+  for (const inv of ag.invariants) if (kind === "operation" || inv.checkOn.includes("construct")) out.add(inv.error);
+  const built = new Set<string>();
+  const walk = (e: TExpr) => {
+    if (e.t === "construct") built.add(e.name);
+    if (e.t === "with") {
+      const t = e.target.type.k === "optional" ? e.target.type.inner : e.target.type;
+      if (t.k === "entity" || t.k === "vo") built.add(t.name);
+    }
+    exprChildren(e).forEach(walk);
+  };
+  const body = kind === "factory" ? (x as FactoryIR).fields : (x as OperationIR).changes;
+  for (const f of Object.keys(body)) {
+    const e = ca.exprs.get(formatPath([...x.path, kind === "factory" ? "fields" : "changes", f]));
+    if (e) walk(e);
+  }
+  for (const em of x.emits) {
+    for (const fd of em.fields) {
+      if (fd.value === undefined) continue;
+      const e = ca.exprs.get(formatPath([...fd.path, "value"]));
+      if (e) walk(e);
+    }
+  }
+  for (const name of built) {
+    const owner = ca.ir.valueObjects.find((v) => v.name === name) ?? ag.entities.find((v) => v.name === name);
+    for (const inv of owner ? enforcedInvariants(owner, false) : []) out.add(inv.error);
+  }
+  return [...out].sort();
+}
+
+/** Integer and string literals of the aggregate's rules: property tests try values near them to find boundaries sooner. */
+export function aggregateLiterals(ca: ContextAnalysis, ag: AggregateIR): { ints: number[]; strings: string[] } {
+  const prefix = formatPath(ag.path);
+  const ints = new Set<number>();
+  const strings = new Set<string>();
+  const walk = (e: TExpr) => {
+    if (e.t === "lit" && e.kind === "integer" && typeof e.value === "number") [e.value - 1, e.value, e.value + 1].forEach((n) => ints.add(n));
+    if (e.t === "lit" && e.kind === "string" && typeof e.value === "string" && e.value.length <= 40) strings.add(e.value);
+    exprChildren(e).forEach(walk);
+  };
+  for (const [path, e] of ca.exprs) if (path.startsWith(prefix)) walk(e);
+  for (const f of [...ag.fields, ...ag.entities.flatMap((x) => x.fields)]) {
+    for (const n of [f.constraints.min, f.constraints.max, f.constraints.min_length, f.constraints.max_length]) if (typeof n === "number" && Number.isInteger(n)) [n - 1, n, n + 1].forEach((x) => ints.add(x));
+  }
+  return { ints: [...ints].filter((n) => Math.abs(n) <= 1_000_000).sort((a, b) => a - b).slice(0, 40), strings: [...strings].sort().slice(0, 20) };
+}
+
+/**
+ * Strings the property tests of both generators always try next to random ASCII text: case mapping that changes the
+ * length ("ß", "İ"), a character outside the BMP (two UTF-16 units), surrounding spaces (strip).
+ */
+export const TRICKY_STRINGS = ["ß", "İ", "😀", " a "];
 
 /** The proof assumptions, in Japanese (the CLI, the web and the docs show the same list). */
 export const PROOF_ASSUMPTIONS = [
   "操作の前の Aggregate は、すべての Invariant とフィールドの制約を満たし、状態のフィールドはたどり着ける値のどれかである（どの手順でそこに来たかは問わない）。",
-  "引数の値オブジェクト・エンティティは、それ自身の Invariant と制約を満たす。",
-  "Decimal は有理数として、Integer は上限のない整数として扱う（decimal_places は守る）。日時は時刻の数値として扱う。",
-  "文字列は「同じか違うか」と長さだけを見る（pattern・前後の空白の除去・大文字小文字の変換の中身は見ない）。",
-  "リストを含む性質は、要素の数に上限を置いて調べる（上限は結果ごとに示す）。上限のない証明ではない。",
+  "引数と状態の中の値オブジェクト・エンティティは、それ自身の制約と construct の Invariant を満たす（transition だけの Invariant は生成するコードが確かめないので、成り立つとはしない）。",
+  "Integer は上限のない整数として扱う。Decimal の足し算・引き算・掛け算は正確とし（結果が 28 桁に収まるとする）、割り切れない割り算は生成するコードと同じく 28 桁に丸めた値のどれかとする。割る数が 0 なら ConstraintViolation。decimal_places は守る。日時は時刻の数値として扱う。",
+  "文字列は「同じか違うか」と長さだけを見る（pattern・前後の空白の除去・大文字小文字の変換の中身は見ない）。大文字・小文字への変換は長さが変わりうる（ß → SS）。length() は文字数から UTF-16 の単位数までのどれか（生成する TypeScript は UTF-16 の単位で数える）。",
+  "リストを含む性質は、要素の数に上限を置いて調べる（上限は結果ごとに示す。引数や入れ子のリストも含めて、いちばん少ない枠の数）。上限のない証明ではない。",
   "Use case（読み込み・保存・ほかの Aggregate）・Extension point・時計は対象外。Aggregate の Factory と Operation だけを調べる。",
 ];
 
@@ -130,12 +208,13 @@ export function proofFingerprint(text: string): string {
 }
 
 /**
- * The id of a result: element names plus a fingerprint of everything the proof depends on (the guards, the changes,
- * the checked expression), so an answer stays with the statement it was given for.
+ * The id of a result: element names plus a fingerprint of the statement (`statement`: the obligation's standalone
+ * solver query, which holds the guards, the changes, every assumed invariant and constraint and the checked rule, and
+ * not their layout) and the error it names, so an answer stays with the statement it was given for.
  */
-export function proofId(context: string, aggregate: string, kind: "factory" | "operation", name: string, source: ProofSource, depends: string): string {
+export function proofId(context: string, aggregate: string, kind: "factory" | "operation", name: string, source: ProofSource, statement: string): string {
   const src = `${source.kind}.${source.owner}.${source.name}`;
-  return `proof:${context}.${aggregate}.${name}.${src}:${proofFingerprint(`${kind}\u0000${source.expression}\u0000${depends}`)}`;
+  return `proof:${context}.${aggregate}.${name}.${src}:${proofFingerprint(`${kind}\u0000${source.error}\u0000${statement}`)}`;
 }
 
 const SOURCE_JA: Record<ProofSourceKind, string> = {
@@ -144,6 +223,7 @@ const SOURCE_JA: Record<ProofSourceKind, string> = {
   "vo-invariant": "値オブジェクトの Invariant",
   constraint: "フィールドの制約",
   initial: "操作のあとに確かめる Invariant",
+  division: "割り算",
 };
 
 /** `「description」（name）` or `name`. */
@@ -155,6 +235,7 @@ const called = (x: { name: string; description?: string }) => {
 /** The rule a source stands for, in words. */
 export function proofSourceText(s: ProofSource): string {
   if (s.kind === "constraint") return `${s.owner}.${s.name} の制約（${s.expression}）`;
+  if (s.kind === "division") return `割り算の割る数が 0 でないこと（${s.expression}）`;
   const d = s.description?.trim().split("\n")[0]?.replace(/[。.]$/, "");
   return d ? `「${d}」（${s.owner}.${s.name}）` : `「${s.expression}」（${s.owner}.${s.name}）`;
 }
@@ -306,7 +387,7 @@ function present(r: Record<string, unknown>): Record<string, unknown> {
  * results (nothing is rejected).
  */
 export function proofScenario(model: { contexts: ContextIR[] }, r: ProofResult): { path: Path; value: Record<string, unknown> } | undefined {
-  if (r.outcome !== "counterexample" || !r.example || r.source.kind === "constraint" || r.source.kind === "initial") return undefined;
+  if (r.outcome !== "counterexample" || !r.example || r.source.kind === "constraint" || r.source.kind === "division" || r.source.kind === "initial") return undefined;
   const ctx = model.contexts.find((c) => c.name === r.context);
   const ag = ctx?.aggregates.find((a) => a.name === r.aggregate);
   if (!ag) return undefined;

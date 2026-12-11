@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { strToU8, deflateSync } from "fflate";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { boardGhosts, complete, compressDrawioPage, isSafeRelativeDir, MAX_EXPR_NESTING, parseDrawio, parseExpr, validateModelText, type Board, type BoardItem } from "../src/index.ts";
+import { analyzeBoard, boardGhosts, complete, compressDrawioPage, facilitatorBrief, isSafeRelativeDir, itemsInFrame, MAX_EXPR_NESTING, parseDrawio, parseExpr, validateModelText, type Board, type BoardItem } from "../src/index.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 
@@ -57,27 +57,38 @@ describe("generation paths", () => {
 describe("board ghosts", () => {
   const item = (id: string, kind: BoardItem["kind"], x: number, y: number, text = "注文を確定する"): BoardItem => ({ id, kind, text, x, y, w: 160, h: 100 });
 
-  /** The previous step-by-step search, kept as the reference for positions. */
+  /**
+   * Brute-force reference: the nearest free x is the start or lies right next to some sticky (or earlier ghost),
+   * so trying those candidates in order finds it. Ghosts are 160 × 100 and keep 16 px from everything.
+   */
   function reference(board: Board) {
     const byId = new Map(board.items.map((i) => [i.id, i]));
-    const occupied = (x: number, y: number) => board.items.some((i) => Math.abs(i.x - x) < 120 && Math.abs(i.y - y) < 70);
+    const taken: { x: number; y: number; w: number; h: number }[] = [...board.items];
+    const M = 16;
+    const free = (x: number, y: number) => !taken.some((t) => t.x < x + 160 + M && t.x + t.w + M > x && t.y < y + 100 + M && t.y + t.h + M > y);
+    const nearest = (x0: number, y: number, dir: 1 | -1) =>
+      [x0, ...taken.map((t) => (dir === 1 ? t.x + t.w + M : t.x - 160 - M))]
+        .filter((x) => (dir === 1 ? x >= x0 : x <= x0))
+        .sort((a, b) => dir * (a - b))
+        .find((x) => free(x, y))!;
     const out: { id: string; x: number; y: number }[] = [];
+    const place = (id: string, x0: number, y: number, dir: 1 | -1) => {
+      const x = nearest(x0, y, dir);
+      out.push({ id, x, y });
+      taken.push({ x, y, w: 160, h: 100 });
+    };
     for (const c of board.items.filter((i) => i.kind === "command" && i.text.trim())) {
       if (board.connectors.some((k) => k.from === c.id && byId.get(k.to)?.kind === "event")) continue;
-      let x = c.x + c.w + 40;
-      while (occupied(x, c.y)) x += 40;
-      out.push({ id: `ghost-evt-${c.id}`, x, y: c.y });
+      place(`ghost-evt-${c.id}`, c.x + c.w + 40, c.y, 1);
     }
     for (const e of board.items.filter((i) => i.kind === "event" && i.text.trim())) {
       if (board.connectors.some((k) => k.to === e.id && ["command", "policy", "external_system", "aggregate"].includes(byId.get(k.from)?.kind ?? ""))) continue;
-      let x = e.x - 200;
-      while (occupied(x, e.y)) x -= 40;
-      out.push({ id: `ghost-cmd-${e.id}`, x, y: e.y });
+      place(`ghost-cmd-${e.id}`, e.x - 200, e.y, -1);
     }
     return out.slice(0, 12);
   }
 
-  test("positions match the step-by-step search on random boards", () => {
+  test("positions match a brute-force search on random boards, and ghosts never overlap stickies or each other", () => {
     let seed = 7;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
     for (let n = 0; n < 200; n++) {
@@ -99,7 +110,8 @@ describe("board ghosts", () => {
     const runs = Array.from({ length: 5 }, () => timed(() => boardGhosts(board)));
     const [ghosts] = runs[0]!;
     expect(ghosts).toHaveLength(12);
-    expect(ghosts[0]!.x).toBe(2999 * 200 + 120); // just past the last sticky of the row
+    expect(ghosts[0]!.x).toBe(2999 * 200 + 160 + 16); // just past the last sticky of the row
+    expect(ghosts[1]!.x).toBe(ghosts[0]!.x + 160 + 16); // and the next ghost just past the first
     expect(Math.min(...runs.map(([, ms]) => ms))).toBeLessThan(100);
   });
 
@@ -112,6 +124,23 @@ describe("board ghosts", () => {
     }
     const [, ms] = timed(() => boardGhosts({ version: 1, frames: [], connectors, items }));
     expect(ms).toBeLessThan(500);
+  });
+});
+
+describe("board analysis at the server's board limits", () => {
+  test("3000 stickies, 1000 frames and 10000 arrows: hints, the facilitator brief and frame membership stay fast", () => {
+    const kinds: BoardItem["kind"][] = ["event", "command", "aggregate", "rule", "policy"];
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const items: BoardItem[] = Array.from({ length: 3000 }, (_, i) => ({ id: `i${i}`, kind: kinds[i % 5]!, text: `x${i}`, x: (i % 100) * 200, y: Math.floor(i / 100) * 150, w: 160, h: 100 }));
+    const frames = Array.from({ length: 1000 }, (_, i) => ({ id: `f${i}`, title: `F${i}`, x: (i % 40) * 500, y: Math.floor(i / 40) * 180, w: 520, h: 200 }));
+    const connectors = Array.from({ length: 10000 }, (_, i) => ({ id: `k${i}`, from: `i${Math.floor(rnd() * 3000)}`, to: `i${Math.floor(rnd() * 3000)}` })).filter((c) => c.from !== c.to);
+    const board: Board = { version: 1, items, frames, connectors };
+    const [, analyze] = timed(() => analyzeBoard(board));
+    const [, brief] = timed(() => facilitatorBrief(board));
+    const [, membership] = timed(() => board.frames.forEach((f) => itemsInFrame(board, f)));
+    // The quadratic-per-frame version took about 7 s for each of the first two and 5.5 s for the last.
+    expect(Math.max(analyze, brief, membership)).toBeLessThan(1500);
   });
 });
 

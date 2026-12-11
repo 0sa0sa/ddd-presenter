@@ -5,9 +5,12 @@
 import { isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import type { Path } from "../diagnostics.ts";
 import type { ModelIR } from "../ir.ts";
-import { toSnake } from "../validate.ts";
-import { parseModelFiles, sourceKind, validateModelFiles, type Loc, type SourceKind } from "./assemble.ts";
+import { isModelSource, parseModelFiles, sourceKind, validateModelFiles, type Loc, type SourceKind } from "./assemble.ts";
 import { lex } from "./lexer.ts";
+import { enumPrefix } from "./proto-names.ts";
+import { PASCAL, SNAKE } from "../names.ts";
+import { addedErrors } from "../validate.ts";
+import { parseProto, type ProtoEnum, type ProtoMessage } from "./proto.ts";
 
 export type SplitSymbolKind =
   | "context"
@@ -133,7 +136,9 @@ export function prepareSplitRename(
   const w = wordAt(text, offset);
   if (!w) return { ok: false, error: "Put the cursor on a name" };
   const parsed = parseModelFiles(files);
-  if (!parsed.model) return { ok: false, error: "The model cannot be read; fix the syntax errors first" };
+  if (!parsed.model || parsed.diagnostics.some((d) => d.code === "syntax" || d.code === "yaml-syntax")) {
+    return { ok: false, error: "The model cannot be read; fix the syntax errors first" };
+  }
   const found = splitSymbols(parsed.model, parsed.locate).filter((s) => s.name === w.word);
   const kinds = [...new Set(found.map((s) => s.kind))];
   const renamable = kinds.filter((k) => RENAMABLE[k]);
@@ -141,10 +146,39 @@ export function prepareSplitRename(
     return { ok: false, error: found.length ? `A ${kinds[0]} cannot be renamed here; rename it in each file` : `${w.word} is not a declared name` };
   }
   if (kinds.length > 1) return { ok: false, error: `${w.word} names more than one thing (${kinds.join(", ")}); rename them by hand` };
+  // The rename goes by name, not by reference: with two declarations of the name it would rename both.
+  if (found.length > 1) {
+    const where = [...new Set(found.map((s) => s.context))];
+    return { ok: false, error: `${found.length} ${kinds[0]} declarations are named ${w.word}${where.length > 1 ? ` (in ${where.join(", ")})` : ""}; rename them by hand` };
+  }
   return { ok: true, name: w.word, from: w.from, to: w.to, kind: renamable[0]! };
 }
 
-function renameTokens(text: string, from: string, to: string, enumPrefix?: { from: string; to: string }, strings = false): string {
+/** Start offsets of the value names of enum `name` in a .proto source. */
+function enumValueOffsets(text: string, name: string): Set<number> {
+  const out = new Set<number>();
+  const add = (e: ProtoEnum) => {
+    if (e.name === name) for (const v of e.values) out.add(v.tok.s);
+  };
+  const inMessage = (m: ProtoMessage): void => {
+    m.enums.forEach(add);
+    m.messages.forEach(inMessage);
+  };
+  for (const d of parseProto(text).decls) {
+    if (d.kind === "enum") add(d.enum);
+    if (d.kind === "message") inMessage(d.message);
+  }
+  return out;
+}
+
+interface EnumRename {
+  from: string;
+  to: string;
+  /** The value tokens of the renamed enum: another enum's prefix may start with the same text. */
+  values: Set<number>;
+}
+
+function renameTokens(text: string, from: string, to: string, enumRename?: EnumRename, strings = false): string {
   let out = "";
   let last = 0;
   for (const t of lex(text)) {
@@ -157,7 +191,7 @@ function renameTokens(text: string, from: string, to: string, enumPrefix?: { fro
     if (t.k !== "id") continue;
     let replacement: string | undefined;
     if (t.v === from) replacement = to;
-    else if (enumPrefix && t.v.startsWith(enumPrefix.from)) replacement = enumPrefix.to + t.v.slice(enumPrefix.from.length);
+    else if (enumRename?.values.has(t.s) && t.v.startsWith(enumRename.from)) replacement = enumRename.to + t.v.slice(enumRename.from.length);
     if (replacement === undefined) continue;
     out += text.slice(last, t.s) + replacement;
     last = t.e;
@@ -165,29 +199,30 @@ function renameTokens(text: string, from: string, to: string, enumPrefix?: { fro
   return out + text.slice(last);
 }
 
+/** Renames names in a YAML file by splicing the scalars that change; the rest of the text stays as written. */
 function renameYaml(text: string, from: string, to: string): string {
   const doc = parseDocument(text);
   if (doc.errors.length) return text;
-  let changed = false;
+  const spans: [number, number][] = [];
+  const hit = (node: unknown) => {
+    if (isScalar(node) && node.value === from && node.range) spans.push([node.range[0], node.range[1]]);
+  };
   visit(doc, {
     Pair(_k, pair, path) {
       const key = isScalar(pair.key) ? String(pair.key.value) : undefined;
-      if (key && YAML_REF_KEYS.has(key) && isScalar(pair.value) && pair.value.value === from) {
-        pair.value.value = to;
-        changed = true;
-      }
-      if (key === "events" && isSeq(pair.value)) {
-        for (const item of pair.value.items) if (isScalar(item) && item.value === from) ((item.value = to), (changed = true));
-      }
+      if (key && YAML_REF_KEYS.has(key)) hit(pair.value);
+      if (key === "events" && isSeq(pair.value)) pair.value.items.forEach(hit);
       const parent = path[path.length - 1];
       const owner = path[path.length - 2];
-      if (isScalar(pair.key) && pair.key.value === from && isMap(parent) && owner && isPair(owner) && isScalar(owner.key) && YAML_NAME_MAPS.has(String(owner.key.value))) {
-        pair.key.value = to;
-        changed = true;
-      }
+      if (isMap(parent) && owner && isPair(owner) && isScalar(owner.key) && YAML_NAME_MAPS.has(String(owner.key.value))) hit(pair.key);
     },
   });
-  return changed ? doc.toString({ lineWidth: 0, flowCollectionPadding: false }) : text;
+  let out = text;
+  for (const [s, e] of spans.sort((a, b) => b[0] - a[0])) {
+    const q = text[s];
+    out = out.slice(0, s) + (q === '"' || q === "'" ? q + to + q : to) + out.slice(e);
+  }
+  return out;
 }
 
 /** Renames a declared element in every file of a multi-file model; refuses when the result would have new errors. */
@@ -195,22 +230,25 @@ export function splitRename(files: Record<string, string>, file: string, offset:
   const prep = prepareSplitRename(files, file, offset);
   if (!prep.ok) return prep;
   const style = RENAMABLE[prep.kind]!;
-  const pattern = style === "pascal" ? /^[A-Z][A-Za-z0-9]*$/ : /^[a-z][a-z0-9_]*$/;
+  const pattern = style === "pascal" ? PASCAL : SNAKE;
   if (!pattern.test(newName)) return { ok: false, error: `${newName} must be ${style === "pascal" ? "PascalCase" : "snake_case"}` };
   if (newName === prep.name) return { ok: false, error: "The name is unchanged" };
   const parsed = parseModelFiles(files);
   if (splitSymbols(parsed.model!, parsed.locate).some((s) => s.name === newName)) return { ok: false, error: `${newName} is already used` };
-  const enumPrefix = prep.kind === "enum" ? { from: toSnake(prep.name).toUpperCase() + "_", to: toSnake(newName).toUpperCase() + "_" } : undefined;
   const next: Record<string, string> = {};
   const changed: string[] = [];
   for (const [p, text] of Object.entries(files)) {
     const kind = sourceKind(p);
-    const out = kind === "manifest" || kind === "scenarios" ? renameYaml(text, prep.name, newName) : kind ? renameTokens(text, prep.name, newName, kind === "proto" ? enumPrefix : undefined, kind === "proto" && style === "pascal") : text;
+    let out = text;
+    if (kind === "manifest" || kind === "scenarios") out = renameYaml(text, prep.name, newName);
+    else if (kind === "proto") {
+      const enumRename = prep.kind === "enum" && isModelSource(p, text) ? { from: enumPrefix(prep.name), to: enumPrefix(newName), values: enumValueOffsets(text, prep.name) } : undefined;
+      out = renameTokens(text, prep.name, newName, enumRename, style === "pascal");
+    } else if (kind) out = renameTokens(text, prep.name, newName);
     next[p] = out;
     if (out !== text) changed.push(p);
   }
-  const before = validateModelFiles(files).diagnostics.filter((d) => d.severity === "error").length;
-  const after = validateModelFiles(next).diagnostics.filter((d) => d.severity === "error");
-  if (after.length > before) return { ok: false, error: `Renaming would leave errors: ${after[0]!.message}` };
+  const added = addedErrors(validateModelFiles(files).diagnostics, validateModelFiles(next).diagnostics, { from: prep.name, to: newName });
+  if (added.length) return { ok: false, error: `Renaming would leave errors: ${added[0]!.message}` };
   return { ok: true, files: next, changed };
 }

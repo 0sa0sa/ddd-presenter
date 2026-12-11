@@ -50,15 +50,12 @@ export function queryEndpoint<I extends z.ZodType, O extends z.ZodType>(
  * Anything with the query's `execute` (the generated query classes): a protected query takes the
  * principal as the second argument, a public one ignores it.
  */
+//#else
+/** Anything with the query's `execute` (the generated query classes). */
+//#endif
 export interface Runs<I, P> {
   execute(input: I, principal: P | null): Promise<unknown>;
 }
-//#else
-/** Anything with the query's `execute` (the generated query classes). */
-export interface Runs<I> {
-  execute(input: I): Promise<unknown>;
-}
-//#endif
 
 /**
  * The input of a query from a URL's query string: every name must be a declared parameter, at most
@@ -71,7 +68,7 @@ function readQueryString(
 ): Record<string, unknown> {
   const input: Record<string, unknown> = {};
   for (const [name, text] of search) {
-    const param = params[name];
+    const param = Object.hasOwn(params, name) ? params[name] : undefined;
     const issue = (message: string) =>
       new ConstraintViolation(
         { model, issues: [{ path: name, code: "custom", message }] },
@@ -93,6 +90,9 @@ function readQueryString(
  * The route of a query. The handler authenticates (401) and rate-limits (429) it from `auth` and
  * `rateLimit` before `handle`; the query authorizes the principal (403) before reading anything.
  */
+//#else
+/** The route of a query. */
+//#endif
 export function queryRoute<D, P, I extends z.ZodType, O extends z.ZodType>(
   endpoint: QueryEndpoint<I, O>,
   dependency: (dependencies: D) => Runs<z.input<I>, P> | undefined,
@@ -101,30 +101,17 @@ export function queryRoute<D, P, I extends z.ZodType, O extends z.ZodType>(
     method: endpoint.method,
     path: endpoint.path,
     errors: endpoint.errors,
+    //#if security
     auth: endpoint.auth,
     rateLimit: endpoint.rateLimit,
-    async handle(request, dependencies, _id, principal) {
-//#else
-export function queryRoute<D, I extends z.ZodType, O extends z.ZodType>(
-  endpoint: QueryEndpoint<I, O>,
-  dependency: (dependencies: D) => Runs<z.input<I>> | undefined,
-): Route<D> {
-  return {
-    method: endpoint.method,
-    path: endpoint.path,
-    errors: endpoint.errors,
-    async handle(request, dependencies) {
-//#endif
+    //#endif
+    async handle({ request, principal }, dependencies) {
       const query = dependency(dependencies);
       if (query === undefined) return undefined;
       const url = new URL(request.url);
       const input = readQueryString(url.searchParams, endpoint.params, endpoint.name);
       // The query checks the input (ConstraintViolation) and the cursor (InvalidCursor): both 400.
-      //#if security
       const page = await query.execute(input as z.input<I>, principal);
-      //#else
-      const page = await query.execute(input as z.input<I>);
-      //#endif
       return new Response(JSON.stringify(page), {
         status: 200,
         headers: { "content-type": "application/json" },

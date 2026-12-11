@@ -24,6 +24,10 @@ import type { ApiClient } from "./client.js";
  * await queryClient.query(queries.<context>.<aggregate>.detail(id)); // route loader, SSR
  * queryClient.invalidateQueries({ queryKey: queries.<context>.<aggregate>.all() });
  * ```
+ *
+ * The keys do not name the caller, so the cache belongs to one signed-in principal: when the
+ * token's principal or its active tenant changes (sign-out, another user, switching tenant), call
+ * `queryClient.clear()` so no query serves the previous caller's data.
  */
 export function createApiQueries(api: ApiClient) {
   return {

@@ -1,4 +1,4 @@
-import { referencedFields, type TExpr } from "./checker.ts";
+import { exprChildren, referencedFields, type TExpr } from "./checker.ts";
 import { formatPath } from "./diagnostics.ts";
 import type { FieldIR, InvariantIR } from "./ir.ts";
 import { resolveType, type Type } from "./types.ts";
@@ -421,25 +421,5 @@ function compare(op: string, l: unknown, r: unknown, t: Type | undefined): boole
 
 function walk(e: TExpr, fn: (n: TExpr) => void): void {
   fn(e);
-  switch (e.t) {
-    case "field":
-      if (e.owner) walk(e.owner, fn);
-      break;
-    case "guard":
-      if (e.receiver) walk(e.receiver, fn);
-      e.args.forEach((a) => walk(a, fn));
-      break;
-    case "builtin":
-    case "extension":
-      e.args.forEach((a) => walk(a, fn));
-      break;
-    case "not":
-    case "isNull":
-      walk(e.operand, fn);
-      break;
-    case "binary":
-      walk(e.left, fn);
-      walk(e.right, fn);
-      break;
-  }
+  for (const c of exprChildren(e)) walk(c, fn);
 }

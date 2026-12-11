@@ -15,13 +15,10 @@ import {
   otherRoles,
   planQuery,
   queryParamsOwner,
-  queryScope,
-  requiresPrincipal,
   scenarioPrincipal,
   type ColumnIR,
   type QueryPlan,
   type QueryScenarioIR,
-  type SecurityIR,
   type TableIR,
   tableOf,
   type Type,
@@ -37,7 +34,7 @@ import { defaultTenant, otherTenant, principalLiteral, tenantLiteral, testFile, 
 
 import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { tsType, zodSchema } from "./types.ts";
-import { requirementText, rolesLiteral } from "./security.ts";
+import { rolesLiteral } from "./security.ts";
 import { requirementLiteral } from "./application.ts";
 
 /** `name(params): result {` at class-member depth, broken like Prettier when it does not fit. */
@@ -52,6 +49,7 @@ function method(c: Code, name: string, params: string[], result: string, body: (
   c.block(`): ${result}`, body);
 }
 import { canonicalInstant, expectEqual, inputValue, record } from "./values.ts";
+import { otherPrincipalId, otherValue, protectedQuery, requirementText, scopeMembers, spaced, valueKind } from "../shared.ts";
 
 // ---------------------------------------------------------------------------
 // Names
@@ -93,25 +91,8 @@ const columnsName = (aggregate: string) => `${toSnake(aggregate).toUpperCase()}_
 const tableName = (aggregate: string) => `${toSnake(aggregate).toUpperCase()}_TABLE`;
 const toJsonName = (type: string) => `${lower(type)}ToJson`;
 const fromJsonName = (type: string) => `${lower(type)}FromJson`;
-/** Whether running the query needs an authenticated principal (`security` with authorize roles / authenticated). */
-export function protectedQuery(L: TsLayout, plan: QueryPlan): boolean {
-  return !!L.model.security && requiresPrincipal(plan.query);
-}
-
-/** Principal members the query's rows are scoped to, with whether the claim may be missing (optional). */
-export function scopeMembers(L: TsLayout, plan: QueryPlan): { member: string; optional: boolean }[] {
-  const sec = L.model.security;
-  if (!sec) return [];
-  return queryScope(plan.query).map((member) => ({ member, optional: member !== "id" && !sec.principal.claims.find((c) => c.name === member)?.required }));
-}
-
 /** The search parameter's property in the input (`q`). */
 const searchProp = (plan: QueryPlan) => prop(plan.search!.ir.param);
-
-/** How the runtime compares values of a column (persistence.ts `ValueKind`). */
-function valueKind(c: ColumnIR): string {
-  return ({ text: "text", bigint: "integer", numeric: "decimal", boolean: "boolean", uuid: "uuid", timestamptz: "instant", date: "date", jsonb: "text" } as const)[c.sql];
-}
 
 /** A literal filter value as the SQL / the in-memory reader see it. */
 function encodedLiteral(v: unknown, c: ColumnIR): string {
@@ -730,33 +711,13 @@ function givenType(L: TsLayout, aggregate: string): string {
   return L.tenantScoped(L.aggregate(aggregate)!) ? `Omit<${aggregate}Input, "tenantId">` : `${aggregate}Input`;
 }
 
-/** A value of `t` different from `avoid` (for "cursor reused with other parameters"). */
-function otherValue(L: TsLayout, t: Type, avoid: unknown, imp: TsImports): string {
+/** `otherValue` as TypeScript input. */
+function otherInput(L: TsLayout, t: Type, avoid: unknown, imp: TsImports): string {
   const b = t.k === "optional" ? t.inner : t;
-  if (b.k === "enum") {
-    const values = L.ca.ir.enums.find((e) => e.name === b.name)!.values;
-    return inputValue(values.find((v) => v !== avoid) ?? values[0], b, imp, L);
-  }
-  if (b.k === "ref") return tsString(avoid === "00000000-0000-0000-0000-00000000ffff" ? "00000000-0000-0000-0000-00000000fffe" : "00000000-0000-0000-0000-00000000ffff");
-  if (b.k === "primitive") {
-    switch (b.name) {
-      case "Integer":
-        return String(typeof avoid === "number" ? avoid + 1 : 1);
-      case "Decimal":
-        return tsString(avoid === "1" ? "2" : "1");
-      case "Boolean":
-        return avoid === true ? "false" : "true";
-      case "UUID":
-        return tsString(avoid === "00000000-0000-0000-0000-00000000ffff" ? "00000000-0000-0000-0000-00000000fffe" : "00000000-0000-0000-0000-00000000ffff");
-      case "DateTime":
-        return tsString(avoid === "2000-01-01T00:00:00+00:00" ? "2000-01-02T00:00:00+00:00" : "2000-01-01T00:00:00+00:00");
-      case "Date":
-        return tsString(avoid === "2000-01-01" ? "2000-01-02" : "2000-01-01");
-      default:
-        return tsString(`${typeof avoid === "string" ? avoid : ""}~other`);
-    }
-  }
-  return "null";
+  const value = otherValue(L, t, avoid);
+  if (b.k === "enum") return inputValue(value, b, imp, L);
+  if (value === null || typeof value === "number" || typeof value === "boolean") return String(value);
+  return tsString(String(value));
 }
 
 /** `{ status: "active", q: "x" }` as the query's input. */
@@ -902,7 +863,7 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
       const p = plan.params[0];
       if (p) {
         const parts = plan.params.filter((x) => x !== p && x.field.name in params).map((x) => `${prop(x.field.name)}: ${inputValue(params[x.field.name], x.type, imp, L)}`);
-        changed = `{ ${[...parts, `${prop(p.field.name)}: ${otherValue(L, p.type, params[p.field.name], imp)}`, "cursor"].join(", ")} }`;
+        changed = `{ ${[...parts, `${prop(p.field.name)}: ${otherInput(L, p.type, params[p.field.name], imp)}`, "cursor"].join(", ")} }`;
       }
     }
     if (changed) {
@@ -1005,12 +966,6 @@ export function queryTestFile(L: TsLayout, plan: QueryPlan): TsFile {
   });
   c.lines_(body.toString().split("\n"));
   return testFile(L, module, `Query ${q.name} (${L.ca.ir.name}): scenarios and keyset paging over the in-memory reader.`, imp, c.toString());
-}
-
-/** An id of the principal's type other than `id` (for "a cursor of another principal"). */
-export function otherPrincipalId(sec: SecurityIR, id: string): string {
-  if (sec.principal.idType === "UUID") return id === "00000000-0000-4000-8000-0000000000ff" ? "00000000-0000-4000-8000-0000000000fe" : "00000000-0000-4000-8000-0000000000ff";
-  return id === "other-principal" ? "another-principal" : "other-principal";
 }
 
 /**
@@ -1251,9 +1206,3 @@ export const PG_TRGM_STAFF = ["  c", "  e", "  s", " co", " ex", " st", "aff", "
 
 export { activeKeys, itemColumns, queryParamsOwner };
 
-/** JSON with a space after each separator, so long doc lines can wrap at spaces. */
-function spaced(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(spaced).join(", ")}]`;
-  if (v && typeof v === "object") return `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${spaced(x)}`).join(", ")}}`;
-  return JSON.stringify(v ?? null);
-}

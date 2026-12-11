@@ -556,6 +556,54 @@
         }
       }
     },
+    "aggregateThen": {
+      "description": "Expected result of an aggregate scenario: state is the aggregate's fields.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/then"
+        }
+      ],
+      "not": {
+        "required": [
+          "returns"
+        ]
+      },
+      "properties": {
+        "state": {
+          "type": "object"
+        }
+      }
+    },
+    "useCaseThen": {
+      "description": "Expected result of a use case scenario: state lists aggregates by identity.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/then"
+        }
+      ],
+      "properties": {
+        "state": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "aggregate",
+              "id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "aggregate": {
+                "$ref": "#/$defs/pascal"
+              },
+              "id": {},
+              "fields": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "aggregateScenario": {
       "type": "object",
       "required": [
@@ -599,7 +647,7 @@
           }
         },
         "then": {
-          "$ref": "#/$defs/then"
+          "$ref": "#/$defs/aggregateThen"
         }
       }
     },
@@ -707,7 +755,7 @@
           }
         },
         "then": {
-          "$ref": "#/$defs/then"
+          "$ref": "#/$defs/useCaseThen"
         }
       }
     },

@@ -21,6 +21,10 @@ from cleaning_platform.generated.security import (
 
 __all__ = ["BearerJwtAuthenticator", "bearer_token"]
 
+# The JWKS is fetched under PyJWKClient's lock: a slow issuer must not stall every request for
+# PyJWT's default 30 s. PyJWT >= 2.14 also refetches on an unknown `kid` at most once per 30 s.
+_JWKS_TIMEOUT = 5
+
 _BEARER = re.compile(r"^Bearer +([A-Za-z0-9\-._~+/]+=*) *$", re.IGNORECASE)
 
 
@@ -55,7 +59,10 @@ class BearerJwtAuthenticator:
         def principal(authorization: str | None = Header(default=None)) -> Principal | None:
             return authenticator.authenticate(authorization)
 
-    and answer Unauthenticated with 401 and `WWW-Authenticate: Bearer` (adding
+    With `jwks_url` the keys are fetched with a 5 s timeout and cached (PyJWT >= 2.14 is needed
+    for its refetch cooldown on unknown key ids).
+
+    Answer Unauthenticated with 401 and `WWW-Authenticate: Bearer` (adding
     `error="invalid_token"` when `error.details["error"]` says so), NotAuthorized with 403.
     """
 
@@ -75,7 +82,9 @@ class BearerJwtAuthenticator:
         if resolved_issuer is None or resolved_audience is None:
             raise ValueError("A bearer JWT authenticator needs an issuer and an audience")
         self._key = key
-        self._jwks = jwt.PyJWKClient(jwks_url) if jwks_url is not None else None
+        self._jwks = (
+            jwt.PyJWKClient(jwks_url, timeout=_JWKS_TIMEOUT) if jwks_url is not None else None
+        )
         self._issuer = resolved_issuer
         self._audience = resolved_audience
         self._leeway = leeway

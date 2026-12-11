@@ -7,9 +7,10 @@
 import { isNode, LineCounter, parseDocument, stringify, type Document } from "yaml";
 import { DiagnosticBag, sortDiagnostics, type Diagnostic, type Path } from "../diagnostics.ts";
 import { readModelData, type ParseResult } from "../parse.ts";
-import { analyzeModel, toSnake, type ValidateResult } from "../validate.ts";
+import { analyzeModel, blocksAnalysis, toSnake, type ValidateResult } from "../validate.ts";
 import { parseDomain, parseFlow, type DomainFile, type Emit, type Entry, type FlowFile, type Invariant, type Param, type Stmt } from "./behavior.ts";
 import { SplitSyntaxError, type Tok } from "./lexer.ts";
+import { enumPrefix } from "./proto-names.ts";
 import { findOption, parseProto, tfToJs, type ProtoField, type ProtoFile, type ProtoMessage, type ProtoOption, type ProtoRpc, type TfValue } from "./proto.ts";
 
 export const MANIFEST_FILE = "ddd.yaml";
@@ -138,6 +139,8 @@ const CROSS_FILE = new Set(["missing-flow", "missing-rpc", "unknown-scenario-own
 class Assembler {
   readonly bag = new DiagnosticBag();
   readonly map = new SourceMap();
+  /** Messages read as model fields, whose numbers the IR carries; every other message keeps declaration order. */
+  readonly numbered = new Set<ProtoMessage>();
   private unreadable = false;
 
   constructor(readonly files: Record<string, string>) {}
@@ -196,7 +199,7 @@ class Assembler {
   }
 
   /** Field of a message → the YAML field shape. Query parameters are optional unless declared without `optional`. */
-  field(f: ProtoField, file: string, path: Path, queryParam = false): Obj | undefined {
+  field(f: ProtoField, file: string, path: Path, queryParam = false, number?: number): Obj | undefined {
     const opt = (n: string) => findOption(f.options, n);
     const typeExpr = opt("ddd.v1.type_expr");
     const typeOpt = opt("ddd.v1.type");
@@ -229,7 +232,8 @@ class Assembler {
     if ((ref || typeOpt) && f.type !== "string" && !typeExpr) this.error("invalid-option", `(ddd.v1.${ref ? "ref" : "type"}) applies to string fields`, file, (ref ?? typeOpt)!.tok);
     if (!type) return undefined;
     if (f.label === "repeated" && !typeExpr) type = `List[${type}]`;
-    const out: Obj = { name: f.name, type };
+    const out: Obj = { name: f.name, type, ...(number !== undefined ? { number } : {}) };
+    if (number !== undefined) this.map.set([...path, "number"], file, f.tok);
     const optional = f.label === "optional" || (f.label === "repeated" && optionalList?.value.k === "id" && optionalList.value.v === "true");
     if (queryParam) {
       if (!optional) out.required = true;
@@ -247,15 +251,17 @@ class Assembler {
     return out;
   }
 
-  fields(m: ProtoMessage, file: string, path: Path, skip: ReadonlySet<string> = new Set(), queryParams = false): Obj[] {
-    const seen = new Map<number, string>();
+  /**
+   * The fields of a message. With `firstNumber`, a field keeps its wire number in the IR when it differs from the
+   * default (`fieldNumbers`: `firstNumber` + its position), so a source numbered 1, 2, 3 … reads as before.
+   */
+  fields(m: ProtoMessage, file: string, path: Path, skip: ReadonlySet<string> = new Set(), queryParams = false, firstNumber?: number): Obj[] {
+    if (firstNumber !== undefined) this.numbered.add(m);
     const out: Obj[] = [];
     for (const f of m.fields) {
-      const prev = seen.get(f.number);
-      if (prev) this.error("duplicate-field-number", `Field number ${f.number} of ${m.name} is used by both ${prev} and ${f.name}`, file, f.tok);
-      seen.set(f.number, f.name);
       if (skip.has(f.name)) continue;
-      const d = this.field(f, file, [...path, out.length], queryParams);
+      const keep = firstNumber !== undefined && f.number !== firstNumber + out.length;
+      const d = this.field(f, file, [...path, out.length], queryParams, keep ? f.number : undefined);
       if (d) out.push(d);
     }
     return out;
@@ -264,7 +270,7 @@ class Assembler {
   params(ps: Param[], file: string, path: Path): Obj[] {
     return ps.map((p, i) => {
       this.map.set([...path, i], file, p.tok);
-      return { name: p.name, type: p.type, ...(p.required ? {} : { required: false }) };
+      return { name: p.name, type: p.type, ...(p.required ? {} : { required: false }), ...(p.doc !== undefined ? { description: p.doc } : {}) };
     });
   }
 
@@ -580,7 +586,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       const e = d.enum;
       const p = [...cpath, "enums", enums.length];
       a.map.set(p, pf, e.tok);
-      const prefix = toSnake(e.name).toUpperCase() + "_";
+      const prefix = enumPrefix(e.name);
       const values: string[] = [];
       for (const v of e.values) {
         if (v.number === 0) continue;
@@ -599,7 +605,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       const p = [...cpath, "errors", errors.length];
       a.map.set(p, pf, m.tok);
       const o = a.option(m.options, "ddd.v1.error", pf) ?? {};
-      const details = a.fields(m, pf, [...p, "details"]);
+      const details = a.fields(m, pf, [...p, "details"], undefined, false, 1);
       errors.push({ name: m.name, code: o.code, message: o.message, ...(m.doc !== undefined ? { description: m.doc } : {}), ...(details.length ? { details } : {}) });
     } else if (kind === "vo") {
       const p = [...cpath, "value_objects", vos.length];
@@ -616,7 +622,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       vos.push({
         name: m.name,
         ...(m.doc !== undefined ? { description: m.doc } : {}),
-        fields: a.fields(m, pf, [...p, "fields"]),
+        fields: a.fields(m, pf, [...p, "fields"], undefined, false, 1),
         ...(Object.keys(normalize).length ? { normalize } : {}),
         ...(invariants.length ? { invariants } : {}),
       });
@@ -635,10 +641,12 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
 
   // rpcs ↔ flows / queries.
   const rpcs = new Map<string, ProtoRpc>();
+  const useCaseOptions = new Map<ProtoRpc, Obj | undefined>();
   for (const d of ast.decls) {
     if (d.kind !== "service") continue;
     for (const r of d.service.rpcs) {
       const uc = a.option(r.options, "ddd.v1.use_case", pf);
+      useCaseOptions.set(r, uc);
       const q = a.option(r.options, "ddd.v1.query", pf);
       const n = (typeof uc?.name === "string" ? uc.name : typeof q?.name === "string" ? q.name : undefined) ?? toSnake(r.name);
       if (rpcs.has(n)) a.error("duplicate-name", `Two rpcs map to ${n}`, pf, r.tok);
@@ -662,8 +670,18 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
   const useCases: Obj[] = [];
   const queries: Obj[] = [];
   const policies: Obj[] = [];
+  const written = new Set<string>();
+  const firstTime = (what: string, n: string, file: string, tok: Tok): boolean => {
+    if (!written.has(n)) {
+      written.add(n);
+      return true;
+    }
+    a.error("duplicate-name", `${what} ${n} is written twice in the .flow files of ${name}`, file, tok);
+    return false;
+  };
   for (const { file, ast: f } of src.flows) {
     for (const fl of f.flows) {
+      if (!firstTime("flow", fl.name, file, fl.tok)) continue;
       const r = rpcs.get(fl.name);
       if (!r) {
         a.error("missing-rpc", `flow ${fl.name} has no rpc in ${pf}`, file, fl.tok, `Declare rpc ${fl.name.replace(/(^|_)([a-z0-9])/g, (_m, _u, ch: string) => ch.toUpperCase())}(...) returns (...) in the service`);
@@ -672,12 +690,14 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       used.add(fl.name);
       const p = [...cpath, "use_cases", useCases.length];
       a.map.set(p, pf, r.tok);
-      const opt = a.option(r.options, "ddd.v1.use_case", pf) ?? {};
+      const opt = useCaseOptions.get(r) ?? {};
       const req = requestOf(r);
       // A cross-tenant use case's request carries the tenant (tenant_id), which is not a model field.
       const crossTenant = findOption(r.options, "ddd.v1.authorize")?.value;
       const implicit = new Set<string>(crossTenant?.k === "msg" && crossTenant.fields.some((x) => x.name === "cross_tenant" && x.value.k === "id" && x.value.v === "true") ? ["tenant_id"] : []);
-      const input = req ? a.fields(req, pf, [...p, "input"], implicit) : [];
+      const tenant = req?.fields.find((f) => implicit.has(f.name));
+      const input = req ? a.fields(req, pf, [...p, "input"], implicit, false, tenant ? 2 : 1) : [];
+      if (tenant && tenant.number !== 1) a.error("field-number", `tenant_id of ${req!.name} is field ${tenant.number}; the generated contract numbers it 1`, pf, tenant.tok, "Make tenant_id field 1");
       if (req) checkParams(fl.params, req.fields.map((x) => x.name).filter((x) => !implicit.has(x)), `flow ${fl.name}`, file, fl.tok, r);
       const top: { allowIf?: { text: string; tok: Tok } } = {};
       a.map.set([...p, "steps"], file, fl.tok);
@@ -701,6 +721,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       });
     }
     for (const q of f.queries) {
+      if (!firstTime("query", q.name, file, q.tok)) continue;
       const r = rpcs.get(q.name);
       if (!r) {
         a.error("missing-rpc", `query ${q.name} has no rpc in ${pf}`, file, q.tok);
@@ -779,6 +800,17 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       }
     }
   }
+  // Messages that are not model fields (query requests, responses, events) are numbered in declaration order by the
+  // generated contract; a source number that differs would make clients built from this file disagree on the wire.
+  const checkOrder = (m: ProtoMessage): void => {
+    if (!a.numbered.has(m)) {
+      m.fields.forEach((f, i) => {
+        if (f.number !== i + 1) a.error("field-number", `${f.name} of ${m.name} is field ${f.number}; the generated contract numbers it ${i + 1}`, pf, f.tok, "Number the fields 1, 2, 3 … in the order they are declared");
+      });
+    }
+    m.messages.forEach(checkOrder);
+  };
+  for (const d of ast.decls) if (d.kind === "message") checkOrder(d.message);
   return ctx;
 }
 
@@ -823,6 +855,11 @@ function buildAggregate(
   domainAggs.delete(m.name);
   const df = d?.file ?? pf;
   const b = d?.block;
+  const entityBlocks = new Set<string>();
+  for (const eb of b?.entities ?? []) {
+    if (entityBlocks.has(eb.name)) a.error("duplicate-name", `entity ${eb.name} is described twice in aggregate ${m.name}`, df, eb.tok, "Put its invariants in one entity block");
+    entityBlocks.add(eb.name);
+  }
   const entities = entityMsgs.map((em, i) => {
     const ep = [...p, "entities", i];
     a.map.set(ep, pf, em.tok);
@@ -833,7 +870,7 @@ function buildAggregate(
       name: em.name,
       ...(em.doc !== undefined ? { description: em.doc } : {}),
       identity: eo.identity,
-      fields: a.fields(em, pf, [...ep, "fields"]),
+      fields: a.fields(em, pf, [...ep, "fields"], undefined, false, 1),
       ...(invariants.length ? { invariants } : {}),
     };
   });
@@ -881,11 +918,7 @@ function buildAggregate(
     name: m.name,
     ...(m.doc !== undefined ? { description: m.doc } : {}),
     identity: o.identity,
-    fields: a.fields(
-      { ...m, fields: m.fields },
-      pf,
-      [...p, "fields"],
-    ),
+    fields: a.fields(m, pf, [...p, "fields"], undefined, false, 1),
     ...(invariants.length ? { invariants } : {}),
     ...(entities.length ? { entities } : {}),
     ...(guards.length ? { state_guards: guards } : {}),
@@ -927,7 +960,7 @@ export function splitToYaml(files: Record<string, string>): { yaml?: string; dia
 /** Parse + semantic validation of the multi-file format (the counterpart of `validateModelText`). */
 export function validateModelFiles(files: Record<string, string>): ValidateResult & { parsed: SplitParseResult } {
   const parsed = parseModelFiles(files);
-  if (!parsed.model || parsed.diagnostics.some((d) => d.severity === "error")) {
+  if (!parsed.model || blocksAnalysis(parsed.diagnostics)) {
     return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false, parsed };
   }
   const analysis = analyzeModel(parsed.model, parsed);

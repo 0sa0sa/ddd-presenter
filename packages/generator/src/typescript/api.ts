@@ -11,9 +11,10 @@ import type { TsLayout, TsPaths } from "./layout.ts";
 import { camel, ident, kebab, pascal, prop, toSnake } from "./names.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { zodSchema } from "./types.ts";
-import { protectedAggregates, readAccessName } from "./security.ts";
-import { contextPlans, hasQueries, inputName, itemName, pageName, protectedQuery, queryClass } from "./queries.ts";
+import { readAccessName } from "./security.ts";
+import { contextPlans, hasQueries, inputName, itemName, pageName, queryClass } from "./queries.ts";
 import type { QueryPlan } from "@ddd/core";
+import { protectedAggregates, protectedQuery } from "../shared.ts";
 
 /** `readonly name?: Pick<Type, "member">;` at `depth`, broken like Prettier breaks long type arguments. */
 function pickLine(c: Code, depth: number, name: string, type: string, member: string): void {
@@ -799,6 +800,12 @@ export function apiQueriesFile(P: TsPaths, Ls: TsLayout[]): TsFile {
       "await queryClient.query(queries.<context>.<aggregate>.detail(id)); // route loader, SSR",
       "queryClient.invalidateQueries({ queryKey: queries.<context>.<aggregate>.all() });",
       "```",
+      ...(P.model.security
+        ? [
+            "",
+            `The keys do not name the caller, so the cache belongs to one signed-in principal: when the token's principal${P.model.security.tenancy ? " or its active tenant" : ""} changes (sign-out, another user${P.model.security.tenancy ? ", switching tenant" : ""}), call \`queryClient.clear()\` so no query serves the previous caller's data.`,
+          ]
+        : []),
     ].join("\n"),
     withQueries,
     queriesCreator,

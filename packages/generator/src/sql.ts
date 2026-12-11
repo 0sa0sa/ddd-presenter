@@ -9,13 +9,15 @@
  * - text order is `COLLATE "C"` in ORDER BY, keyset predicates and indexes: code point order, which the in-memory
  *   readers reproduce exactly;
  * - SELECT lists are driver-neutral: instants as ISO 8601 UTC text with microseconds, dates as `YYYY-MM-DD`,
- *   numerics as text; keys as text (the relevance score as float8 text, which round-trips the float4 exactly);
+ *   numerics as text; cursor keys as text in the same form (the relevance score as float8 text, which round-trips the
+ *   float4 exactly), so a key reads back the same whatever the session's DateStyle and TimeZone;
  * - optional parameters are `($n::t IS NULL OR …)`; the search predicate is a separate statement variant so the
  *   trigram index is used whenever a search runs.
  */
 import type { ColumnIR, ContextAnalysis, ModelIR, QueryPlan, SqlType, TableIR } from "@ddd/core";
 import { MAX_IDENTIFIER_LENGTH, planQuery, tableOf, VERSION_COLUMN } from "@ddd/core";
 import { createHash } from "node:crypto";
+import { quotedProject } from "./output.ts";
 
 /** Words PostgreSQL reserves (as column names they must be quoted). */
 const RESERVED = new Set(
@@ -53,15 +55,23 @@ function orderExpr(c: ColumnIR, qualifier?: string): string {
 /** Driver-neutral SELECT expression of a column (aliased to its name). */
 export function selectExpr(c: ColumnIR): string {
   const n = ident(c.name);
+  return c.sql === "timestamptz" || c.sql === "date" || c.sql === "numeric" ? `${textOf(c)} AS ${n}` : n;
+}
+
+/**
+ * A column as text that reads back the same on any session: instants as ISO 8601 UTC with microseconds, dates as
+ * `YYYY-MM-DD`. Item columns and cursor keys both use it (`::text` of a timestamptz follows the session's DateStyle and
+ * TimeZone, so a key written as DD/MM and read on an MDY session would move).
+ */
+function textOf(c: ColumnIR): string {
+  const n = ident(c.name);
   switch (c.sql) {
     case "timestamptz":
-      return `to_char(${n} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ${n}`;
+      return `to_char(${n} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
     case "date":
-      return `to_char(${n}, 'YYYY-MM-DD') AS ${n}`;
-    case "numeric":
-      return `${n}::text AS ${n}`;
+      return `to_char(${n}, 'YYYY-MM-DD')`;
     default:
-      return n;
+      return `${n}::text`;
   }
 }
 
@@ -143,8 +153,8 @@ export function repositorySql(t: TableIR): RepositorySql {
 /**
  * Statements of a tenant-scoped table (docs/09 §22): the tenant is the first value of every statement and every
  * WHERE starts with it, so isolation never depends on row level security alone. `tenant_id` is inserted once and never
- * updated (an aggregate does not move between tenants). The identity stays the primary key (ids are UUIDs, unique
- * across tenants): an insert whose id another tenant already uses conflicts instead of creating a second row.
+ * updated (an aggregate does not move between tenants). The primary key is (tenant_id, id): identities are unique per
+ * tenant, so an id one tenant uses (a client-chosen sku, say) neither blocks nor reveals the same id in another.
  */
 function tenantRepositorySql(t: TableIR, tenant: ColumnIR): RepositorySql {
   const ref = tableRef(t);
@@ -164,7 +174,7 @@ function tenantRepositorySql(t: TableIR, tenant: ColumnIR): RepositorySql {
       `) VALUES (`,
       ...[...values, "1"].map((v, i, a) => `  ${v}${i < a.length - 1 ? "," : ""}`),
       `)`,
-      `ON CONFLICT (${ident(id.name)}) DO NOTHING`,
+      `ON CONFLICT (${ident(tenant.name)}, ${ident(id.name)}) DO NOTHING`,
       `RETURNING ${VERSION_COLUMN}`,
     ].join("\n"),
     args: all.map((c) => ({ kind: "column", column: c.name }) as SqlArg),
@@ -305,7 +315,7 @@ export function querySql(plan: QueryPlan, v: QueryVariant): SqlStatement {
   }
   const select = [
     ...itemColumns(plan).map(selectExpr),
-    ...keys.map((k, i) => (k.relevance ? `${SCORE}::float8::text AS _k${i}` : `${ident(k.column!.name)}::text AS _k${i}`)),
+    ...keys.map((k, i) => `${k.relevance ? `${SCORE}::float8::text` : textOf(k.column!)} AS _k${i}`),
   ];
   const lines = [list(select, "", "SELECT "), `FROM ${tableRef(plan.table)}`];
   if (join) lines.push(join);
@@ -384,11 +394,11 @@ export function contextDdl(header: string[], context: string, tables: TableIR[],
       out.push(`-- Aggregate ${t.aggregate}${tables.some((x) => x.tenant) ? " (shared by every tenant)" : ""}. version: optimistic locking (incremented by every save).`);
     }
     out.push(`CREATE TABLE IF NOT EXISTS ${tableRef(t)} (`);
-    const cols = [...t.columns.map((c) => columnDdl(c, c === t.identity)), `${VERSION_COLUMN} bigint NOT NULL`];
+    const cols = [...t.columns.map((c) => columnDdl(c, c === t.identity && !t.tenant)), `${VERSION_COLUMN} bigint NOT NULL`];
     if (t.tenant) {
       cols.splice(1, 0, columnDdl(t.tenant, false));
-      // Composite key per tenant: lookups by (tenant_id, id) and same-tenant foreign keys (REFERENCES … (tenant_id, id)).
-      cols.push(`UNIQUE (${ident(t.tenant.name)}, ${ident(t.identity.name)})`);
+      // The key per tenant: lookups by (tenant_id, id) and same-tenant foreign keys (REFERENCES … (tenant_id, id)).
+      cols.push(`PRIMARY KEY (${ident(t.tenant.name)}, ${ident(t.identity.name)})`);
     }
     cols.forEach((c, i) => out.push(`  ${c}${i < cols.length - 1 ? "," : ""}`));
     out.push(");");
@@ -449,7 +459,7 @@ export function contextSqlFile(model: ModelIR, ca: ContextAnalysis): { path: str
   const tables = ca.ir.aggregates.map((a) => tableOf(ca.ir, ca.fieldTypes, a, model.security));
   const plans = queries.map((q) => planQuery(ca.ir, ca.fieldTypes, q, model.security)!);
   const header = [
-    `Generated by DDD Presenter from model "${model.project}". DO NOT EDIT.`,
+    `Generated by DDD Presenter from model ${quotedProject(model.project)}. DO NOT EDIT.`,
     "Regenerate with `ddd generate`.",
     "",
     `Desired PostgreSQL schema (13 or later) of the ${ca.ir.name} context: one table per aggregate and the indexes`,

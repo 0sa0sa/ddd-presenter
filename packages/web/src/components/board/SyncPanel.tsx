@@ -1,4 +1,4 @@
-import { addModelElementsToBoard, applyEdits, compareBoardWithModel, renameOnBoard, SUBDOMAIN_LABEL, type Board, type ModelElementRef, type ModelIR, type SyncKind } from "@ddd/core";
+import { addModelElementsToBoard, applyEdits, compareBoardWithModel, frameOf, renameOnBoard, SUBDOMAIN_LABEL, type Board, type ModelElementRef, type ModelIR, type StaleSticky, type SyncKind } from "@ddd/core";
 import { useMemo } from "react";
 
 const KIND_LABEL: Record<SyncKind, string> = { context: "コンテキスト", aggregate: "集約", command: "コマンド（操作）", event: "イベント", policy: "ポリシー" };
@@ -33,6 +33,14 @@ export function SyncPanel({
     if (r.added.length) onFocus(r.added);
   };
   const byKind = (kind: SyncKind) => cmp.missing.filter((m) => m.kind === kind);
+  /** Where the candidate lives (preferring the stale sticky's own frame): only stickies there are renamed. */
+  const scopeOf = (s: StaleSticky, name: string) => {
+    const item = board.items.find((i) => i.id === s.id);
+    const framed = item && frameOf(board, item)?.codeName;
+    const options = cmp.missing.filter((m) => m.kind === s.kind && m.name === name);
+    const e = options.find((m) => m.context === framed) ?? options[0];
+    return e && { context: e.context, ...(e.kind === "command" && e.aggregate ? { aggregate: e.aggregate } : {}) };
+  };
   const inSync = !cmp.missing.length && !cmp.stale.length && !cmp.unreflected.length && !cmp.subdomains.length;
   const label = (s?: string) => (s ? SUBDOMAIN_LABEL[s as keyof typeof SUBDOMAIN_LABEL].label : "未分類");
 
@@ -59,7 +67,7 @@ export function SyncPanel({
                 {canEdit && (
                   <div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
                     {s.candidates.slice(0, 3).map((c) => (
-                      <button key={c} className="small-button" title={`付箋のモデルでの名前を ${c} に変えます`} onClick={() => onChange(renameOnBoard(board, s.codeName, c, [s.kind]))}>
+                      <button key={c} className="small-button" title={`付箋のモデルでの名前を ${c} に変えます`} onClick={() => onChange(renameOnBoard(board, s.codeName, c, [s.kind], scopeOf(s, c)))}>
                         → {c}
                       </button>
                     ))}

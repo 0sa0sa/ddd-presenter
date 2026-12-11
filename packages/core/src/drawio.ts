@@ -4,12 +4,13 @@
  * Import: a `.drawio` / `.xml` file (plain or compressed pages) or a `.drawio.svg` with the diagram embedded.
  * Shapes become stickies by their fill colour (the usual EventStorming colours are recognised; teams can
  * remap any colour before importing), containers and large empty rectangles become context frames,
- * and edges between stickies become arrows.
- * Export: the board as an uncompressed `.drawio` file that draw.io opens and that imports back unchanged.
+ * and edges between stickies (glued, or ending on one) become arrows.
+ * Export: the board as an uncompressed `.drawio` file that draw.io opens. The board's data rides on `ddd_*`
+ * attributes, so it imports back as the same board except for votes and comments.
  */
 import { deflateSync, Inflate, strFromU8, strToU8 } from "fflate";
-import { STICKY_KINDS, type Board, type BoardConnector, type BoardFrame, type BoardItem, type StickyKind } from "./discovery.ts";
-import { STICKY_FILL } from "./workshop.ts";
+import { drawioFile, xmlAttr as escAttr } from "./text-escape.ts";
+import { isPastTense, STICKY_KINDS, SUBDOMAIN_LABEL, type Board, type BoardConnector, type BoardFrame, type BoardItem, type BoardLane, type StickyKind, type StickyMeta, type Subdomain } from "./discovery.ts";
 
 // ---------------------------------------------------------------------------
 // Minimal XML reading (no DOM: this runs in the browser, the server and tests)
@@ -32,7 +33,7 @@ export function decodeEntities(s: string): string {
     if (k === "apos") return "'";
     if (k === "nbsp") return " ";
     const code = k.startsWith("#x") ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "�";
   });
 }
 
@@ -226,7 +227,7 @@ function inflatePage(data: string, budget: InflateBudget): string {
 // ---------------------------------------------------------------------------
 
 /** What a draw.io shape becomes on the board. */
-export type DrawioTarget = StickyKind | "frame" | "ignore";
+export type DrawioTarget = StickyKind | "frame" | "lane" | "ignore";
 
 export interface DrawioShape {
   id: string;
@@ -239,6 +240,8 @@ export interface DrawioShape {
   fill: string;
   /** Kind decided from the shape itself (actor figure, container, text, image), regardless of colour. */
   shapeKind?: DrawioTarget;
+  /** Board data this tool wrote on export (`ddd_*` attributes of the `<object>` wrapper). */
+  meta?: Record<string, string>;
 }
 
 export interface DrawioEdge {
@@ -360,6 +363,10 @@ interface RawCell {
   source?: string;
   target?: string;
   geo?: { x: number; y: number; w: number; h: number; relative: boolean };
+  /** Loose ends of an edge that is not glued to a shape. */
+  sourcePoint?: { x: number; y: number };
+  targetPoint?: { x: number; y: number };
+  meta: Record<string, string>;
 }
 
 function readPage(name: string, model: XmlNode): DrawioPage {
@@ -373,6 +380,12 @@ function readPage(name: string, model: XmlNode): DrawioPage {
     if (!id) continue;
     const geoNode = cellNode.children.find((c) => c.name === "mxGeometry");
     const num = (v: string | undefined) => (v === undefined || v === "" ? 0 : Number(v) || 0);
+    const point = (as: string) => {
+      const p = geoNode?.children.find((c) => c.name === "mxPoint" && c.attrs.as === as);
+      return p ? { x: num(p.attrs.x), y: num(p.attrs.y) } : undefined;
+    };
+    const meta: Record<string, string> = {};
+    if (n !== cellNode) for (const [k, v] of Object.entries(n.attrs)) if (k.startsWith("ddd_")) meta[k] = v;
     cells.push({
       id,
       value: n === cellNode ? (cellNode.attrs.value ?? "") : (n.attrs.label ?? cellNode.attrs.value ?? ""),
@@ -383,6 +396,9 @@ function readPage(name: string, model: XmlNode): DrawioPage {
       source: cellNode.attrs.source,
       target: cellNode.attrs.target,
       geo: geoNode ? { x: num(geoNode.attrs.x), y: num(geoNode.attrs.y), w: num(geoNode.attrs.width), h: num(geoNode.attrs.height), relative: geoNode.attrs.relative === "1" } : undefined,
+      sourcePoint: point("sourcePoint"),
+      targetPoint: point("targetPoint"),
+      meta,
     });
   }
   const byId = new Map(cells.map((c) => [c.id, c]));
@@ -409,13 +425,17 @@ function readPage(name: string, model: XmlNode): DrawioPage {
     const h = c.geo.h || 60;
     const fill = normalizeColor(s.fillColor ?? (s.swimlane || s.text ? "none" : undefined));
     let shapeKind: DrawioTarget | undefined;
-    if (s.shape === "image" || s.image || s.shape?.startsWith("mxgraph.") && !text) shapeKind = "ignore";
+    const meta = c.meta;
+    if (meta.ddd_kind && Object.hasOwn(STICKY_KINDS, meta.ddd_kind)) shapeKind = meta.ddd_kind as StickyKind;
+    else if (meta.ddd_frame === "1") shapeKind = "frame";
+    else if (meta.ddd_lane === "1") shapeKind = "lane";
+    else if (s.shape === "image" || s.image || s.shape?.startsWith("mxgraph.") && !text) shapeKind = "ignore";
     else if (s.shape === "umlActor" || s.shape === "actor" || s.shape === "mxgraph.basic.person") shapeKind = "actor";
     else if (s.swimlane || s.container === "1" || s.group) shapeKind = s.group && !text ? "ignore" : "frame";
     else if (hasChildren.has(c.id) && w >= 300 && h >= 150) shapeKind = "frame";
     else if (s.text && !text) shapeKind = "ignore";
     else if (!text && fill === "none") shapeKind = "ignore";
-    shapes.push({ id: c.id, text, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), fill, shapeKind });
+    shapes.push({ id: c.id, text, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), fill, shapeKind, ...(Object.keys(meta).length ? { meta } : {}) });
   }
   // Large, unfilled or dashed rectangles that surround other shapes are boundaries (context frames).
   // At most MAX_BOUNDARY_CANDIDATES are checked, so a file of thousands of large rectangles stays linear.
@@ -437,11 +457,28 @@ function readPage(name: string, model: XmlNode): DrawioPage {
     if (list) list.push(l);
     else labelsOf.set(l.parent, [l]);
   }
+  // An end that is not glued attaches to the smallest shape under its point (hand-drawn arrows often stop at the edge).
+  const TOLERANCE = 8;
+  const shapeAt = (p: { x: number; y: number } | undefined, parent: RawCell | undefined): string => {
+    if (!p) return "";
+    const base = parent?.vertex ? abs(parent) : { x: 0, y: 0 };
+    const x = base.x + p.x;
+    const y = base.y + p.y;
+    let best: DrawioShape | undefined;
+    for (const sh of shapes) {
+      if (x < sh.x - TOLERANCE || x > sh.x + sh.w + TOLERANCE || y < sh.y - TOLERANCE || y > sh.y + sh.h + TOLERANCE) continue;
+      if (!best || sh.w * sh.h < best.w * best.h) best = sh;
+    }
+    return best?.id ?? "";
+  };
   const edges: DrawioEdge[] = cells
-    .filter((c) => c.edge && c.source && c.target && vertexIds.has(c.source) && vertexIds.has(c.target) && c.source !== c.target)
+    .filter((c) => c.edge)
     .map((c) => {
       const label = labelText(c.value, c.style.html === "1") || (labelsOf.get(c.id) ?? []).map((l) => labelText(l.value, l.style.html === "1")).find(Boolean) || "";
-      return { id: c.id, source: c.source!, target: c.target!, label };
+      const parent = c.parent ? byId.get(c.parent) : undefined;
+      const source = c.source && vertexIds.has(c.source) ? c.source : c.source ? "" : shapeAt(c.sourcePoint, parent);
+      const target = c.target && vertexIds.has(c.target) ? c.target : c.target ? "" : shapeAt(c.targetPoint, parent);
+      return { id: c.id, source, target, label };
     });
   return { name, shapes, edges, colors: colorGroups(shapes) };
 }
@@ -452,7 +489,7 @@ function readPage(name: string, model: XmlNode): DrawioPage {
 
 /** Reference colours: this tool's palette first (exact round trip), then draw.io's and common EventStorming colours. */
 const REFERENCE: { color: string; kind: StickyKind }[] = [
-  ...(Object.entries(STICKY_FILL) as [StickyKind, string][]).map(([kind, color]) => ({ color, kind })),
+  ...(Object.entries(STICKY_KINDS) as [StickyKind, StickyMeta][]).map(([kind, m]) => ({ color: m.fill, kind })),
   // orange: domain events
   { color: "#ffa500", kind: "event" }, { color: "#ffb570", kind: "event" }, { color: "#fad7ac", kind: "event" }, { color: "#ffcc99", kind: "event" }, { color: "#ff9933", kind: "event" }, { color: "#ffe6cc", kind: "event" },
   // blue: commands
@@ -492,7 +529,7 @@ function kindFromTexts(texts: string[]): StickyKind {
     const s = t.replace(/\s+/g, "");
     const k: StickyKind | undefined = /[?？]$/.test(s)
       ? "hotspot"
-      : /(た|だ|れた|ed)$/i.test(s)
+      : isPastTense(s)
         ? "event"
         : /(する|る|う|く|す|つ|ぬ|む|ぶ|ぐ)$/.test(s)
           ? "command"
@@ -541,6 +578,8 @@ export interface DrawioImport {
 
 export const MAX_IMPORTED_STICKIES = 3000;
 
+const SUBDOMAINS = Object.keys(SUBDOMAIN_LABEL) as Subdomain[];
+
 /**
  * Adds a draw.io page to a board. `mapping` overrides the suggested target per colour.
  * The page is moved so its top-left corner lands at `at` (default: right of the existing content).
@@ -552,24 +591,43 @@ export function drawioToBoard(page: DrawioPage, board: Board, mapping: Record<st
   if (!chosen.length) return { board, counts, ignored: page.shapes.length, droppedEdges: page.edges.length, truncated: false };
 
   // reduce, not Math.min(...list): spreading a very large list overflows the argument limit.
-  const minX = chosen.reduce((m, x) => Math.min(m, x.s.x), Infinity);
-  const minY = chosen.reduce((m, x) => Math.min(m, x.s.y), Infinity);
+  // Lanes span the whole board, so they do not decide where the page lands.
+  const placed = chosen.some((x) => x.t !== "lane") ? chosen.filter((x) => x.t !== "lane") : chosen;
+  const minX = placed.reduce((m, x) => Math.min(m, x.s.x), Infinity);
+  const minY = placed.reduce((m, x) => Math.min(m, x.s.y), Infinity);
   const existing = [...board.items, ...board.frames];
   const origin = at ?? (existing.length ? { x: existing.reduce((m, b) => Math.max(m, b.x + b.w), -Infinity) + 200, y: existing.reduce((m, b) => Math.min(m, b.y), Infinity) } : { x: 0, y: 0 });
   const dx = origin.x - minX;
   const dy = origin.y - minY;
   const suffix = Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 5);
-  const idOf = (drawioId: string, prefix: string) => `${prefix}dio${drawioId.replace(/[^A-Za-z0-9_-]/g, "").slice(-24)}${suffix}`;
+  const used = new Set<string>([...board.items, ...board.frames, ...board.connectors, ...(board.lanes ?? [])].map((x) => x.id));
+  const idOf = (drawioId: string, prefix: string) => {
+    const base = `${prefix}dio${drawioId.replace(/[^A-Za-z0-9_-]/g, "").slice(-24)}${suffix}`;
+    let id = base;
+    for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+    used.add(id);
+    return id;
+  };
 
   const room = Math.max(0, MAX_IMPORTED_STICKIES - board.items.length);
   let truncated = false;
   const items: BoardItem[] = [];
   const frames: BoardFrame[] = [];
+  const lanes: BoardLane[] = [];
   const idMap = new Map<string, string>();
   for (const { s, t } of chosen) {
+    const meta = s.meta ?? {};
+    if (t === "lane") {
+      lanes.push({ id: idOf(s.id, "l"), title: s.text.slice(0, 120), y: s.y + dy, h: Math.max(60, s.h) });
+      continue;
+    }
     if (t === "frame") {
       const id = idOf(s.id, "f");
-      frames.push({ id, title: s.text.slice(0, 120), x: s.x + dx, y: s.y + dy, w: Math.max(120, s.w), h: Math.max(80, s.h) });
+      const subdomain = SUBDOMAINS.find((d) => d === meta.ddd_subdomain);
+      // The exported label shows the subdomain before the title (［コア］…); the frame's title is stored without it.
+      const prefix = subdomain ? `［${SUBDOMAIN_LABEL[subdomain].label}］` : "";
+      const title = prefix && s.text.startsWith(prefix) ? s.text.slice(prefix.length) : s.text;
+      frames.push({ id, title: title.slice(0, 120), x: s.x + dx, y: s.y + dy, w: Math.max(120, s.w), h: Math.max(80, s.h), ...(meta.ddd_code ? { codeName: meta.ddd_code.slice(0, 80) } : {}), ...(subdomain ? { subdomain } : {}) });
       counts.frame = (counts.frame ?? 0) + 1;
       continue;
     }
@@ -580,7 +638,13 @@ export function drawioToBoard(page: DrawioPage, board: Board, mapping: Record<st
     const kind = t as StickyKind;
     const id = idOf(s.id, "s");
     idMap.set(s.id, id);
-    items.push({ id, kind, text: s.text.slice(0, 500), x: s.x + dx, y: s.y + dy, w: Math.max(40, s.w || STICKY_KINDS[kind].w), h: Math.max(30, s.h || STICKY_KINDS[kind].h) });
+    const item: BoardItem = { id, kind, text: s.text.slice(0, 500), x: s.x + dx, y: s.y + dy, w: Math.max(40, s.w || STICKY_KINDS[kind].w), h: Math.max(30, s.h || STICKY_KINDS[kind].h) };
+    if (meta.ddd_code) item.codeName = meta.ddd_code.slice(0, 80);
+    if (meta.ddd_creates === "1" && kind === "command") item.creates = true;
+    if (meta.ddd_pivotal === "1" && kind === "event") item.pivotal = true;
+    if (meta.ddd_resolved === "1" && kind === "hotspot") item.resolved = true;
+    if (meta.ddd_resolution && kind === "hotspot") item.resolution = meta.ddd_resolution.slice(0, 1000);
+    items.push(item);
     counts[kind] = (counts[kind] ?? 0) + 1;
   }
   const connectors: BoardConnector[] = [];
@@ -589,7 +653,7 @@ export function drawioToBoard(page: DrawioPage, board: Board, mapping: Record<st
   for (const e of page.edges) {
     const from = idMap.get(e.source);
     const to = idMap.get(e.target);
-    if (!from || !to || linked.has(`${from}\u0000${to}`)) {
+    if (!from || !to || from === to || linked.has(`${from}\u0000${to}`)) {
       droppedEdges++;
       continue;
     }
@@ -597,7 +661,7 @@ export function drawioToBoard(page: DrawioPage, board: Board, mapping: Record<st
     connectors.push({ id: idOf(e.id, "k"), from, to, ...(e.label ? { label: e.label.slice(0, 120) } : {}) });
   }
   return {
-    board: { ...board, items: [...board.items, ...items], frames: [...board.frames, ...frames], connectors: [...board.connectors, ...connectors] },
+    board: { ...board, items: [...board.items, ...items], frames: [...board.frames, ...frames], connectors: [...board.connectors, ...connectors], ...(lanes.length ? { lanes: [...(board.lanes ?? []), ...lanes] } : {}) },
     counts,
     ignored: page.shapes.length - chosen.length,
     droppedEdges,
@@ -609,40 +673,40 @@ export function drawioToBoard(page: DrawioPage, board: Board, mapping: Record<st
 // Board → .drawio
 // ---------------------------------------------------------------------------
 
-const escAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\n/g, "&#xa;");
-
-/** The board as a draw.io file (one page, uncompressed). Colours follow this tool's palette, so it imports back as-is. */
+/**
+ * The board as a draw.io file (one page, uncompressed). Colours follow this tool's palette; the board's own data
+ * (kind, code name, factory, pivotal, subdomain, resolution, lanes) rides on `ddd_*` attributes of draw.io's
+ * `<object>` wrapper, so a file written here imports back as the same board. Votes and comments are not exported.
+ */
 export function boardToDrawio(board: Board, name = "Board"): string {
-  const cells: string[] = ['<mxCell id="0" />', '<mxCell id="1" parent="0" />'];
+  const cells: string[] = [];
   const geo = (x: number, y: number, w: number, h: number) => `<mxGeometry x="${x}" y="${y}" width="${w}" height="${h}" as="geometry" />`;
+  const shape = (id: string, label: string, meta: Record<string, string | undefined>, style: string, g: string) => {
+    const attrs = Object.entries(meta)
+      .filter(([, v]) => v)
+      .map(([k, v]) => ` ${k}="${escAttr(v!)}"`)
+      .join("");
+    return `<object id="${escAttr(id)}" label="${escAttr(label)}"${attrs}><mxCell style="${style}" vertex="1" parent="1">${g}</mxCell></object>`;
+  };
   const boxes = [...board.items, ...board.frames];
   const minX = boxes.length ? boxes.reduce((m, b) => Math.min(m, b.x), Infinity) - 240 : 0;
   const maxX = boxes.length ? boxes.reduce((m, b) => Math.max(m, b.x + b.w), -Infinity) + 240 : 800;
   for (const l of board.lanes ?? []) {
-    cells.push(`<mxCell id="${escAttr(l.id)}" value="${escAttr(l.title)}" style="rounded=0;whiteSpace=wrap;html=0;fillColor=#eef1f5;strokeColor=#cfd5dd;dashed=1;align=left;verticalAlign=top;spacingLeft=10;fontStyle=1;" vertex="1" parent="1">${geo(minX, l.y, maxX - minX, l.h)}</mxCell>`);
+    cells.push(shape(l.id, l.title, { ddd_lane: "1" }, "rounded=0;whiteSpace=wrap;html=0;fillColor=#eef1f5;strokeColor=#cfd5dd;dashed=1;align=left;verticalAlign=top;spacingLeft=10;fontStyle=1;", geo(minX, l.y, maxX - minX, l.h)));
   }
   for (const f of board.frames) {
-    cells.push(`<mxCell id="${escAttr(f.id)}" value="${escAttr(f.title)}" style="rounded=1;arcSize=2;whiteSpace=wrap;html=0;fillColor=none;strokeColor=#6b7a90;strokeWidth=2;dashed=1;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;fontStyle=1;" vertex="1" parent="1">${geo(f.x, f.y, f.w, f.h)}</mxCell>`);
+    const label = `${f.subdomain ? `［${SUBDOMAIN_LABEL[f.subdomain].label}］` : ""}${f.title}`;
+    cells.push(shape(f.id, label, { ddd_frame: "1", ddd_code: f.codeName, ddd_subdomain: f.subdomain }, "rounded=1;arcSize=2;whiteSpace=wrap;html=0;fillColor=none;strokeColor=#6b7a90;strokeWidth=2;dashed=1;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;fontStyle=1;", geo(f.x, f.y, f.w, f.h)));
   }
   for (const i of board.items) {
     const stroke = i.pivotal ? "strokeColor=#c0392b;strokeWidth=3;" : "strokeColor=none;";
-    cells.push(`<mxCell id="${escAttr(i.id)}" value="${escAttr(i.text)}" style="rounded=0;whiteSpace=wrap;html=0;fillColor=${STICKY_FILL[i.kind]};${stroke}shadow=1;align=left;verticalAlign=top;spacing=8;" vertex="1" parent="1">${geo(i.x, i.y, i.w, i.h)}</mxCell>`);
+    const meta = { ddd_kind: i.kind, ddd_code: i.codeName, ddd_creates: i.creates ? "1" : undefined, ddd_pivotal: i.pivotal ? "1" : undefined, ddd_resolved: i.resolved ? "1" : undefined, ddd_resolution: i.resolution };
+    cells.push(shape(i.id, i.text, meta, `rounded=0;whiteSpace=wrap;html=0;fillColor=${STICKY_KINDS[i.kind].fill};${stroke}shadow=1;align=left;verticalAlign=top;spacing=8;`, geo(i.x, i.y, i.w, i.h)));
   }
   for (const c of board.connectors) {
     cells.push(`<mxCell id="${escAttr(c.id)}" value="${escAttr(c.label ?? "")}" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=0;endArrow=block;endFill=1;strokeColor=#555555;" edge="1" parent="1" source="${escAttr(c.from)}" target="${escAttr(c.to)}"><mxGeometry relative="1" as="geometry" /></mxCell>`);
   }
-  return [
-    `<mxfile host="DDD Presenter" type="device">`,
-    `  <diagram id="ddd-board" name="${escAttr(name)}">`,
-    `    <mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" math="0" shadow="0">`,
-    `      <root>`,
-    ...cells.map((c) => `        ${c}`),
-    `      </root>`,
-    `    </mxGraphModel>`,
-    `  </diagram>`,
-    `</mxfile>`,
-    "",
-  ].join("\n");
+  return drawioFile("ddd-board", name, cells);
 }
 
 /** Encodes a page the way draw.io compresses it (used in tests and for files that want compression). */

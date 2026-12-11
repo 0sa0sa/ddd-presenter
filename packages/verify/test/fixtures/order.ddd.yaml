@@ -1,0 +1,32 @@
+schema_version: 1
+project: order
+generation:
+  package: order
+contexts:
+  - name: O
+    errors:
+      - { name: Bad, code: bad, message: bad }
+    value_objects:
+      - name: Small
+        fields:
+          - { name: v, type: Integer, constraints: { max: 10 } }
+    aggregates:
+      - name: Box
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: n, type: Integer }
+          - { name: s, type: Small, required: false }
+        invariants:
+          - { name: n_le_10, expression: n <= 10, error: Bad }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, n: 0 }
+        operations:
+          - name: go
+            parameters: [{ name: k, type: Integer }]
+            changes: { n: k, s: "Small(v=0)" }
+            emits:
+              - name: Went
+                fields: [id, { name: small, value: "Small(v=k)" }]

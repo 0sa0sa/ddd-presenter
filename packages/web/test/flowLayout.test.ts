@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { flowDiagrams, validateModelText } from "@ddd/core";
-import { SAMPLE_MODEL } from "../../cli/src/sample.ts";
+const SAMPLE_MODEL = await Bun.file(new URL("../../../examples/cleaning-platform/model.ddd.yaml", import.meta.url)).text();
 import { layoutEvents, layoutSequence, textWidth, wrap } from "../src/lib/flowLayout.ts";
 
 const r = validateModelText(SAMPLE_MODEL);

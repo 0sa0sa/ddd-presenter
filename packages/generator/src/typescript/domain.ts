@@ -4,6 +4,7 @@ import { emitExpr, emitNegated, paramRefs, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
 import { ident, prop } from "./names.ts";
 import { tsType, zodSchema } from "./types.ts";
+import { namedDeps, topoSort } from "../shared.ts";
 
 export interface TsFile {
   path: string;
@@ -12,35 +13,6 @@ export interface TsFile {
 
 export function file(L: TsLayout, module: string, doc: string, imp: TsImports, body: string): TsFile {
   return { path: L.file(module), content: assemble(header(L.model), doc, imp, body) };
-}
-
-function topoSort<T extends { name: string }>(items: T[], deps: (t: T) => string[]): T[] {
-  const byName = new Map(items.map((i) => [i.name, i]));
-  const out: T[] = [];
-  const seen = new Set<string>();
-  const visit = (t: T, stack: Set<string>) => {
-    if (seen.has(t.name) || stack.has(t.name)) return;
-    stack.add(t.name);
-    for (const d of deps(t)) {
-      const x = byName.get(d);
-      if (x) visit(x, stack);
-    }
-    seen.add(t.name);
-    out.push(t);
-  };
-  for (const i of items) visit(i, new Set());
-  return out;
-}
-
-function namedDeps(types: Map<string, Type>): string[] {
-  const out: string[] = [];
-  const walk = (t: Type) => {
-    if (t.k === "optional") walk(t.inner);
-    else if (t.k === "list") walk(t.item);
-    else if (t.k === "vo" || t.k === "entity") out.push(t.name);
-  };
-  types.forEach(walk);
-  return out;
 }
 
 /** `key: value`, or the shorthand `key` when the value is a variable of the same name. */

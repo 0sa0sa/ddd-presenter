@@ -1,6 +1,5 @@
 import { architectureMarkdown, deriveArchitecture, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
-import { modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "../output.ts";
-import { GENERATOR_NAME, GENERATOR_VERSION } from "../python/support.ts";
+import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "../output.ts";
 import { apiContexts, apiQueriesFile, clientFile, contextContractFile, contractFile, queriesFile, serverFile } from "./api.ts";
 import { apiTestFile } from "./api-tests.ts";
 import { extensionSignature, portsFile, useCasesFile } from "./application.ts";
@@ -67,18 +66,26 @@ export const TS_SECURITY_DEPENDENCIES = {
 
 /**
  * Keeps the `//#if <flag>` … `//#else` … `//#endif` sections of a template that apply (marker lines are dropped), so
- * one template serves models with and without the flag and the output without it stays byte for byte the same.
+ * one template serves models with and without the flag. Every flag a template names must be in `flags`, and the
+ * markers must nest: a typo would otherwise silently drop a section.
  */
 export function templateSections(source: string, flags: Record<string, boolean>): string {
   const out: string[] = [];
   const stack: boolean[] = [];
-  for (const line of source.split("\n")) {
+  for (const [i, line] of source.split("\n").entries()) {
     const m = /^\s*\/\/#(if|else|endif)\b\s*(\w*)/.exec(line);
-    if (m?.[1] === "if") stack.push(!!flags[m[2]!]);
-    else if (m?.[1] === "else") stack.push(!stack.pop());
-    else if (m?.[1] === "endif") stack.pop();
-    else if (stack.every(Boolean)) out.push(line);
+    if (!m) {
+      if (stack.every(Boolean)) out.push(line);
+      continue;
+    }
+    if (m[1] === "if") {
+      if (!(m[2]! in flags)) throw new Error(`template line ${i + 1}: unknown flag "${m[2]}"`);
+      stack.push(flags[m[2]!]!);
+    } else if (!stack.length) throw new Error(`template line ${i + 1}: //#${m[1]} without //#if`);
+    else if (m[1] === "else") stack.push(!stack.pop());
+    else stack.pop();
   }
+  if (stack.length) throw new Error("template: //#if without //#endif");
   return out.join("\n");
 }
 
@@ -174,9 +181,8 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     // TanStack Query. Shared modules live in generated/api/, each context's contract and queries in generated/<context>/api/.
     const secured = !!model.security;
     const queries = layouts.some(hasQueries);
-    // With queries, query-runtime.ts reuses the client's `send` (exported only then: the file stays byte-identical otherwise).
-    const runtimeSource = templateSections(API_RUNTIME_TS, { security: secured, tenancy: !!model.security?.tenancy });
-    const runtime = queries ? runtimeSource.replace("\nasync function send<", "\nexport async function send<") : runtimeSource;
+    // With queries, query-runtime.ts reuses the client's `send` (exported only then).
+    const runtime = templateSections(API_RUNTIME_TS, { security: secured, tenancy: !!model.security?.tenancy, queries });
     gen(
       P.file(P.apiModule("runtime")),
       template(

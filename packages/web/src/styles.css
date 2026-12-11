@@ -44,7 +44,7 @@
 
   --radius-s: 4px;
   --radius-m: 8px;
-  --font-ui: "Zen Kaku Gothic New", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  --font-ui: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans JP", system-ui, sans-serif;
   --font-code: "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
   color-scheme: light;
 }
@@ -920,14 +920,30 @@ label.field {
   font-size: 11px;
 }
 
-.modal-backdrop {
+dialog.modal-dialog[open] {
   position: fixed;
   inset: 0;
-  background: rgb(10 14 20 / 45%);
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  background: transparent;
   display: grid;
   place-items: center;
-  z-index: 50;
-  padding: 16px;
+  color: inherit;
+}
+dialog.modal-dialog::backdrop {
+  background: rgb(10 14 20 / 45%);
+}
+.modal.ask-dialog {
+  width: min(460px, 100%);
+}
+.ask-form {
+  display: grid;
+  gap: 12px;
 }
 .modal {
   background: var(--surface);
@@ -1099,9 +1115,6 @@ textarea,
   pointer-events: none;
   max-width: 520px;
   margin: auto;
-}
-.sticky-kind-bar {
-  display: none;
 }
 
 /* Sticky notes: one color per EventStorming kind + a glyph and label so color is never the only cue. */
@@ -2521,16 +2534,6 @@ input[aria-invalid="true"] {
 .arch-canvas {
   position: relative;
   min-height: 360px;
-}
-.arch-legend {
-  position: absolute;
-  left: 56px;
-  bottom: 8px;
-  right: 12px;
-  pointer-events: none;
-}
-.arch-legend:empty {
-  display: none;
 }
 .anode {
   border: 1.5px solid;

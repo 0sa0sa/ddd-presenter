@@ -1,7 +1,8 @@
 /**
  * What the Connect layer serves (docs/09 §25), independent of the target language: the procedures (rpcs of the
  * model's protobuf contract) with their request fields, results and pages, the messages and enums they reach, and
- * field numbers exactly as the .proto writer (`protoFiles`, `ddd migrate --split`) numbers them.
+ * field numbers exactly as the .proto writer (`protoFiles`, `ddd migrate --split`) numbers them: a field's `number`,
+ * else its declaration order.
  */
 import {
   enumPrefix,
@@ -126,7 +127,7 @@ export function connectPlan(analysis: Analysis): ConnectPlan {
     for (const uc of ca.ir.useCases.filter(servedOverHttp)) {
       const request: CField[] = [];
       if (uc.authorize?.crossTenant && model.security?.tenancy) request.push({ no: 1, name: "tenant_id", type: { t: "string" }, optional: false });
-      for (const f of uc.input) request.push(field(ca, request.length + 1, f.name, ca.fieldTypes.get(uc.command)?.get(f.name), used));
+      for (const f of uc.input) request.push(field(ca, f.number ?? request.length + 1, f.name, ca.fieldTypes.get(uc.command)?.get(f.name), used));
       const ret = ca.useCases.get(uc.name)?.returnType;
       const inner = ret?.k === "optional" ? ret.inner : ret;
       const result = inner && inner.k !== "null" && inner.k !== "duration" && inner.k !== "event" ? typeOf(ca, inner, used) : undefined;
@@ -156,7 +157,7 @@ export function connectPlan(analysis: Analysis): ConnectPlan {
         changed = true;
         const name = key.slice("message:".length);
         const owner = ca.ir.valueObjects.find((v) => v.name === name) ?? ca.ir.aggregates.find((a) => a.name === name) ?? ca.ir.aggregates.flatMap((a) => a.entities).find((e) => e.name === name);
-        if (owner) messages.push({ name: messageName(ca, name), fields: owner.fields.map((f, i) => field(ca, i + 1, f.name, ca.fieldTypes.get(name)?.get(f.name), used)) });
+        if (owner) messages.push({ name: messageName(ca, name), fields: owner.fields.map((f, i) => field(ca, f.number ?? i + 1, f.name, ca.fieldTypes.get(name)?.get(f.name), used)) });
       }
     }
     for (const e of ca.ir.enums) if (used.has(`enum:${e.name}`)) enums.push({ ca, name: e.name, prefix: enumPrefix(e.name), values: e.values });

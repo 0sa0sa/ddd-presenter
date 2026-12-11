@@ -100,6 +100,8 @@ export function ruleUsage(analysis: Analysis): RuleUsage[] {
             const paths: Path[] = [];
             if (s.kind === "if") paths.push([...s.path, "condition"]);
             if (s.kind === "return") paths.push(s.path);
+            if (s.kind === "let") paths.push([...s.path, "value"]);
+            if (s.kind === "load") paths.push([...s.path, "by"]);
             if (s.kind === "invoke" || s.kind === "create") for (const k of Object.keys(s.args)) paths.push([...s.path, "args", k]);
             for (const p of paths) {
               const e = ca.exprs.get(formatPath(p));

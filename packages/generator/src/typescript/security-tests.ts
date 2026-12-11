@@ -4,7 +4,7 @@
  * signed with the public key), the token bucket with a fake clock, the RateLimit headers, the client's typed errors
  * and the recommended retry policy.
  */
-import { claimType, DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
+import { DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
 import { contextKey } from "./api.ts";
 import { Code, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
@@ -13,18 +13,9 @@ import type { TsLayout } from "./layout.ts";
 import { prop } from "./names.ts";
 import { principalLiteral, testFile } from "./tests.ts";
 import { record } from "./values.ts";
+import { sampleClaim } from "../shared.ts";
 
 const ORIGIN = "http://localhost";
-
-/** A sample claim value of a declared claim type (what the test token carries). */
-function sampleClaim(type: string): unknown {
-  const t = claimType(type);
-  if (t?.k === "list") return ["sample"];
-  if (t?.k === "primitive" && t.name === "UUID") return "00000000-0000-4000-8000-0000000000c1";
-  if (t?.k === "primitive" && t.name === "Integer") return 7;
-  if (t?.k === "primitive" && t.name === "Boolean") return true;
-  return "sample";
-}
 
 /** An object key as Prettier prints it (quotes only where needed). */
 function key(name: string): string {
@@ -166,7 +157,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
   const auth = sec.authentication!;
   const alg = auth.algorithms[0]!;
   const hmac = alg.startsWith("HS");
-  imp.value("jose", "SignJWT");
+  imp.value("jose", "errors", "SignJWT");
   imp.type("jose", "JWTPayload");
   imp.value(L.apiModule("authentication"), "createBearerJwtAuthenticator");
   imp.value(L.security, "Unauthenticated");
@@ -264,6 +255,18 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
       c.line("expect(await authenticate(request())).toBeNull();");
     }, ");");
     c.line();
+    c.doc("A key source that fails (here a JWKS answering 503) is the server's problem: the error propagates (500, `onError`); the token is not called invalid.");
+    c.block('test("a JWKS that cannot be fetched is not an invalid token", async () =>', () => {
+      c.line('const outage = new errors.JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response");');
+      c.block("const unreachable = createBearerJwtAuthenticator(", () => {
+        c.line("getKey: () => Promise.reject(outage),");
+        c.line("issuer: ISSUER,");
+        c.line("audience: AUDIENCE,");
+      }, ");");
+      c.line("const valid = await token();");
+      c.line("expect(await expectRejects(() => unreachable(request(valid)), errors.JOSEError)).toBe(outage);");
+    }, ");");
+    c.line();
     c.doc('Every rejected token is Unauthenticated with `error: "invalid_token"` (401 with that challenge).');
     c.block('test("expired, wrong issuer or audience, tampered or malformed tokens are invalid", async () =>', () => {
       c.line("const now = Math.floor(Date.now() / 1000);");
@@ -340,6 +343,18 @@ function rateLimitTests(L: TsLayout, c: Code, imp: TsImports): void {
       c.line('expect((await limiter.consume(policy, "bob")).allowed).toBe(true);');
       c.line("now += 5_000;");
       c.line('expect((await limiter.consume(policy, "alice")).allowed).toBe(true);');
+    }, ");");
+    c.line();
+    c.doc("The in-memory store keeps at most `maxKeys` buckets: past that the least recently used one is dropped (that caller starts again with a full bucket), so many distinct callers cannot grow memory without bound.");
+    c.block('test("the in-memory store is bounded by maxKeys (least recently used out)", () =>', () => {
+      c.line("const store = new InMemoryRateLimitStore({ maxKeys: 10 });");
+      c.line('store.consume("alice", policy, 0);');
+      c.line('expect(store.consume("alice", policy, 0).remaining).toBe(0);');
+      c.line('for (let i = 0; i < 9; i++) store.consume("caller-" + String(i), policy, 0);');
+      c.line('expect(store.consume("alice", policy, 0).allowed).toBe(false);');
+      c.line('for (let i = 0; i < 100; i++) store.consume("other-" + String(i), policy, 0);');
+      c.line("expect(store.size).toBe(10);");
+      c.line('expect(store.consume("alice", policy, 0).allowed).toBe(true);');
     }, ");");
     c.line();
     c.doc("draft-ietf-httpapi-ratelimit-headers: `RateLimit-Policy` (quota q, window w) and `RateLimit` (remaining r, seconds t); Retry-After on refusal.");

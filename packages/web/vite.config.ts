@@ -7,5 +7,5 @@ export default defineConfig({
     port: 5173,
     proxy: { "/api": { target: process.env.DDD_API ?? `http://localhost:${process.env.DDD_PORT ?? 4870}`, changeOrigin: false } },
   },
-  build: { outDir: "dist", sourcemap: true, chunkSizeWarningLimit: 1500 },
+  build: { outDir: "dist", sourcemap: true, chunkSizeWarningLimit: 650 },
 });

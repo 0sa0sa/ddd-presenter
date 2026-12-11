@@ -21,9 +21,9 @@ import {
   type UseCaseIR,
   type UseCaseScenarioIR,
 } from "./ir.ts";
+import { SNAKE } from "./names.ts";
 import { closest, T, type Type } from "./types.ts";
 
-const SNAKE = /^[a-z][a-z0-9_]*$/;
 /** Members of every principal; claims cannot use these names. */
 export const PRINCIPAL_BUILTIN_MEMBERS = ["id", "roles"] as const;
 /** Names the generated security modules define next to the model's types (reserved once `security` is declared). */

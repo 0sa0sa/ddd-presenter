@@ -6,19 +6,28 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from io import BytesIO
 from typing import Any, NamedTuple
+
+from pydantic import BaseModel
 
 from cleaning_platform.generated._connect import (
     CONNECT_STATUS,
     Field,
     Type,
+    WsgiApp,
+    connect_app,
     decode_message,
     encode_message,
     message_from_python,
     message_to_python,
 )
 from cleaning_platform.generated.connect import MESSAGES, PROCEDURES, create_connect_app
+from cleaning_platform.generated.rate_limit import InMemoryRateLimitStore, RateLimiter
+from cleaning_platform.generated.security import RATE_LIMITS, TenantMismatch, Unauthenticated
+
+BASE_PATH = "/api"
 
 
 class Reply(NamedTuple):
@@ -28,17 +37,28 @@ class Reply(NamedTuple):
 
 
 def call(
-    path: str, body: bytes = b"{}", content_type: str = "application/json", method: str = "POST"
+    path: str,
+    body: bytes = b"{}",
+    content_type: str = "application/json",
+    method: str = "POST",
+    *,
+    app: WsgiApp | None = None,
+    length: str | None = None,
+    query: str = "",
+    authorization: str | None = None,
 ) -> Reply:
-    """Runs one request through the WSGI application with nothing wired."""
-    app = create_connect_app({})
+    """Runs one request through the WSGI application (by default one with nothing wired)."""
     environ: dict[str, Any] = {
         "REQUEST_METHOD": method,
-        "PATH_INFO": "/api" + path,
+        "PATH_INFO": BASE_PATH + path,
         "CONTENT_TYPE": content_type,
-        "CONTENT_LENGTH": str(len(body)),
+        "CONTENT_LENGTH": str(len(body)) if length is None else length,
+        "QUERY_STRING": query,
+        "REMOTE_ADDR": "192.0.2.1",
         "wsgi.input": BytesIO(body),
     }
+    if authorization is not None:
+        environ["HTTP_AUTHORIZATION"] = authorization
     status: list[str] = []
     headers: dict[str, str] = {}
 
@@ -46,8 +66,29 @@ def call(
         status.append(line)
         headers.update(pairs)
 
-    out = b"".join(app(environ, start))
+    out = b"".join((app or create_connect_app({}))(environ, start))
     return Reply(int(status[0].split()[0]), headers, out)
+
+
+class Raises:
+    """A service that raises `error`: the request got as far as the use case or query."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def execute(self, *args: Any) -> Any:
+        raise self.error
+
+
+def serving(error: Exception | None = None, **options: Any) -> WsgiApp:
+    """The application with every procedure served by `Raises(error)`."""
+    reached = error or AssertionError("the request reached the service")
+    services = {procedure.service: Raises(reached) for procedure in PROCEDURES.values()}
+    return create_connect_app(services, **options)
+
+
+def codes(*replies: Reply) -> list[tuple[int, str]]:
+    return [(reply.status, json.loads(reply.body)["code"]) for reply in replies]
 
 
 def sample(fields: tuple[Field, ...], depth: int = 0) -> dict[str, object]:
@@ -107,3 +148,101 @@ def test_unknown_procedures_other_codecs_and_unwired_services() -> None:
         assert headers["Content-Type"] == "application/json"
         code = json.loads(body)["code"]
         assert CONNECT_STATUS[code] == status
+
+
+def test_malformed_requests_answer_invalid_argument() -> None:
+    """Bytes that are not the message (bad JSON, UTF-8 or base64, a bad Content-Length) are the
+    caller's mistake: 400, never 500.
+    """
+    app = serving()
+    replies = [
+        call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", b"{not json", app=app),
+        call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", b"[]", app=app),
+        call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", app=app, length="abc"),
+        call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", app=app, length="-1"),
+        call(
+            "/cleaning_staff.v1.CleaningStaffService/AcceptInvitation",
+            bytes([10, 1, 0xFF]),
+            "application/proto",
+            app=app,
+        ),
+        call(
+            "/cleaning_staff.v1.CleaningStaffService/SearchInvitations",
+            method="GET",
+            query="encoding=json&base64=1&message=a",
+            app=app,
+        ),
+        call(
+            "/cleaning_staff.v1.CleaningStaffService/SearchInvitations",
+            method="GET",
+            query="encoding=json&message=%7Bnot",
+            app=app,
+        ),
+    ]
+    assert codes(*replies) == [(400, "invalid_argument")] * len(replies)
+
+
+def test_an_oversized_body_answers_resource_exhausted_before_it_is_read() -> None:
+    app = serving(max_body_bytes=16)
+    too_long = call(
+        "/cleaning_staff.v1.CleaningStaffService/IssueInvitation",
+        b"{" + b" " * 16 + b"}",
+        app=app,
+    )
+    claimed = call(
+        "/cleaning_staff.v1.CleaningStaffService/IssueInvitation",
+        app=app,
+        length=str(1 << 40),
+    )
+    assert codes(too_long, claimed) == [(429, "resource_exhausted")] * 2
+
+
+def reject(authorization: str | None) -> None:
+    """An authenticator that rejects every token."""
+    raise Unauthenticated("The token is invalid", error="invalid_token")
+
+
+def test_a_rejected_token_answers_401_with_the_challenge_before_the_body_is_read() -> None:
+    """RFC 6750 §3: `WWW-Authenticate: Bearer error="invalid_token"`; the body is not decoded for an
+    unauthenticated caller.
+    """
+    reply = call(
+        "/cleaning_staff.v1.CleaningStaffService/IssueInvitation",
+        b"{not json",
+        app=serving(authenticate=reject),
+        authorization="Bearer x",
+    )
+    assert codes(reply) == [(401, "unauthenticated")]
+    assert reply.headers["WWW-Authenticate"] == 'Bearer error="invalid_token"'
+
+
+def test_failed_authentications_use_up_the_client_ip_bucket() -> None:
+    """Guessing tokens is rate limited: each rejected token takes a token of the caller's IP
+    bucket.
+    """
+    path = "/cleaning_staff.v1.CleaningStaffService/IssueInvitation"
+    limit = RATE_LIMITS[PROCEDURES[path].service]
+    limiter = RateLimiter(InMemoryRateLimitStore(), clock=lambda: 0.0)
+    app = serving(authenticate=reject, rate_limiter=limiter)
+    statuses = [
+        call(path, app=app, authorization="Bearer x").status for _ in range(limit.requests + 1)
+    ]
+    assert statuses == [401] * limit.requests + [429]
+
+
+class AnyMessage(BaseModel):
+    """Accepts every request message, so a request reaches its service."""
+
+
+def test_tenant_mismatch_is_an_internal_error_and_is_reported() -> None:
+    """A repository refusing another tenant's data is a programming error (docs/09 §22): 500,
+    reported, never 403.
+    """
+    reported: list[Exception] = []
+    procedures = {path: replace(p, input=AnyMessage) for path, p in PROCEDURES.items()}
+    services = {p.service: Raises(TenantMismatch()) for p in PROCEDURES.values()}
+    app = connect_app(procedures, MESSAGES, services, base_path=BASE_PATH, on_error=reported.append)
+    assert codes(call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", app=app)) == [
+        (500, "internal")
+    ]
+    assert [type(error) for error in reported] == [TenantMismatch]

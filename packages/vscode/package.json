@@ -101,6 +101,7 @@
     "vscode-languageclient": "^10.1.2"
   },
   "devDependencies": {
+    "@ddd/lsp": "workspace:*",
     "@types/vscode": "1.85.0"
   }
 }

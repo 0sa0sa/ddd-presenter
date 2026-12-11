@@ -6,11 +6,12 @@ export interface ModelDraft {
   savedAt: string;
 }
 
-const key = (projectId: string) => `ddd.draft.${projectId}`;
+/** Per user as well as per project: one person's unsaved edits are never offered to, or saved by, another. */
+const key = (user: string, projectId: string) => `ddd.draft.${user}.${projectId}`;
 
-export function readDraft(projectId: string, storage: Pick<Storage, "getItem"> = localStorage): ModelDraft | undefined {
+export function readDraft(user: string, projectId: string, storage: Pick<Storage, "getItem"> = localStorage): ModelDraft | undefined {
   try {
-    const raw = storage.getItem(key(projectId));
+    const raw = storage.getItem(key(user, projectId));
     if (!raw) return undefined;
     const d = JSON.parse(raw) as ModelDraft;
     return typeof d.yaml === "string" && typeof d.baseVersion === "number" ? d : undefined;
@@ -19,17 +20,17 @@ export function readDraft(projectId: string, storage: Pick<Storage, "getItem"> =
   }
 }
 
-export function writeDraft(projectId: string, draft: ModelDraft, storage: Pick<Storage, "setItem"> = localStorage): void {
+export function writeDraft(user: string, projectId: string, draft: ModelDraft, storage: Pick<Storage, "setItem"> = localStorage): void {
   try {
-    storage.setItem(key(projectId), JSON.stringify(draft));
+    storage.setItem(key(user, projectId), JSON.stringify(draft));
   } catch {
     // Storage full or blocked (private mode): the in-page draft still exists until the page is left.
   }
 }
 
-export function clearDraft(projectId: string, storage: Pick<Storage, "removeItem"> = localStorage): void {
+export function clearDraft(user: string, projectId: string, storage: Pick<Storage, "removeItem"> = localStorage): void {
   try {
-    storage.removeItem(key(projectId));
+    storage.removeItem(key(user, projectId));
   } catch {
     // Nothing to clear.
   }

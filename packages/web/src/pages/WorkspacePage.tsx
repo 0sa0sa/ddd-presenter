@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, describeError, type AiProvider, type AiProviderId, type AuditEntry, type Me, type Member, type ProjectSummary, type Role } from "../api.ts";
 import { href, navigate } from "../App.tsx";
 import { TopBar } from "../components/TopBar.tsx";
+import { askConfirm } from "../components/Modal.tsx";
 
 const ROLE_HELP: Record<Role, string> = {
   owner: "メンバー管理・削除・監査ログの閲覧",
@@ -222,7 +223,7 @@ function Projects({ ws, role }: { ws: string; role: Role }) {
   };
 
   const remove = async (p: ProjectSummary) => {
-    if (!confirm(`「${p.name}」を削除します。モデルの全バージョンと図の配置も消え、元に戻せません。先にエクスポートしておくことをおすすめします。`)) return;
+    if (!(await askConfirm(`「${p.name}」を削除します。モデルの全バージョンと図の配置も消え、元に戻せません。先にエクスポートしておくことをおすすめします。`))) return;
     try {
       await api.deleteProject(p.id);
     } catch (e) {

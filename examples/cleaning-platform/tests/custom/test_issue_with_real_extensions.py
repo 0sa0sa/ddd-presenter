@@ -16,7 +16,6 @@ from cleaning_platform.generated.cleaning_staff.testing import (
     CapturingEventPublisher,
     FakeUnitOfWork,
     FixedClock,
-    InMemoryCleaningStaffInvitationRepository,
     SequentialIds,
 )
 from cleaning_platform.generated.security import Principal, TenantId
@@ -31,14 +30,12 @@ ADMIN = Principal(
 
 
 def make_use_case(blocked: frozenset[str]) -> IssueInvitationUseCase:
-    uow = FakeUnitOfWork()
     return IssueInvitationUseCase(
-        cleaning_staff_invitation_repository=InMemoryCleaningStaffInvitationRepository(uow),
+        unit_of_work=FakeUnitOfWork(),
         clock=FixedClock(datetime.fromisoformat("2026-01-01T10:00:00+00:00")),
         ids=SequentialIds([UUID(int=1)]),
         extensions=CleaningStaffExtensions(blocked_domains=blocked),
         event_publisher=CapturingEventPublisher(),
-        unit_of_work=uow,
     )
 
 

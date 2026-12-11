@@ -25,7 +25,6 @@ from cleaning_platform.generated.cleaning_staff.testing import (
     CapturingEventPublisher,
     FakeUnitOfWork,
     FixedClock,
-    InMemoryCleaningStaffInvitationRepository,
 )
 from cleaning_platform.generated.security import NotAuthorized, Principal, TenantId, Unauthenticated
 
@@ -40,7 +39,7 @@ def test_pending_invitation_is_accepted() -> None:
     "2026-01-02T10:00:00+00:00"}}]; emits InvitationAccepted
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
+    cleaning_staff_invitation_repository = unit_of_work.cleaning_staff_invitation_repository
     cleaning_staff_invitation_repository.seed(
         CleaningStaffInvitation(
             tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
@@ -54,10 +53,9 @@ def test_pending_invitation_is_accepted() -> None:
     clock = FixedClock(datetime.fromisoformat("2026-01-02T10:00:00+00:00"))
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     principal = Principal(
@@ -95,7 +93,7 @@ def test_expired_invitation_is_rejected() -> None:
     "00000000-0000-0000-0000-000000000001", "fields": {"status": "pending"}}]; emits nothing
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
+    cleaning_staff_invitation_repository = unit_of_work.cleaning_staff_invitation_repository
     cleaning_staff_invitation_repository.seed(
         CleaningStaffInvitation(
             tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
@@ -109,10 +107,9 @@ def test_expired_invitation_is_rejected() -> None:
     clock = FixedClock(datetime.fromisoformat("2026-01-08T10:00:00+00:00"))
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     principal = Principal(
@@ -142,14 +139,12 @@ def test_unknown_invitation_is_not_found() -> None:
     Then: raises InvitationNotFound; emits nothing
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
     clock = FixedClock(datetime.fromisoformat("2026-01-02T10:00:00+00:00"))
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000099"))
     principal = Principal(
@@ -174,7 +169,7 @@ def test_another_candidate_cannot_accept() -> None:
     "00000000-0000-0000-0000-000000000001", "fields": {"status": "pending"}}]; emits nothing
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
+    cleaning_staff_invitation_repository = unit_of_work.cleaning_staff_invitation_repository
     cleaning_staff_invitation_repository.seed(
         CleaningStaffInvitation(
             tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
@@ -188,10 +183,9 @@ def test_another_candidate_cannot_accept() -> None:
     clock = FixedClock(datetime.fromisoformat("2026-01-02T10:00:00+00:00"))
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=clock,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     principal = Principal(
@@ -212,35 +206,24 @@ def test_another_candidate_cannot_accept() -> None:
     assert [type(event).__name__ for event in event_publisher.published] == []
 
 
-class _UntouchedCleaningStaffInvitationRepository:
-    """A CleaningStaffInvitationRepository that fails the test when it is used: authorization comes
-    first.
-    """
-
-    def get(self, tenant: TenantId, id: UUID) -> NoReturn:
-        raise AssertionError("loaded before authorization")
-
-    def save(self, tenant: TenantId, aggregate: CleaningStaffInvitation) -> NoReturn:
-        raise AssertionError("saved before authorization")
+def _unopened_unit_of_work() -> NoReturn:
+    raise AssertionError("unit of work opened before authorization")
 
 
 def test_authorization_anonymous_is_unauthenticated() -> None:
     """Without a principal accept_invitation raises Unauthenticated before it touches a
     repository.
     """
-    unit_of_work = FakeUnitOfWork()
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
+        unit_of_work=_unopened_unit_of_work,
         clock=FixedClock(datetime.fromisoformat("1970-01-01T00:00:00+00:00")),
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     with pytest.raises(Unauthenticated) as raised:
         use_case.execute(command, None)
     assert raised.value.details == {"action": "accept_invitation"}
-    assert not unit_of_work.committed
     assert event_publisher.published == []
 
 
@@ -248,20 +231,17 @@ def test_authorization_without_tenant_is_unauthenticated() -> None:
     """A principal whose token names no tenant (and so holds no tenant role) cannot act on tenant
     data: accept_invitation raises Unauthenticated (missing_tenant) before it touches a repository.
     """
-    unit_of_work = FakeUnitOfWork()
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
+        unit_of_work=_unopened_unit_of_work,
         clock=FixedClock(datetime.fromisoformat("1970-01-01T00:00:00+00:00")),
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     principal = Principal(id="test-principal", roles=("candidate",))
     with pytest.raises(Unauthenticated) as raised:
         use_case.execute(command, principal)
     assert raised.value.details == {"action": "accept_invitation", "error": "missing_tenant"}
-    assert not unit_of_work.committed
     assert event_publisher.published == []
 
 
@@ -269,13 +249,11 @@ def test_authorization_missing_role_or_permission_is_refused() -> None:
     """A principal with only the other roles (admin, staff) lacks invitation.accept:
     accept_invitation raises NotAuthorized naming the requirement, before it touches a repository.
     """
-    unit_of_work = FakeUnitOfWork()
     event_publisher = CapturingEventPublisher()
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=_UntouchedCleaningStaffInvitationRepository(),
+        unit_of_work=_unopened_unit_of_work,
         clock=FixedClock(datetime.fromisoformat("1970-01-01T00:00:00+00:00")),
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     principal = Principal(
@@ -289,7 +267,6 @@ def test_authorization_missing_role_or_permission_is_refused() -> None:
         "action": "accept_invitation",
         "required_permissions": ["invitation.accept"],
     }
-    assert not unit_of_work.committed
     assert event_publisher.published == []
 
 
@@ -299,7 +276,7 @@ def test_tenancy_another_tenants_cleaning_staff_invitation_is_not_found() -> Non
     (InvitationNotFound), and nothing is committed.
     """
     unit_of_work = FakeUnitOfWork()
-    cleaning_staff_invitation_repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
+    cleaning_staff_invitation_repository = unit_of_work.cleaning_staff_invitation_repository
     cleaning_staff_invitation_repository.seed(
         CleaningStaffInvitation(
             tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
@@ -311,10 +288,9 @@ def test_tenancy_another_tenants_cleaning_staff_invitation_is_not_found() -> Non
         )
     )
     use_case = AcceptInvitationUseCase(
-        cleaning_staff_invitation_repository=cleaning_staff_invitation_repository,
+        unit_of_work=unit_of_work,
         clock=FixedClock(datetime.fromisoformat("2026-01-02T10:00:00+00:00")),
         event_publisher=CapturingEventPublisher(),
-        unit_of_work=unit_of_work,
     )
     command = AcceptInvitation(invitation_id=UUID("00000000-0000-0000-0000-000000000001"))
     principal = Principal(

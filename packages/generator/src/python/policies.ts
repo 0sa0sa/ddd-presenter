@@ -1,7 +1,8 @@
-import { DEFAULT_TENANT_IDS, eventIsTenantScoped, formatPath, type Analysis, type PolicyInfo, type PolicyIR, type RelationshipIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { DEFAULT_TENANT_IDS, eventIsTenantScoped, type Analysis, type PolicyInfo, type PolicyIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, emitExpr, Imports, pascal, pyString, pyValue, toSnake, type ValueContext } from "./support.ts";
+import { describeRelationship, policyArgExpr, resolvedPolicies, type ResolvedPolicy, sampleValue } from "../shared.ts";
 
 /**
  * Policies (event → use case reactions) of one context:
@@ -10,24 +11,10 @@ import { assertEquals, Code, emitExpr, Imports, pascal, pyString, pyValue, toSna
  * - tests/generated/test_<context>_policies.py: each policy maps its event onto the use case input.
  */
 
-interface Resolved {
-  policy: PolicyIR;
-  info: PolicyInfo;
-  useCase: UseCaseIR;
-}
-
-function resolved(L: Layout): Resolved[] {
-  return L.ca.ir.policies.flatMap((policy) => {
-    const info = L.ca.policies.get(policy.name);
-    const useCase = L.ca.ir.useCases.find((u) => u.name === policy.run);
-    return info && useCase ? [{ policy, info, useCase }] : [];
-  });
-}
-
 export const policyClass = (p: PolicyIR) => `${pascal(p.name)}Policy`;
 const runnerClass = (uc: UseCaseIR) => `${pascal(uc.name)}Runner`;
 const translatorProtocol = (upstream: string) => `${upstream}Translator`;
-const isAcl = (r: Resolved) => r.info.crossContext && r.info.relationship?.pattern === "anticorruption_layer";
+const isAcl = (r: ResolvedPolicy) => r.info.crossContext && r.info.relationship?.pattern === "anticorruption_layer";
 
 /** Python reference to the consumed event class; upstream events are imported as a module alias (no name clashes). */
 function eventClass(L: Layout, info: PolicyInfo, imp: Imports): string {
@@ -42,7 +29,7 @@ function eventClass(L: Layout, info: PolicyInfo, imp: Imports): string {
 }
 
 /** Constructor keywords of a policy handler, in a stable order (shared with the tests). */
-function deps(r: Resolved): { name: string; type: string }[] {
+function deps(r: ResolvedPolicy): { name: string; type: string }[] {
   const out = [{ name: "use_case", type: runnerClass(r.useCase) }];
   if (r.info.usesClock) out.push({ name: "clock", type: "Clock" });
   if (r.info.usesIds) out.push({ name: "ids", type: "IdGenerator" });
@@ -50,28 +37,17 @@ function deps(r: Resolved): { name: string; type: string }[] {
   return out;
 }
 
-function argExpr(L: Layout, p: PolicyIR, input: string): TExpr {
-  const e = L.ca.exprs.get(formatPath([...p.path, "args", input]));
-  if (!e) throw new Error(`missing typed policy argument ${p.name}.${input}`);
-  return e;
-}
-
 /** `Command(a=event.x, b=self._clock.now())` built from the policy's args (inputs without an arg keep their default). */
-function commandCall(L: Layout, r: Resolved, imp: Imports): string {
+function commandCall(L: Layout, r: ResolvedPolicy, imp: Imports): string {
   imp.from(L.mod("commands"), r.useCase.command);
   const args = r.useCase.input
     .filter((f) => r.policy.args[f.name] !== undefined)
-    .map((f) => `${f.name}=${emitExpr(argExpr(L, r.policy, f.name), L.exprCtx(imp, "self", { ports: { clock: "self._clock", ids: "self._ids", extensions: "self._extensions" } }))}`);
+    .map((f) => `${f.name}=${emitExpr(policyArgExpr(L, r.policy, f.name), L.exprCtx(imp, "self", { ports: { clock: "self._clock", ids: "self._ids", extensions: "self._extensions" } }))}`);
   return `${r.useCase.command}(${args.join(", ")})`;
 }
 
-function describeRelationship(rel: RelationshipIR | undefined, info: PolicyInfo): string {
-  if (!info.crossContext) return "this context";
-  return `${info.event.context}, ${rel?.pattern ?? "customer_supplier"}`;
-}
-
 export function policiesFile(L: Layout): PyFile | undefined {
-  const all = resolved(L);
+  const all = resolvedPolicies(L);
   if (!all.length) return undefined;
   const mod = L.policies;
   const imp = new ModuleImports(mod);
@@ -200,7 +176,7 @@ export function policiesFile(L: Layout): PyFile | undefined {
 
 /** Customer-owned implementation of the anticorruption layers, created once. */
 export function translatorScaffolds(L: Layout): PyFile | undefined {
-  const acl = resolved(L).filter(isAcl);
+  const acl = resolvedPolicies(L).filter(isAcl);
   if (!acl.length) return undefined;
   const imp = new ModuleImports("__scaffold__");
   const c = new Code();
@@ -241,44 +217,6 @@ export function translatorScaffolds(L: Layout): PyFile | undefined {
 const SAMPLE_ID = "00000000-0000-0000-0000-00000000e001";
 const SAMPLE_NOW = "2026-01-01T10:00:00+00:00";
 
-/** A literal sample for an event field (events carry values only, so no entities/aggregates occur here). */
-function sampleValue(t: Type, name: string, fieldTypes: (owner: string) => Map<string, Type>, enumValues: (e: string) => string[], depth = 0): unknown {
-  if (t.k === "optional") return sampleValue(t.inner, name, fieldTypes, enumValues, depth);
-  switch (t.k) {
-    case "primitive":
-      switch (t.name) {
-        case "String":
-          return name.includes("email") ? "user@example.com" : `sample ${name}`;
-        case "Integer":
-          return 1;
-        case "Decimal":
-          return "1.00";
-        case "Boolean":
-          return true;
-        case "UUID":
-          return "00000000-0000-0000-0000-0000000000e1";
-        case "DateTime":
-          return "2026-01-02T09:00:00+00:00";
-        case "Date":
-          return "2026-01-02";
-      }
-      break;
-    case "ref":
-      return "00000000-0000-0000-0000-0000000000e2";
-    case "enum":
-      return enumValues(t.name)[0];
-    case "list":
-      return depth > 2 ? [] : [sampleValue(t.item, name, fieldTypes, enumValues, depth + 1)];
-    case "vo":
-    case "entity": {
-      const out: Record<string, unknown> = {};
-      for (const [k, ft] of fieldTypes(t.name)) if (ft.k !== "optional" || depth < 2) out[k] = sampleValue(ft, `${name}.${k}`, fieldTypes, enumValues, depth + 1);
-      return out;
-    }
-  }
-  return null;
-}
-
 /**
  * Python literal for a sample value. Value objects are built with `model_construct` so the samples never trip
  * their constraints: the test is about the mapping, not about the upstream's rules.
@@ -303,7 +241,7 @@ function samplePy(v: unknown, t: Type, vctx: ValueContext, typeModule: (kind: "v
 }
 
 export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefined {
-  const all = resolved(L);
+  const all = resolvedPolicies(L);
   if (!all.length) return undefined;
   const imp = new Imports();
   imp.from("__future__", "annotations");
@@ -346,7 +284,7 @@ export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefine
   }
 
   /** Lines that build the policy (with its test doubles) under `var`, and the sample event under `event_var`. */
-  const arrange = (r: Resolved, suffix: string): { lines: string[]; event: string; asserts: string[] } => {
+  const arrange = (r: ResolvedPolicy, suffix: string): { lines: string[]; event: string; asserts: string[] } => {
     const lines: string[] = [];
     const up = analysis.contexts.get(r.info.event.context)!;
     const upL = { typeModule: (kind: "vo" | "entity" | "enum", _name: string) => `${L.eventsOf(r.info.event.context).replace(/\.events$/, "")}.${kind === "vo" ? "value_objects" : kind === "enum" ? "enums" : "entities"}` };
@@ -369,7 +307,7 @@ export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefine
     if (r.info.usesIds) {
       imp.from(L.testing, "SequentialIds");
       imp.from("uuid", "UUID");
-      const n = r.useCase.input.filter((f) => r.policy.args[f.name] !== undefined && argExpr(L, r.policy, f.name).t === "port").length || 1;
+      const n = r.useCase.input.filter((f) => r.policy.args[f.name] !== undefined && policyArgExpr(L, r.policy, f.name).t === "port").length || 1;
       for (let i = 0; i < n; i++) ids.push(SAMPLE_ID.slice(0, -1) + String(i + 1));
       lines.push(`ids${suffix} = SequentialIds([${ids.map((id) => `UUID(${pyString(id)})`).join(", ")}])`);
       kw.push(`ids=ids${suffix}`);
@@ -395,7 +333,7 @@ export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefine
     let idIndex = 0;
     for (const f of r.useCase.input) {
       if (r.policy.args[f.name] === undefined) continue;
-      const e = argExpr(L, r.policy, f.name);
+      const e = policyArgExpr(L, r.policy, f.name);
       let expected: string;
       if (e.t === "field" || (e.t === "local" && e.name === "event")) {
         const segs: string[] = [];
@@ -468,7 +406,7 @@ export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefine
   };
 }
 
-function runnersSharing(all: Resolved[], r: Resolved): string | undefined {
+function runnersSharing(all: ResolvedPolicy[], r: ResolvedPolicy): string | undefined {
   const n = all.filter((x) => x.info.event.context === r.info.event.context && x.info.event.name === r.info.event.name).length;
   return n > 1 ? `every ${r.info.event.name} sample reaches this policy` : undefined;
 }

@@ -17,12 +17,13 @@ import re
 import struct
 import time
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Generic, Protocol, TypeAlias, TypeVar
+from types import TracebackType
+from typing import Any, Generic, Protocol, Self, TypeAlias, TypeVar
 from uuid import UUID
 
 from cleaning_platform.generated._runtime import DomainError
@@ -45,10 +46,12 @@ __all__ = [
     "QuerySpec",
     "QueryStatements",
     "SearchSpec",
+    "SqlConnect",
     "SqlConnection",
     "SqlCursor",
     "SqlStatement",
     "SqlTransactions",
+    "SqlUnitOfWork",
     "TableMapping",
     "active_keys",
     "query_fingerprint",
@@ -195,8 +198,7 @@ class QueryRequest:
     search: str | None
     after: tuple[CursorKey, ...] | None
     limit: int
-    scope: Mapping[str, object] | None = None
-    tenant: object = None
+    scope: QueryScope | None = None
 
 
 T = TypeVar("T")
@@ -291,12 +293,9 @@ def run_query(
         after = codec.decode(cursor, fingerprint)
         if len(after) != len(active_keys(spec, searching)):
             raise InvalidCursor(reason="mismatch")
-    values = None if scope is None else scope.values
-    tenant = None if scope is None else scope.tenant
-    request = QueryRequest(
-        params=params, search=searching, after=after, limit=size, scope=values, tenant=tenant
+    result = read(
+        QueryRequest(params=params, search=searching, after=after, limit=size, scope=scope)
     )
-    result = read(request)
     next_cursor = None if result.last is None else codec.encode(result.last, fingerprint)
     return Page(items=result.items, next_cursor=next_cursor)
 
@@ -504,12 +503,11 @@ def read_rows(
     """
     keys = active_keys(spec, request.search)
     candidates: list[_Candidate] = []
-    scope = request.scope or {}
+    scope = {} if request.scope is None else request.scope.values
+    tenant = None if request.scope is None else request.scope.tenant
     for row in rows:
         # A tenant-scoped query sees its tenant's rows only (without a tenant, none).
-        if spec.tenant is not None and (
-            request.tenant is None or row.get(spec.tenant) != request.tenant
-        ):
+        if spec.tenant is not None and (tenant is None or row.get(spec.tenant) != tenant):
             continue
         if not all(_matches(f, row, request.params, scope) for f in spec.filters):
             continue
@@ -581,6 +579,7 @@ def read_sql(
         statement = statements.first if after is None else statements.next
     if statement is None:
         raise ValueError(f"Query {spec.name} has no search statement")
+    scope = request.scope
 
     def bound(kind: str, arg: object) -> object:
         match kind:
@@ -589,9 +588,9 @@ def read_sql(
             case "value":
                 return arg
             case "principal":
-                return sql_param((request.scope or {}).get(str(arg)))
+                return sql_param({} if scope is None else scope.values.get(str(arg)))
             case "tenant":
-                return request.tenant
+                return None if scope is None else scope.tenant
             case "search":
                 return request.search
             case "key":
@@ -605,8 +604,79 @@ def read_sql(
     count = len(active_keys(spec, request.search))
     last = None
     if len(rows) > request.limit and page:
-        last = tuple(str(page[-1][f"_k{i}"]) for i in range(count))
+        last = tuple(_key_json(page[-1][f"_k{i}"]) for i in range(count))
     return QueryResult(items=tuple(to_item(row) for row in page), last=last)
+
+
+class SqlTransactions(SqlConnection, Protocol):
+    """A connection that opens transactions (psycopg 3: `with connection.transaction(): ...`;
+    inside an open transaction it is a savepoint)."""
+
+    def transaction(self) -> AbstractContextManager[Any]: ...
+
+
+SqlConnect: TypeAlias = Callable[[], AbstractContextManager[SqlTransactions]]
+"""Where a unit of work or a reader gets a connection of its own for one block: psycopg_pool's
+`pool.connection`, or `lambda: psycopg.connect(dsn)` (the block releases or closes it)."""
+
+
+class _Rollback(Exception):
+    """Ends a transaction block without committing it."""
+
+
+class SqlUnitOfWork:
+    """A unit of work on PostgreSQL: per `with` block a connection of its own (from `connect`),
+    one transaction on it, and the repositories a subclass binds to that connection in `_bind`.
+
+    `commit()` commits the writes so far and opens the next transaction; leaving the block without
+    it, or with an exception, rolls back. The repositories (and the versions they loaded for
+    optimistic locking) live as long as the block, so use cases that open one per call can serve
+    concurrent requests.
+    """
+
+    def __init__(self, connect: SqlConnect) -> None:
+        self._connect = connect
+        self._stack = ExitStack()
+        self._connection: SqlTransactions | None = None
+        self._transaction: AbstractContextManager[Any] | None = None
+
+    def __enter__(self) -> Self:
+        connection = self._stack.enter_context(self._connect())
+        self._connection = connection
+        self._begin(connection)
+        self._bind(connection)
+        return self
+
+    def commit(self) -> None:
+        if self._transaction is None or self._connection is None:
+            raise RuntimeError("commit() outside the unit of work's with block")
+        transaction, self._transaction = self._transaction, None
+        transaction.__exit__(None, None, None)
+        self._begin(self._connection)
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        transaction, self._transaction = self._transaction, None
+        self._connection = None
+        try:
+            if transaction is not None:
+                error = exc if exc is not None else _Rollback()
+                transaction.__exit__(type(error), error, error.__traceback__)
+        finally:
+            self._stack.__exit__(exc_type, exc, tb)
+
+    def _begin(self, connection: SqlTransactions) -> None:
+        transaction = connection.transaction()
+        transaction.__enter__()
+        self._transaction = transaction
+
+    def _bind(self, connection: SqlConnection) -> None:
+        """Creates the repositories of this block on `connection` (generated per context)."""
+        raise NotImplementedError
 
 
 A = TypeVar("A")
@@ -630,8 +700,9 @@ class PostgresStore(Generic[A, K]):
     """Loads and saves aggregates with optimistic locking.
 
     The aggregate stays immutable: the store remembers the version of every aggregate it loaded
-    or saved, so use one store (repository) per unit of work. Saving an aggregate it did not load
-    inserts it; a lost race (the row changed or already exists) raises ConcurrencyConflict.
+    or saved, so it belongs to one unit of work (SqlUnitOfWork binds a new one per block). Saving
+    an aggregate it did not load inserts it; a lost race (the row changed or already exists)
+    raises ConcurrencyConflict.
     """
 
     def __init__(self, connection: SqlConnection, mapping: TableMapping[A, K]) -> None:
@@ -741,13 +812,6 @@ def set_tenant(connection: SqlConnection, tenant: object) -> None:
     connection.execute(SET_TENANT, {"p1": str(tenant)})
 
 
-class SqlTransactions(SqlConnection, Protocol):
-    """A connection that opens transactions (psycopg 3: `with connection.transaction(): ...`;
-    inside an open transaction it is a savepoint)."""
-
-    def transaction(self) -> AbstractContextManager[Any]: ...
-
-
 def read_sql_in_tenant(
     connection: SqlTransactions,
     spec: QuerySpec,
@@ -757,8 +821,9 @@ def read_sql_in_tenant(
 ) -> QueryResult[T]:
     """read_sql in a transaction with the request's tenant set for row level security (the
     statement filters by the tenant as well)."""
-    if request.tenant is None:
+    tenant = None if request.scope is None else request.scope.tenant
+    if tenant is None:
         raise ValueError(f"Query {spec.name} reads tenant-scoped rows and needs a tenant")
     with connection.transaction():
-        set_tenant(connection, request.tenant)
+        set_tenant(connection, tenant)
         return read_sql(connection, spec, statements, request, to_item)

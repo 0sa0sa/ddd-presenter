@@ -8,7 +8,7 @@ import { parse as parseYaml, parseDocument } from "yaml";
 import type { Diagnostic, Path } from "../diagnostics.ts";
 import { applyEdits, type EditOp } from "../edit.ts";
 import { parseModel } from "../parse.ts";
-import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, RELEVANCE } from "../queries.ts";
+import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, RELEVANCE } from "../ir.ts";
 import { validateModelText } from "../validate.ts";
 import { parseFlow } from "./behavior.ts";
 import { validateModelFiles } from "./assemble.ts";

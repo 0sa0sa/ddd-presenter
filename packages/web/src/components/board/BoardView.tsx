@@ -18,11 +18,12 @@ import {
   type NodeChange,
 } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, describeError } from "../../api.ts";
+import { api, describeError } from "../../api.ts";
 import { acceptGhost, addConnector, addFrame, addItem, addLane, duplicate, frameContents, History, removeIds, updateItem, updateLane, visibleGhosts } from "../../lib/boardOps.ts";
 import { AssistPanel } from "./AssistPanel.tsx";
 import { DrawioImportDialog } from "./DrawioImportDialog.tsx";
-import { mergeBoards, type MergeConflict } from "../../lib/boardMerge.ts";
+import type { BoardSync } from "../../lib/projectSession.ts";
+import { useSync } from "../../lib/useSync.ts";
 import { ItemPanel } from "./ItemPanel.tsx";
 import { nodeTypes, STICKY_GLYPH, type FrameData, type GhostData, type LaneData, type StickyData } from "./nodes.tsx";
 import { ReflectDialog } from "./ReflectDialog.tsx";
@@ -34,6 +35,8 @@ const PALETTE: StickyKind[] = ["event", "command", "actor", "policy", "aggregate
 
 interface Props {
   projectId: string;
+  /** The board's saved state (kept by the project session, outside this view). */
+  sync: BoardSync;
   canEdit: boolean;
   modelText: string;
   onReflect: (yaml: string) => void;
@@ -62,16 +65,13 @@ export function BoardView(props: Props) {
 
 type Tool = StickyKind | "frame";
 
-function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, boardId = "main", boardName, user, model, onModelYaml, onImportNewBoard }: Props) {
+function BoardCanvas({ projectId, sync, boardId = "main", canEdit, modelText, onReflect, aiActive, boardName, user, model, onModelYaml, onImportNewBoard }: Props) {
   const rf = useReactFlow();
-  const [board, setBoard] = useState<Board>();
-  const [saved, setSaved] = useState<{ version: number; json: string }>({ version: 0, json: "" });
+  const s = useSync(sync);
+  const board = s.local;
+  const note = s.note;
+  const dirty = s.dirty;
   const [status, setStatus] = useState<string>();
-  /** Same stickies changed by someone else at the same time (kept ours; theirs can be restored). */
-  const [mergeNote, setMergeNote] = useState<{ conflicts: MergeConflict[]; theirs: Board; by?: string }>();
-  const [saveError, setSaveError] = useState<string>();
-  const retries = useRef(0);
-  const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [tool, setTool] = useState<Tool>("event");
   const [editingId, setEditingId] = useState<string>();
   const [selected, setSelected] = useState<string[]>(NO_HIGHLIGHT);
@@ -88,86 +88,32 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
   const drawioInput = useRef<HTMLInputElement>(null);
   const history = useRef(new History());
   const dragStart = useRef<{ frameId?: string; contents: string[]; origin: Record<string, { x: number; y: number }> }>(undefined);
-  const boardRef = useRef<Board | undefined>(undefined);
-  boardRef.current = board;
+  // -- sync state as the user sees it -----------------------------------------
 
-  const json = useMemo(() => (board ? JSON.stringify(board) : ""), [board]);
-  const dirty = !!board && json !== saved.json;
-
-  // -- load, autosave, polling -------------------------------------------------
-
-  const load = useCallback(async () => {
-    try {
-      const r = await api.board(projectId, boardId);
-      setBoard(r.board);
-      setSaved({ version: r.version, json: JSON.stringify(r.board) });
-      history.current.clear();
-      setStatus(r.updated_by ? `最終更新: ${r.updated_by}（${new Date(r.updated_at!).toLocaleString()}）` : undefined);
-    } catch (e) {
-      setStatus(describeError(e));
-    }
-  }, [projectId, boardId]);
-
+  // The server's board replaced ours (first load, someone else's change): undo would revert their work.
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  const savedRef = useRef(saved);
-  savedRef.current = saved;
-
-  const save = useCallback(async (): Promise<void> => {
-    const b = boardRef.current;
-    if (!b || !canEdit) return;
-    clearTimeout(retryTimer.current);
-    const body = JSON.stringify(b);
-    const base = savedRef.current;
-    try {
-      const r = await api.saveBoard(projectId, b, base.version, boardId);
-      setSaved({ version: r.version, json: body });
-      setSaveError(undefined);
-      retries.current = 0;
-      setStatus("保存しました");
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        // Someone saved meanwhile: merge their board with ours and save the result (the autosave picks it up).
-        const theirs = e.body.board as Board;
-        const baseBoard = base.json ? (JSON.parse(base.json) as Board) : { version: 1 as const, items: [], frames: [], connectors: [] };
-        const merged = mergeBoards(baseBoard, boardRef.current ?? b, theirs);
-        setSaved({ version: Number(e.body.current_version), json: JSON.stringify(theirs) });
-        setBoard(merged.board);
-        setSaveError(undefined);
-        if (merged.conflicts.length) setMergeNote({ conflicts: merged.conflicts, theirs });
-        setStatus(merged.conflicts.length ? "ほかの人の変更と合わせました（同時に変えた付箋はあなたの変更を残しました）" : "ほかの人の変更と合わせて保存します");
-        // Save the merged board now: when it equals what we already had, the autosave would not notice.
-        retryTimer.current = setTimeout(() => void saveRef.current(), 200);
-      } else {
-        // Network or server trouble: keep the changes and try again with backoff.
-        setSaveError(describeError(e));
-        const delay = Math.min(30_000, 2_000 * 2 ** retries.current++);
-        retryTimer.current = setTimeout(() => void saveRef.current(), delay);
-      }
-    }
-  }, [projectId, boardId, canEdit]);
-  const saveRef = useRef(save);
-  saveRef.current = save;
-
+    if (!s.remote.rev) return;
+    history.current.clear();
+    const { by, at } = s.remote;
+    setStatus(s.remote.rev === 1 ? (by && at ? `最終更新: ${by}（${new Date(at).toLocaleString()}）` : undefined) : `${by ?? "ほかの人"} の変更を反映しました`);
+  }, [s.remote]);
+  const savedVersion = s.base?.version;
+  const seenRev = useRef(0);
   useEffect(() => {
-    if (!dirty || !canEdit || saveError) return;
-    setStatus("保存待ち…");
-    const t = setTimeout(() => void save(), 800);
-    return () => clearTimeout(t);
-  }, [json, dirty, canEdit, saveError, save]);
+    if (s.remote.rev !== seenRev.current) seenRev.current = s.remote.rev;
+    else if (savedVersion !== undefined && !sync.get().dirty) setStatus("保存しました");
+  }, [sync, savedVersion, s.remote.rev]);
+  useEffect(() => {
+    if (s.loadError) setStatus(s.loadError);
+  }, [s.loadError]);
 
-  // Unsaved changes are never dropped silently: flush when leaving the board, warn when leaving the page.
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
-  useEffect(
-    () => () => {
-      clearTimeout(retryTimer.current);
-      if (dirtyRef.current) void saveRef.current();
-    },
-    [],
-  );
+  // Polling must not replace the board while a sticky's text is being typed.
+  useEffect(() => {
+    sync.hold(!!editingId);
+    return () => sync.hold(false);
+  }, [sync, editingId]);
+
+  // Leaving the board is handled by the store (it saves what is pending); leaving the page is warned.
   useEffect(() => {
     if (!dirty || !canEdit) return;
     const onUnload = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -175,50 +121,34 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [dirty, canEdit]);
 
-  // Show other people's changes when we have nothing unsaved.
-  useEffect(() => {
-    const t = setInterval(async () => {
-      if (dirty || editingId || document.visibilityState !== "visible") return;
-      try {
-        const r = await api.board(projectId, boardId);
-        if (r.version > saved.version) {
-          setBoard(r.board);
-          setSaved({ version: r.version, json: JSON.stringify(r.board) });
-          history.current.clear();
-          setStatus(`${r.updated_by ?? "ほかの人"} の変更を反映しました`);
-        }
-      } catch {
-        // Offline: the next save reports the problem.
-      }
-    }, 4000);
-    return () => clearInterval(t);
-  }, [projectId, boardId, dirty, editingId, saved.version]);
-
   // -- board mutations ---------------------------------------------------------
 
-  const commit = useCallback((next: Board) => {
-    const prev = boardRef.current;
-    if (!prev || next === prev) return;
-    history.current.push(prev);
-    setBoard(next);
-  }, []);
+  const commit = useCallback(
+    (next: Board) => {
+      const prev = sync.get().local;
+      if (!prev || next === prev || !canEdit) return;
+      history.current.push(prev);
+      sync.edit(next);
+    },
+    [sync, canEdit],
+  );
 
   const undo = useCallback(() => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b) return;
     const prev = history.current.undo(b);
-    if (prev) setBoard(prev);
-  }, []);
+    if (prev) sync.edit(prev);
+  }, [sync]);
   const redo = useCallback(() => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b) return;
     const next = history.current.redo(b);
-    if (next) setBoard(next);
-  }, []);
+    if (next) sync.edit(next);
+  }, [sync]);
 
   const commitText = useCallback(
     (id: string, text: string) => {
-      const b = boardRef.current!;
+      const b = sync.get().local!;
       setEditingId(undefined);
       if (b.items.some((i) => i.id === id)) commit(updateItem(b, id, { text }));
       else if (b.lanes?.some((l) => l.id === id)) commit(updateLane(b, id, { title: text }));
@@ -240,7 +170,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
 
   const acceptGhostById = useCallback(
     (id: string) => {
-      const b = boardRef.current;
+      const b = sync.get().local;
       const g = ghostsRef.current.find((x) => x.id === id);
       if (!b || !g) return;
       const r = acceptGhost(b, g);
@@ -254,7 +184,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
   const dismissGhost = useCallback((id: string) => setDismissed((prev) => new Set([...prev, id])), []);
 
   const askAi = async () => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b) return;
     setAsking(true);
     try {
@@ -362,8 +292,8 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
       setNodes((ns) => applyNodeChanges(changes, ns));
       // End of a user resize → commit the size.
       const resized = changes.filter((c) => c.type === "dimensions" && c.resizing === false && c.setAttributes && c.dimensions);
-      if (resized.length && boardRef.current) {
-        let b = boardRef.current;
+      let b = sync.get().local;
+      if (resized.length && b) {
         for (const c of resized) {
           if (c.type !== "dimensions" || !c.dimensions) continue;
           const pos = rf.getNode(c.id)?.position;
@@ -380,7 +310,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
   const onEdgesChange = useCallback((changes: EdgeChange[]) => setEdges((es) => applyEdgeChanges(changes, es)), []);
 
   const onNodeDragStart = useCallback((_: unknown, node: Node) => {
-    const b = boardRef.current!;
+    const b = sync.get().local!;
     const contents = node.type === "frame" ? frameContents(b, node.id).filter((id) => !rf.getNode(id)?.selected) : [];
     const origin: Record<string, { x: number; y: number }> = {};
     for (const n of rf.getNodes()) origin[n.id] = { ...n.position };
@@ -397,7 +327,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
   }, []);
 
   const onNodeDragStop = useCallback(() => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b) return;
     const positions = new Map(rf.getNodes().map((n) => [n.id, n.position]));
     const moved = {
@@ -425,7 +355,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
 
   const placeAt = useCallback(
     (point: { x: number; y: number }, t: Tool = tool) => {
-      const b = boardRef.current;
+      const b = sync.get().local;
       if (!b || !canEdit) return;
       const r = t === "frame" ? addFrame(b, point) : addItem(b, t, point);
       commit(r.board);
@@ -443,14 +373,14 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
   };
 
   const deleteSelected = useCallback(() => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b || !canEdit) return;
     const ids = [...rf.getNodes().filter((n) => n.selected).map((n) => n.id), ...rf.getEdges().filter((e) => e.selected).map((e) => e.id)];
     if (ids.length) commit(removeIds(b, ids));
   }, [canEdit, commit, rf]);
 
   const duplicateSelected = useCallback(() => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b || !canEdit) return;
     const ids = rf.getNodes().filter((n) => n.selected).map((n) => n.id);
     if (!ids.length) return;
@@ -519,7 +449,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
   };
 
   const exportImage = (format: "svg" | "png" | "drawio") => {
-    const b = boardRef.current;
+    const b = sync.get().local;
     if (!b) return;
     const title = `${boardName ?? "ボード"}（${new Date().toLocaleDateString()}）`;
     const svg = boardToSvg(b, title);
@@ -571,7 +501,7 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
               data-tour="palette-lane"
               title="人やプロセスごとの横の帯（スイムレーン）を足します"
               onClick={() => {
-                const r = addLane(boardRef.current!);
+                const r = addLane(sync.get().local!);
                 commit(r.board);
                 setEditingId(r.id);
               }}
@@ -644,15 +574,31 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
           </button>
         )}
         <span className="small muted" aria-live="polite">
-          {saveError ? (
+          {s.error ? (
             <span className="sev-error">
-              保存できませんでした（{saveError}）。自動で再試行します{" "}
-              <button className="linklike small" onClick={() => void save()}>
-                今すぐ再試行
+              保存できませんでした（{s.error.message}）。{s.error.retrying ? "自動で再試行します " : "変更はこの画面に残っています "}
+              <button className="linklike small" onClick={() => void sync.retry()}>
+                {s.error.retrying ? "今すぐ再試行" : "再試行"}
               </button>
+              {!s.error.retrying && (
+                <>
+                  {" ・ "}
+                  <button className="linklike small" onClick={() => downloadBlob(new Blob([JSON.stringify(sync.get().local, null, 2)], { type: "application/json" }), `${safeFileName(boardName ?? "board")}.json`)}>
+                    ボードを JSON で保存
+                  </button>
+                </>
+              )}
+              {s.error.status === 403 && (
+                <>
+                  {" ・ "}
+                  <button className="linklike small" title="この画面の未保存の変更を捨てて、サーバーのボードを表示します" onClick={() => void sync.reload()}>
+                    ボードを読み込み直す
+                  </button>
+                </>
+              )}
             </span>
           ) : dirty ? (
-            "未保存"
+            s.saving ? "保存しています…" : "未保存"
           ) : (
             status
           )}
@@ -672,11 +618,11 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
             onNodeDragStart={onNodeDragStart}
             onNodeDrag={onNodeDrag}
             onNodeDragStop={onNodeDragStop}
-            onConnect={(c) => canEdit && c.source && c.target && commit(addConnector(boardRef.current!, c.source, c.target))}
+            onConnect={(c) => canEdit && c.source && c.target && commit(addConnector(sync.get().local!, c.source, c.target))}
             onNodeDoubleClick={(_, n) => canEdit && !voting && setEditingId(n.id)}
             onNodeClick={(e, n) => {
               if (!voting || !canEdit || n.type !== "sticky") return;
-              const b = boardRef.current!;
+              const b = sync.get().local!;
               const next = toggleVote(b, n.id, user, e.shiftKey);
               if (next === b) setStatus(e.shiftKey ? "この付箋にはあなたの票がありません" : "票を使い切りました。Shift+クリックで取り消せます");
               else commit(next);
@@ -794,32 +740,32 @@ function BoardCanvas({ projectId, canEdit, modelText, onReflect, aiActive, board
           }}
         />
       )}
-      {mergeNote && (
+      {note && (
         <div className="merge-note" role="status" aria-labelledby="board-conflict">
           <strong id="board-conflict">ほかの人が同じ付箋を同時に変更しました</strong>
           <span className="small">
-            {mergeNote.conflicts.slice(0, 5).map((c) => `「${c.label}」${c.reason === "deleted" ? "（相手は削除）" : ""}`).join("、")}
-            {mergeNote.conflicts.length > 5 ? ` ほか ${mergeNote.conflicts.length - 5} 件` : ""}。あなたの変更を残しました。ほかの変更はすべて合わせてあります。
+            {note.conflicts.slice(0, 5).map((c) => `「${c.label}」${c.reason === "deleted" ? "（相手は削除）" : ""}`).join("、")}
+            {note.conflicts.length > 5 ? ` ほか ${note.conflicts.length - 5} 件` : ""}。あなたの変更を残しました。ほかの変更はすべて合わせてあります。
           </span>
           <div className="row" style={{ gap: 6 }}>
-            <button className="small-button" onClick={() => focus(mergeNote.conflicts.map((c) => c.id))}>
+            <button className="small-button" onClick={() => focus(note.conflicts.map((c) => c.id))}>
               該当する付箋を表示
             </button>
             <button
               className="small-button"
               onClick={() => {
-                const b = boardRef.current;
+                const b = sync.get().local;
                 if (!b) return;
-                const ids = new Set(mergeNote.conflicts.map((c) => c.id));
-                const t = mergeNote.theirs;
+                const ids = new Set(note.conflicts.map((c) => c.id));
+                const t = note.theirs;
                 const pick = <T extends { id: string }>(mine: T[], theirs: T[]) => [...mine.filter((x) => !ids.has(x.id)), ...theirs.filter((x) => ids.has(x.id))];
                 commit({ ...b, items: pick(b.items, t.items), frames: pick(b.frames, t.frames), connectors: pick(b.connectors, t.connectors), ...(b.lanes || t.lanes ? { lanes: pick(b.lanes ?? [], t.lanes ?? []) } : {}) });
-                setMergeNote(undefined);
+                sync.clearNote();
               }}
             >
               相手の版に戻す
             </button>
-            <button className="quiet small-button" onClick={() => setMergeNote(undefined)}>
+            <button className="quiet small-button" onClick={() => sync.clearNote()}>
               閉じる
             </button>
           </div>

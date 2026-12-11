@@ -13,8 +13,9 @@ import { parse as yamlParse } from "yaml";
 import { referencedFields, type TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
 import { formatPath } from "./diagnostics.ts";
+import { toSnake } from "./names.ts";
 import type { AggregateIR, AuthorizeIR, ContextIR, EntityIR, FieldIR, ModelIR, SecurityIR, UseCaseIR } from "./ir.ts";
-import type { QueryIR } from "./queries.ts";
+import type { QueryIR } from "./ir.ts";
 import { aggregateScope, isTenantScoped, leadingLoads, makePrincipal, roleIncludes, rolePermissions, satisfies, useCaseScope, type AccessScope } from "./security.ts";
 import { conditionText, describeCondition, plainName, words, type Names } from "./conditions.ts";
 import { flowDiagrams, flowReviewTargets } from "./flows.ts";
@@ -682,30 +683,35 @@ function relationQuestions(model: ModelIR, analysis: Analysis, ca: ContextAnalys
   }
 }
 
-/** The fewest and most items an aggregate's invariants allow in a list field (`not is_empty(f)`, `count(f) <= 50`). */
+/**
+ * The fewest and most items an aggregate's invariants allow in a list field (`not is_empty(f)`, `count(f) <= 50`,
+ * `50 >= count(f)`), with the rule that sets each. Only invariants checked on construct count: a transition-only one
+ * does not stop a factory from building a list of any size.
+ */
 function countBounds(ca: ContextAnalysis, ag: AggregateIR, field: string): { min?: number; max?: number; minRule?: string; maxRule?: string } {
   const out: { min?: number; max?: number; minRule?: string; maxRule?: string } = {};
   const isField = (e: TExpr) => e.t === "field" && !e.owner && e.name === field;
   const counted = (e: TExpr) => e.t === "builtin" && (e.fn === "count" || e.fn === "length") && e.args.length === 1 && isField(e.args[0]!);
   const conj = (e: TExpr): TExpr[] => (e.t === "binary" && e.op === "and" ? [...conj(e.left), ...conj(e.right)] : [e]);
-  for (const inv of ag.invariants) {
+  const MIRROR: Record<string, string> = { "<": ">", "<=": ">=", ">": "<", ">=": "<=" };
+  const atLeast = (n: number, rule: string) => {
+    if (n > (out.min ?? 0)) Object.assign(out, { min: n, minRule: rule });
+  };
+  const atMost = (n: number, rule: string) => {
+    if (n < (out.max ?? Infinity)) Object.assign(out, { max: n, maxRule: rule });
+  };
+  for (const inv of ag.invariants.filter((i) => i.checkOn.includes("construct"))) {
     const e = ca.exprs.get(formatPath([...inv.path, "expression"]));
     if (!e) continue;
     for (const c of conj(e)) {
-      if (c.t === "not" && c.operand.t === "builtin" && c.operand.fn === "is_empty" && isField(c.operand.args[0]!)) {
-        out.min = Math.max(out.min ?? 0, 1);
-        out.minRule = inv.name;
-      }
-      if (c.t !== "binary" || !counted(c.left) || c.right.t !== "lit" || typeof c.right.value !== "number") continue;
-      const n = c.right.value;
-      if (c.op === ">=" || c.op === ">") {
-        out.min = Math.max(out.min ?? 0, c.op === ">" ? n + 1 : n);
-        out.minRule = inv.name;
-      }
-      if (c.op === "<=" || c.op === "<") {
-        out.max = Math.min(out.max ?? Infinity, c.op === "<" ? n - 1 : n);
-        out.maxRule = inv.name;
-      }
+      if (c.t === "not" && c.operand.t === "builtin" && c.operand.fn === "is_empty" && isField(c.operand.args[0]!)) atLeast(1, inv.name);
+      if (c.t !== "binary" || !MIRROR[c.op]) continue;
+      // `count(f) op n`, or `n op count(f)` read as `count(f) mirrored-op n`.
+      const [op, lit] = counted(c.left) ? [c.op, c.right] : counted(c.right) ? [MIRROR[c.op]!, c.left] : [undefined, undefined];
+      if (!op || lit?.t !== "lit" || typeof lit.value !== "number") continue;
+      const n = lit.value;
+      if (op === ">=" || op === ">") atLeast(op === ">" ? n + 1 : n, inv.name);
+      if (op === "<=" || op === "<") atMost(op === "<" ? n - 1 : n, inv.name);
     }
   }
   return out;
@@ -757,7 +763,6 @@ function guessedRef(ctx: ContextIR, ag: AggregateIR, f: FieldIR): AggregateIR | 
   return ctx.aggregates.find((a) => a !== ag && toSnake(a.name) === f.name.replace(/_id$/, ""));
 }
 
-const toSnake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 
 // -- rules ---------------------------------------------------------------------------
 

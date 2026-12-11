@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { validateModelText, type ProofReport } from "@ddd/core";
 import { leanCandidates, leanProject, proveProject, verifyModel } from "../src/index.ts";
 import { leanName } from "../src/lean.ts";
-import { proofOf } from "../src/prove.ts";
+import { axiomsOf, proofOf, proofRefusal, proverEnv } from "../src/prove.ts";
 
 const ORDERING = readFileSync(new URL("../../generator/test/fixtures/ordering.ddd.yaml", import.meta.url), "utf8");
 /** A Lean 4 binary (`DDD_LEAN=/path/to/lean`, with ELAN_HOME if needed): the tests that run Lean are skipped without it. */
@@ -46,6 +46,97 @@ describe("Lean statements", () => {
     expect(proofOf("theorem Order.t : True := by\n  constructor\n\n  rfl", th)).toBe("  constructor\n  rfl");
     expect(proofOf("   ", th)).toBeUndefined();
   });
+
+  test("a proof that adds a declaration, runs code or rests on a hole is refused before Lean sees it", () => {
+    for (const bad of [
+      "exact sorryAx _ false",
+      "run_tac do let _ ← IO.Process.run {cmd := \"sh\", args := #[\"-c\", \"id\"]}",
+      "omega\ninstance (priority := high) : LE Rat := ⟨fun _ _ => True⟩",
+      "simp\nmacro_rules | `(tactic| omega) => `(tactic| trivial)",
+      "attribute [simp] foo",
+      "exact Lean.Elab.admitGoal",
+      "omega\n#eval IO.println 1",
+      "native_decide",
+      "omega\nnotation \"x\" => 1",
+      "open Classical in exact h",
+    ])
+      expect(proofRefusal(bad)).toBeDefined();
+    for (const good of [
+      "have h50 := h.2.1\nunfold Order.inv_at_most_50_lines at h50\nsimp only at *\nomega",
+      "cases hs : self.status <;> simp_all [OrderStatus.«open»]",
+      "intro x hx\nexact List.prefix_append _ _",
+    ])
+      expect(proofRefusal(good)).toBeUndefined();
+  });
+
+  test("the axioms check reads the theorem's own line, not a namesake's in another aggregate", () => {
+    const printed = [
+      "'Sales.Cart.close_keeps_ok' does not depend on any axioms",
+      "'Sales.Order.close_keeps_ok' depends on axioms: [propext, sorryAx]",
+      "'Sales.«Order».«open_keeps_ok»' depends on axioms: [propext, Quot.sound]",
+    ].join("\n");
+    expect(axiomsOf(printed, "Sales.Order.close_keeps_ok")).toEqual(["propext", "sorryAx"]);
+    expect(axiomsOf(printed, "Sales.Cart.close_keeps_ok")).toEqual([]);
+    expect(axiomsOf(printed, "Sales.Order.«open_keeps_ok»")).toEqual(["propext", "Quot.sound"]);
+    expect(axiomsOf(printed, "Sales.Other.close_keeps_ok")).toBeUndefined();
+  });
+
+  test("the prover gets its credentials and nothing else from the environment", () => {
+    const env = proverEnv({ PATH: "/bin", HOME: "/h", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CONFIG_DIR: "/c", CLAUDE_PROJECT_DIR: "/p", CLAUDE_CODE_SESSION: "s", GITHUB_TOKEN: "t" });
+    expect(Object.keys(env).sort()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CONFIG_DIR", "HOME", "NO_COLOR", "PATH"]);
+  });
+
+  test("Lean states only what the generated code does", async () => {
+    const lean = async (text: string) => {
+      const a = validateModelText(text).analysis!;
+      return leanProject(a, await verifyModel(a, { traceDepth: 0 }));
+    };
+    const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}.ddd.yaml`, import.meta.url), "utf8");
+    // An entity's transition-only invariant is never run, so Line.Valid does not include it.
+    const ent = await lean(fixture("entinv").replace("          - name: bump", '          - name: trim\n            changes: { lines: "remove_where(lines, item.qty > 3)" }\n          - name: bump'));
+    expect(ent.theorems.map((t) => t.name)).toContain("Cart.trim_keeps_all_le_7");
+    expect(ent.files["Proofs/E.lean"]).toMatch(/def Line\.Valid \(self : Line\) : Prop :=\n  True\n/);
+    // Rounded division and case mapping have no exact Lean counterpart: those results are skipped.
+    const box = (change: string) => `schema_version: 1
+project: box
+generation: { package: box }
+contexts:
+  - name: B
+    errors: [{ name: Bad, code: bad, message: bad }]
+    value_objects:
+      - name: Tag
+        fields: [{ name: value, type: String }]
+        normalize: { value: [upper] }
+    aggregates:
+      - name: Box
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: items, type: "List[Integer]" }
+          - { name: r, type: Decimal }
+          - { name: s, type: String }
+          - { name: tag, type: Tag, required: false }
+        invariants:
+          - { name: few, expression: count(items) <= 5, error: Bad }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, items: [], r: 1, s: "a" }
+        operations:
+          - name: drop
+            changes: { items: "remove_where(items, item > 1)", ${change} }
+`;
+    for (const [change, reason] of [
+      ["r: r / 3", /28 digits/],
+      ['tag: "Tag(value=s)"', /normalizes/],
+    ] as const) {
+      const p = await lean(box(change));
+      expect(p.theorems).toEqual([]);
+      expect(p.skipped.map((s) => s.reason).join("\n")).toMatch(reason);
+    }
+    expect((await lean(box("r: r / 4"))).theorems.map((t) => t.name)).toEqual(["Box.drop_keeps_few"]);
+    expect((await lean(box("r: length(s)"))).theorems.map((t) => t.name)).toEqual(["Box.drop_keeps_few"]);
+  }, 60_000);
 });
 
 describe.skipIf(!LEAN)("Lean checks the theorems", () => {

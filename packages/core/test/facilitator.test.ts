@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { facilitatorBrief, facilitatorTurn, placeSuggestions, retargetGhosts, type Board } from "../src/index.ts";
+import { facilitatorBrief, facilitatorTurn, MAX_SUGGESTIONS, placeSuggestions, retargetGhosts, sampleBoard, type Board, type StickySuggestion } from "../src/index.ts";
 
 const item = (id: string, kind: Board["items"][number]["kind"], text: string, x: number, y = 0) => ({ id, kind, text, x, y, w: 160, h: 100 });
 const board = (items: Board["items"] = []): Board => ({ version: 1, items, frames: [], connectors: [] });
@@ -69,7 +69,7 @@ describe("facilitatorBrief / facilitatorTurn", () => {
 });
 
 describe("placeSuggestions: what an LLM may get wrong", () => {
-  const s = (over: Partial<Parameters<typeof placeSuggestions>[1][number]>) => ({ kind: "event", text: "x", near_item_id: "", placement: "right" as const, connect: "none" as const, reason: "", ...over });
+  const s = (over: Partial<StickySuggestion>) => ({ kind: "event", text: "x", near_item_id: "", placement: "right" as const, connect: "none" as const, reason: "", ...over });
 
   test("unknown kinds and anchors, frames as anchors, forward references and blank text are dropped", () => {
     const b: Board = { ...board([item("e1", "event", "a", 0)]), frames: [{ id: "f1", title: "F", x: 0, y: 0, w: 600, h: 400 }] };
@@ -105,11 +105,23 @@ describe("placeSuggestions: what an LLM may get wrong", () => {
 
   test("the number of ghosts is capped; text and reason are trimmed and cut", () => {
     const many = Array.from({ length: 30 }, (_, i) => s({ text: `e${i}` }));
-    expect(placeSuggestions(board(), many, "g")).toHaveLength(20);
+    expect(placeSuggestions(board(), many, "g")).toHaveLength(MAX_SUGGESTIONS);
+    expect(MAX_SUGGESTIONS).toBe(8);
     expect(placeSuggestions(board(), many, "g", 5)).toHaveLength(5);
     const [g] = placeSuggestions(board(), [s({ text: `  ${"あ".repeat(250)}  `, reason: "r".repeat(400) })], "g");
     expect(g!.text).toBe("あ".repeat(200));
     expect(g!.reason).toHaveLength(300);
+  });
+
+  test("prototype keys are not sticky kinds; non-object items and a non-array answer are dropped without throwing", () => {
+    const b = sampleBoard();
+    expect(placeSuggestions(b, [s({ kind: "constructor" }), s({ kind: "toString", near_item_id: "c-issue" }), s({ kind: "__proto__" })], "g")).toEqual([]);
+    expect(placeSuggestions(b, [null, 7, "event", [], s({ text: "kept" })], "g").map((g) => [g.id, g.text])).toEqual([["g-4", "kept"]]);
+    expect(placeSuggestions(b, { kind: "event", text: "x" }, "g")).toEqual([]);
+    expect(placeSuggestions(b, undefined, "g")).toEqual([]);
+    expect(facilitatorTurn(b, null, "g")).toBeUndefined();
+    expect(facilitatorTurn(b, [1, 2], "g")).toBeUndefined();
+    expect(facilitatorTurn(b, { reply: "ok", suggestions: { kind: "event" } }, "g")).toEqual({ reply: "ok", ghosts: [], focus: [], options: [] });
   });
 
   test("a crowded row still yields a spot (placement terminates)", () => {
@@ -162,7 +174,7 @@ describe("facilitatorBrief and facilitatorTurn: limits", () => {
       "g",
     )!;
     expect(turn.reply).toBe("ok");
-    expect(turn.ghosts).toHaveLength(12);
+    expect(turn.ghosts).toHaveLength(MAX_SUGGESTIONS);
     expect(turn.nextPhase).toBe("boundaries");
     expect(turn.focus).toEqual(["f1", "e1"]);
     expect(turn.options).toEqual(["a".repeat(120), "b", "c", "d"]);

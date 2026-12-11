@@ -5,12 +5,13 @@
  * and nothing is sent unless the workspace owner enabled AI.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import type { Board, FacilitatorAnswer, FacilitatorBrief, Proposal, StickySuggestion } from "@ddd/core";
-import { mkdtempSync } from "node:fs";
+import { type Board, type FacilitatorBrief, type Proposal, readProposalAnswer } from "@ddd/core";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import dslReference from "../../../docs/10-dsl-reference.md" with { type: "text" };
+import type { AiConfig } from "./config.ts";
 
 export interface InlineRequest {
   yaml: string;
@@ -36,8 +37,6 @@ export interface BoardRequest {
   signal?: AbortSignal;
 }
 
-export type BoardSuggestion = StickySuggestion;
-
 export interface FacilitateRequest {
   board: Board;
   /** The workshop step, its checks and the board's findings (facilitatorBrief). */
@@ -55,9 +54,10 @@ export interface ModelAssistant {
   readonly model: string;
   inline(req: InlineRequest): Promise<string | undefined>;
   propose(req: ProposeRequest): Promise<Omit<Proposal, "source"> | undefined>;
-  board(req: BoardRequest): Promise<BoardSuggestion[]>;
-  /** One turn of the workshop facilitator (chat). */
-  facilitate(req: FacilitateRequest): Promise<FacilitatorAnswer | undefined>;
+  /** The model's sticky suggestions as it sent them (untrusted; core `placeSuggestions` reads them). */
+  board(req: BoardRequest): Promise<unknown>;
+  /** One turn of the workshop facilitator (chat), as the model sent it (untrusted; core `facilitatorTurn` reads it). */
+  facilitate(req: FacilitateRequest): Promise<unknown>;
 }
 
 /** Where assistance can come from. */
@@ -269,7 +269,7 @@ ${yaml.slice(0, offset)}<cursor/>${yaml.slice(offset)}
         messages.push({ role: "assistant", content: JSON.stringify({ yaml: repair.yaml }) });
         messages.push({ role: "user", content: `The model you returned has validation errors. Fix them and return the complete model again:\n${repair.errors.join("\n")}` });
       }
-      return parseJson<Omit<Proposal, "source">>(await completer.complete({ purpose: "propose", effort: "medium", maxTokens: 16000, schema: PROPOSAL_SCHEMA, messages, signal }));
+      return readProposalAnswer(parseJson<unknown>(await completer.complete({ purpose: "propose", effort: "medium", maxTokens: 16000, schema: PROPOSAL_SCHEMA, messages, signal })));
     },
 
     async board({ board, instruction, signal }) {
@@ -295,7 +295,7 @@ ${JSON.stringify(compact)}
           },
         ],
       });
-      return parseJson<{ suggestions: BoardSuggestion[] }>(text)?.suggestions ?? [];
+      return parseJson<{ suggestions?: unknown }>(text)?.suggestions;
     },
 
     async facilitate({ board, brief, history, message, signal }) {
@@ -333,7 +333,7 @@ ${JSON.stringify(compact)}
 ${turn}`,
       );
       const text = await completer.complete({ purpose: "facilitate", signal, effort: "low", maxTokens: 6000, schema: FACILITATOR_SCHEMA, messages });
-      return parseJson<FacilitatorAnswer>(text);
+      return parseJson<unknown>(text);
     },
   };
 }
@@ -342,8 +342,8 @@ ${turn}`,
 
 export function apiCompleter(options: { client?: Anthropic; model?: string; inlineModel?: string } = {}): Completer {
   const client = options.client ?? new Anthropic();
-  const model = options.model ?? process.env.DDD_AI_MODEL ?? "claude-opus-5";
-  const inlineModel = options.inlineModel ?? process.env.DDD_AI_INLINE_MODEL ?? model;
+  const model = options.model ?? "claude-opus-5";
+  const inlineModel = options.inlineModel ?? model;
   const system = (purpose: CompleteRequest["purpose"]): Anthropic.Beta.BetaTextBlockParam[] => [{ type: "text", text: systemFor(purpose), cache_control: { type: "ephemeral" } }];
   return {
     model,
@@ -367,11 +367,6 @@ export function apiCompleter(options: { client?: Anthropic; model?: string; inli
         .join("");
     },
   };
-}
-
-/** The Claude API assistant (kept as the name tests and callers use). */
-export function claudeAssistant(options: { client?: Anthropic; model?: string; inlineModel?: string } = {}): ModelAssistant {
-  return assistantWith(apiCompleter(options));
 }
 
 // -- local agent CLIs ------------------------------------------------------------
@@ -425,19 +420,52 @@ export function cliEnv(cli: "claude" | "codex", source: Record<string, string | 
   return env;
 }
 
-export const spawnRunner: Runner = async (cmd, { stdin, cwd, timeoutMs, signal, env }) => {
-  const proc = Bun.spawn(cmd, { cwd, stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe", env: env ?? { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1" } });
-  const kill = () => proc.kill();
-  const timer = setTimeout(kill, timeoutMs);
-  signal?.addEventListener("abort", kill, { once: true });
-  try {
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, stdout, stderr };
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", kill);
-  }
-};
+/**
+ * A runner that always gets its process slot back: a timeout or abort sends TERM, then KILL after `graceMs`; output
+ * beyond `maxOutput` bytes per stream stops the process; a pipe still held open by a grandchild is abandoned shortly
+ * after the process itself exits.
+ */
+export function spawnRunnerWith(limits: { graceMs: number; maxOutput: number }): Runner {
+  return async (cmd, { stdin, cwd, timeoutMs, signal, env }) => {
+    const proc = Bun.spawn(cmd, { cwd, stdin: new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe", env: env ?? { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1" } });
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      if (escalation) return;
+      proc.kill("SIGTERM");
+      escalation = setTimeout(() => proc.kill("SIGKILL"), limits.graceMs);
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const reader = stream.getReader();
+      void proc.exited.then(() => setTimeout(() => reader.cancel().catch(() => {}), 500));
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read().catch(() => ({ done: true as const, value: undefined }));
+        if (done) break;
+        if (size + value.length > limits.maxOutput) {
+          stop();
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        size += value.length;
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks).toString("utf8");
+    };
+    try {
+      const [stdout, stderr] = await Promise.all([read(proc.stdout), read(proc.stderr)]);
+      return { code: await proc.exited, stdout, stderr };
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(escalation);
+      signal?.removeEventListener("abort", stop);
+    }
+  };
+}
+
+export const spawnRunner: Runner = spawnRunnerWith({ graceMs: 5000, maxOutput: 8_000_000 });
 
 /** Thrown when the model queue is full; the server answers 429. */
 export class AiBusyError extends Error {
@@ -496,15 +524,25 @@ export interface CliOptions {
   /** Working directory for the CLI: an empty directory so no project files or instructions are picked up. */
   cwd?: string;
   concurrency?: number;
-  /** Requests that may wait for a free process; more are refused with AiBusyError (default DDD_AI_QUEUE or 8). */
+  /** Requests that may wait for a free process; more are refused with AiBusyError (default 8). */
   queue?: number;
   /** Environment for the CLI process (default: cliEnv(), a minimal allowlist). */
   env?: Record<string, string>;
   /** Codex only: load the user's config.toml and rules (default false; DDD_CODEX_USER_CONFIG=1). */
   userConfig?: boolean;
+  /** Strings removed from every answer, e.g. the operator's account e-mail that the CLI shows the model. */
+  redact?: string[];
 }
 
-const queueSize = (o: CliOptions) => o.queue ?? (Number(process.env.DDD_AI_QUEUE) || 8);
+const queueSize = (o: CliOptions) => o.queue ?? 8;
+
+/** Replaces each term (case-insensitively) with "[redacted]"; the text stays valid JSON since terms hold no quotes. */
+export function redactor(terms: string[] | undefined): (text: string) => string {
+  const words = (terms ?? []).map((t) => t.trim()).filter((t) => t.length >= 3 && !/["\\]/.test(t));
+  if (!words.length) return (text) => text;
+  const pattern = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+  return (text) => text.replace(pattern, "[redacted]");
+}
 
 const emptyDir = () => mkdtempSync(join(tmpdir(), "ddd-ai-"));
 
@@ -516,6 +554,9 @@ function cliError(name: string, r: RunResult): Error {
 /**
  * Claude Code in print mode, with every tool disabled, no MCP servers, no settings/hooks,
  * and our system prompt instead of the coding-agent one.
+ *
+ * Claude Code adds the signed-in account's e-mail address and machine details to every request whatever the flags
+ * (2.1.x; `--bare` drops them only because it refuses OAuth sign-in), so answers pass through `redact`.
  */
 export function claudeCodeCompleter(options: CliOptions = {}): Completer {
   const bin = options.bin ?? "claude";
@@ -523,9 +564,15 @@ export function claudeCodeCompleter(options: CliOptions = {}): Completer {
   const cwd = options.cwd ?? emptyDir();
   const limit = limiter(options.concurrency ?? 2, queueSize(options));
   const env = options.env ?? cliEnv("claude");
-  const model = options.model ?? process.env.DDD_AI_MODEL;
+  const model = options.model;
   // Ghost text must arrive within seconds; the CLI's default (large) model takes far longer.
-  const inlineModel = options.inlineModel ?? process.env.DDD_AI_INLINE_MODEL ?? "haiku";
+  const inlineModel = options.inlineModel ?? "haiku";
+  const redact = redactor(options.redact);
+  // Linux caps one argument at 128 KiB and the DSL reference alone is about 90 KB: the prompts go in files.
+  const promptDir = emptyDir();
+  const promptFile = { main: join(promptDir, "system.md"), facilitate: join(promptDir, "facilitator.md") };
+  writeFileSync(promptFile.main, SYSTEM);
+  writeFileSync(promptFile.facilitate, FACILITATOR_SYSTEM);
   return {
     model: `${PROVIDER_LABEL["claude-code"]}${model ? ` ${model}` : ""}`,
     complete: (req) =>
@@ -544,8 +591,8 @@ export function claudeCodeCompleter(options: CliOptions = {}): Completer {
           "--no-session-persistence",
           "--effort",
           req.effort,
-          "--system-prompt",
-          systemFor(req.purpose),
+          "--system-prompt-file",
+          req.purpose === "facilitate" ? promptFile.facilitate : promptFile.main,
           ...(m ? ["--model", m] : []),
           ...(req.schema ? ["--json-schema", JSON.stringify(req.schema)] : []),
         ];
@@ -554,8 +601,8 @@ export function claudeCodeCompleter(options: CliOptions = {}): Completer {
         if (!out) throw cliError("claude", r);
         if (out.is_error) throw new Error(`claude: ${String(out.result ?? "error").slice(0, 300)}`);
         if (out.stop_reason === "refusal") return undefined;
-        if (req.schema) return out.structured_output !== undefined ? JSON.stringify(out.structured_output) : out.result;
-        return out.result;
+        const text = req.schema && out.structured_output !== undefined ? JSON.stringify(out.structured_output) : out.result;
+        return text === undefined ? undefined : redact(text);
       }, req.signal),
   };
 }
@@ -572,9 +619,10 @@ export function codexCompleter(options: CliOptions = {}): Completer {
   const env = options.env ?? cliEnv("codex");
   // Auth stays in CODEX_HOME (~/.codex); the user's config.toml (MCP servers, profiles, notify hooks) and
   // execpolicy rules are not loaded. DDD_CODEX_USER_CONFIG=1 keeps loading them (e.g. a custom model provider).
-  const isolation = (options.userConfig ?? process.env.DDD_CODEX_USER_CONFIG === "1") ? [] : ["--ignore-user-config", "--ignore-rules"];
-  const model = options.model ?? process.env.DDD_AI_CODEX_MODEL;
-  const inlineModel = options.inlineModel ?? process.env.DDD_AI_CODEX_INLINE_MODEL ?? model;
+  const isolation = options.userConfig ? [] : ["--ignore-user-config", "--ignore-rules"];
+  const model = options.model;
+  const inlineModel = options.inlineModel ?? model;
+  const redact = redactor(options.redact);
   return {
     model: `${PROVIDER_LABEL.codex}${model ? ` ${model}` : ""}`,
     complete: (req) =>
@@ -610,7 +658,7 @@ export function codexCompleter(options: CliOptions = {}): Completer {
           const r = await run(cmd, { stdin, cwd, timeoutMs: TIMEOUT[req.purpose], signal: req.signal, env });
           if (r.code !== 0) throw cliError("codex", r);
           const text = await readFile(outFile, "utf8").catch(() => "");
-          return text.trim() ? text : undefined;
+          return text.trim() ? redact(text) : undefined;
         } finally {
           await rm(dir, { recursive: true, force: true });
         }
@@ -620,26 +668,41 @@ export function codexCompleter(options: CliOptions = {}): Completer {
 
 // -- configuration -----------------------------------------------------------------
 
-/**
- * Every assistant this server can offer, from the environment:
- * `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` → Claude API; `claude` / `codex` on PATH → local CLIs.
- * `DDD_AI=off` disables AI; `DDD_AI=claude-code,codex` limits the choice.
- */
-export function assistantsFromEnv(which: (bin: string) => string | null = (b) => Bun.which(b)): Partial<Record<ProviderId, ModelAssistant>> {
-  const setting = (process.env.DDD_AI ?? "").trim();
-  if (setting === "off") return {};
-  const allowed = setting ? new Set(setting.split(",").map((s) => s.trim())) : undefined;
-  const ok = (id: ProviderId) => !allowed || allowed.has(id);
-  const out: Partial<Record<ProviderId, ModelAssistant>> = {};
-  if (ok("api") && (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN)) out.api = claudeAssistant();
-  const claudeBin = process.env.DDD_CLAUDE_BIN ?? which("claude");
-  if (ok("claude-code") && claudeBin) out["claude-code"] = assistantWith(claudeCodeCompleter({ bin: claudeBin }));
-  const codexBin = process.env.DDD_CODEX_BIN ?? which("codex");
-  if (ok("codex") && codexBin) out.codex = assistantWith(codexCompleter({ bin: codexBin }));
-  return out;
+/** The e-mail address the Claude Code CLI is signed in with (`claude auth status`), or undefined. */
+export function claudeAccountEmail(bin: string): string | undefined {
+  try {
+    const r = Bun.spawnSync([bin, "auth", "status", "--json"], { env: cliEnv("claude"), stdout: "pipe", stderr: "ignore", timeout: 15_000 });
+    const email = (JSON.parse(r.stdout.toString()) as { email?: unknown }).email;
+    return typeof email === "string" && email ? email : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** The first configured assistant (kept for callers that need only one). */
-export function assistantFromEnv(): ModelAssistant | undefined {
-  return Object.values(assistantsFromEnv())[0];
+/**
+ * Every assistant this server can offer: the Claude API when a key is set, the `claude` / `codex` CLIs when installed.
+ * `ai.providers` narrows the choice; the Claude Code account's address is redacted from answers.
+ */
+export function assistantsFrom(
+  ai: AiConfig,
+  deps: { which?: (bin: string) => string | null; accountOf?: (claudeBin: string) => string | undefined } = {},
+): Partial<Record<ProviderId, ModelAssistant>> {
+  const which = deps.which ?? ((b: string) => Bun.which(b));
+  const accountOf = deps.accountOf ?? claudeAccountEmail;
+  if (ai.providers === "off") return {};
+  const ok = (id: ProviderId) => !ai.providers || ai.providers.includes(id);
+  const out: Partial<Record<ProviderId, ModelAssistant>> = {};
+  if (ok("api") && ai.apiKey) out.api = assistantWith(apiCompleter({ ...(ai.model ? { model: ai.model } : {}), ...(ai.inlineModel ? { inlineModel: ai.inlineModel } : {}) }));
+  const claudeBin = ai.claudeBin ?? which("claude");
+  if (ok("claude-code") && claudeBin) {
+    const account = accountOf(claudeBin);
+    out["claude-code"] = assistantWith(
+      claudeCodeCompleter({ bin: claudeBin, model: ai.model, inlineModel: ai.inlineModel, queue: ai.queue, redact: [...ai.redact, ...(account ? [account] : [])] }),
+    );
+  }
+  const codexBin = ai.codexBin ?? which("codex");
+  if (ok("codex") && codexBin) {
+    out.codex = assistantWith(codexCompleter({ bin: codexBin, model: ai.codexModel, inlineModel: ai.codexInlineModel, queue: ai.queue, userConfig: ai.codexUserConfig, redact: ai.redact }));
+  }
+  return out;
 }

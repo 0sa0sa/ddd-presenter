@@ -1,5 +1,6 @@
 import { countNodes, ExprSyntaxError, isArithOp, parseExpr, type ArithOp, type BinaryOp, type Expr, type NamedArg } from "./expr.ts";
 import type { AggregateIR, ContextIR, StateGuardIR } from "./ir.ts";
+import { toSnake } from "./names.ts";
 import { assignable, closest, isNumeric, isOrderable, resolveType, sameType, T, typeToString, type Type } from "./types.ts";
 
 /** Built-in rule functions. Also reserved: they cannot name extension points, parameters or use case variables. */
@@ -83,11 +84,22 @@ export interface NamedValue {
   fieldType: Type;
 }
 
+/**
+ * What kind of mistake an expression error is, for callers that treat some kinds specially (the validator
+ * suppresses follow-up errors and explains shadowed enum values). Errors without a code are reported as they are.
+ */
+export type ExprErrorKind =
+  /** A bare name that is not a field, parameter, variable or function; `name` holds it. */
+  | { code: "unknown-name"; name: string }
+  /** Operand or result types that do not fit (comparison, arithmetic, expected type). */
+  | { code: "type-mismatch" };
+
 export interface ExprError {
   message: string;
   hint?: string;
   start: number;
   end: number;
+  kind?: ExprErrorKind;
 }
 
 export interface ExprEnv {
@@ -137,8 +149,8 @@ class Checker {
   readonly items: Type[] = [];
   constructor(readonly env: ExprEnv) {}
 
-  fail(node: Expr, message: string, hint?: string): undefined {
-    this.errors.push({ message, hint, start: node.start, end: node.end });
+  fail(node: Expr, message: string, hint?: string, kind?: ExprErrorKind): undefined {
+    this.errors.push({ message, hint, start: node.start, end: node.end, ...(kind ? { kind } : {}) });
     return undefined;
   }
 
@@ -175,18 +187,8 @@ class Checker {
     return undefined;
   }
 
-  /** Narrowing key for `x` / `x.y` paths so `x != null and x > y` type-checks. */
-  key(e: TExpr): string | undefined {
-    if (e.t === "field") return e.owner ? (this.key(e.owner) ? `${this.key(e.owner)}.${e.name}` : undefined) : `self.${e.name}`;
-    if (e.t === "param") return `param.${e.name}`;
-    if (e.t === "local") return `local.${e.name}`;
-    if (e.t === "item") return `item.${e.depth}`;
-    if (e.t === "principal") return `principal.${e.member}`;
-    return undefined;
-  }
-
   narrow(e: TExpr, narrowed: Set<string>): TExpr {
-    const k = this.key(e);
+    const k = narrowKey(e);
     if (k && narrowed.has(k) && e.type.k === "optional") return { ...e, type: e.type.inner };
     return e;
   }
@@ -316,7 +318,7 @@ class Checker {
       }
     }
     const r = this.arithType(op, left, right);
-    if ("message" in r) return this.fail(node, r.message, r.hint);
+    if ("message" in r) return this.fail(node, r.message, r.hint, { code: "type-mismatch" });
     return { t: "binary", op, left, right, type: r };
   }
 
@@ -343,7 +345,7 @@ class Checker {
     }
     if (env.allowSelfGuards && env.self?.aggregate) {
       const g = env.self.aggregate.stateGuards.find((x) => x.name === n);
-      if (g) return this.guardRef(node, env.self.aggregate, g, undefined, []);
+      if (g) return this.guardRef(node, env.self.aggregate, g, undefined, [], narrowed);
     }
     if (n === "principal" && env.principal) {
       const claims = [...env.principal.members.keys()].filter((k) => k !== "id" && k !== "roles");
@@ -375,6 +377,7 @@ class Checker {
         : suggestion
           ? `Did you mean "${suggestion}"?`
           : undefined,
+      { code: "unknown-name", name: n },
     );
   }
 
@@ -421,7 +424,7 @@ class Checker {
     if (owner.type.k === "aggregate" && env.allowReceiverGuards) {
       const ag = env.context.aggregates.find((a) => a.name === (owner.type as { name: string }).name);
       const g = ag?.stateGuards.find((x) => x.name === node.name);
-      if (ag && g) return this.guardRef(node, ag, g, owner, []);
+      if (ag && g) return this.guardRef(node, ag, g, owner, [], narrowed);
     }
     const fields = this.fieldsOfType(owner.type);
     if (!fields) return this.fail(node, `${typeToString(owner.type)} has no fields`);
@@ -433,7 +436,7 @@ class Checker {
     return this.narrow({ t: "field", name: node.name, owner, type: ft }, narrowed);
   }
 
-  guardRef(node: Expr, aggregate: AggregateIR, guard: StateGuardIR, receiver: TExpr | undefined, argNodes: Expr[]): TExpr | undefined {
+  guardRef(node: Expr, aggregate: AggregateIR, guard: StateGuardIR, receiver: TExpr | undefined, argNodes: Expr[], narrowed: Set<string>): TExpr | undefined {
     const ctx = this.env.context;
     if (argNodes.length !== guard.parameters.length) {
       return this.fail(
@@ -450,7 +453,7 @@ class Checker {
         ok = false;
         return;
       }
-      const a = this.check(argNodes[i]!, new Set(), r.type);
+      const a = this.check(argNodes[i]!, narrowed, r.type);
       if (!a) {
         ok = false;
         return;
@@ -512,7 +515,7 @@ class Checker {
       }
       if (env.allowSelfGuards && env.self?.aggregate && !env.params.has(name) && !env.locals.has(name)) {
         const g = env.self.aggregate.stateGuards.find((x) => x.name === name);
-        if (g) return this.guardRef(node, env.self.aggregate, g, undefined, node.args);
+        if (g) return this.guardRef(node, env.self.aggregate, g, undefined, node.args, narrowed);
       }
       const ext = env.context.extensionPoints.find((x) => x.name === name);
       if (ext) {
@@ -549,7 +552,7 @@ class Checker {
       if (owner.type.k === "aggregate") {
         const ag = env.context.aggregates.find((a) => a.name === (owner.type as { name: string }).name)!;
         const g = ag.stateGuards.find((x) => x.name === callee.name);
-        if (g) return this.guardRef(node, ag, g, owner, node.args);
+        if (g) return this.guardRef(node, ag, g, owner, node.args, narrowed);
         return this.fail(callee, `${ag.name} has no state guard "${callee.name}"`);
       }
     }
@@ -631,7 +634,7 @@ class Checker {
         return this.fail(
           node,
           `Entity ${name} belongs to aggregate ${owner.name} and can only be constructed inside ${owner.name}'s factories and operations`,
-          `Give the operation the entity's fields as parameters and build it in changes, e.g. ${toFieldName(name)}s: append(${toFieldName(name)}s, ${name}(...))`,
+          `Give the operation the entity's fields as parameters and build it in changes, e.g. ${toSnake(name)}s: append(${toSnake(name)}s, ${name}(...))`,
         );
       }
       kind = "entity";
@@ -847,7 +850,7 @@ class Checker {
       if (!left) return undefined;
       if (!sameType(left.type, BOOL)) return this.fail(node.left, `"${op}" requires Boolean operands, got ${typeToString(left.type)}`);
       const rightNarrowed = new Set(narrowed);
-      for (const k of this.nullFacts(left, op === "and")) rightNarrowed.add(k);
+      for (const k of nullFacts(left, op === "and")) rightNarrowed.add(k);
       const right = this.check(node.right, rightNarrowed, BOOL);
       if (!right) return undefined;
       if (!sameType(right.type, BOOL)) return this.fail(node.right, `"${op}" requires Boolean operands, got ${typeToString(right.type)}`);
@@ -882,15 +885,15 @@ class Checker {
     }
     if (!left || !right) return undefined;
     if (left.type.k === "optional" || right.type.k === "optional") {
-      return this.fail(node, `Cannot compare optional value with "${op}"`, "Check for null first, e.g. `x != null and x " + op + " y`");
+      return this.fail(node, `Cannot compare optional value with "${op}"`, "Check for null first, e.g. `x != null and x " + op + " y`", { code: "type-mismatch" });
     }
     if (op === "==" || op === "!=") {
       const ok = sameType(left.type, right.type) || (isNumeric(left.type) && isNumeric(right.type));
-      if (!ok) return this.fail(node, `Cannot compare ${typeToString(left.type)} with ${typeToString(right.type)}`);
+      if (!ok) return this.fail(node, `Cannot compare ${typeToString(left.type)} with ${typeToString(right.type)}`, undefined, { code: "type-mismatch" });
       if (left.type.k === "list") return this.fail(node, "Lists cannot be compared with == / !=; use is_empty or contains");
     } else {
       const ok = (isNumeric(left.type) && isNumeric(right.type)) || (sameType(left.type, right.type) && isOrderable(left.type));
-      if (!ok) return this.fail(node, `"${op}" is not defined for ${typeToString(left.type)} and ${typeToString(right.type)}`);
+      if (!ok) return this.fail(node, `"${op}" is not defined for ${typeToString(left.type)} and ${typeToString(right.type)}`, undefined, { code: "type-mismatch" });
     }
     return { t: "binary", op, left, right, type: BOOL };
   }
@@ -901,19 +904,34 @@ class Checker {
     return env.params.has(n) || env.locals.has(n) || !!env.self?.fields.has(n);
   }
 
-  /** Keys proven non-null when `e` evaluates to `whenTrue`. */
-  nullFacts(e: TExpr, whenTrue: boolean): string[] {
-    if (e.t === "isNull") {
-      const proven = whenTrue ? e.negate : !e.negate;
-      const k = this.key(e.operand);
-      return proven && k ? [k] : [];
-    }
-    if (e.t === "binary" && e.op === (whenTrue ? "and" : "or")) {
-      return [...this.nullFacts(e.left, whenTrue), ...this.nullFacts(e.right, whenTrue)];
-    }
-    if (e.t === "not") return this.nullFacts(e.operand, !whenTrue);
-    return [];
+}
+
+/** Narrowing key for `x` / `x.y` paths so `x != null and x > y` type-checks. */
+function narrowKey(e: TExpr): string | undefined {
+  if (e.t === "field") {
+    if (!e.owner) return `self.${e.name}`;
+    const owner = narrowKey(e.owner);
+    return owner ? `${owner}.${e.name}` : undefined;
   }
+  if (e.t === "param") return `param.${e.name}`;
+  if (e.t === "local") return `local.${e.name}`;
+  if (e.t === "item") return `item.${e.depth}`;
+  if (e.t === "principal") return `principal.${e.member}`;
+  return undefined;
+}
+
+/** Narrowing keys (`local.x`, `param.x`, `self.x.y`, …) proven non-null when `e` evaluates to `whenTrue`. */
+export function nullFacts(e: TExpr, whenTrue: boolean): string[] {
+  if (e.t === "isNull") {
+    const proven = whenTrue ? e.negate : !e.negate;
+    const k = narrowKey(e.operand);
+    return proven && k ? [k] : [];
+  }
+  if (e.t === "binary" && e.op === (whenTrue ? "and" : "or")) {
+    return [...nullFacts(e.left, whenTrue), ...nullFacts(e.right, whenTrue)];
+  }
+  if (e.t === "not") return nullFacts(e.operand, !whenTrue);
+  return [];
 }
 
 /** Parses and type-checks an expression. `expected` enables contextual enum resolution and assignability checks. */
@@ -930,7 +948,7 @@ export function checkExpression(src: string, env: ExprEnv, expected?: Type): Che
   const c = new Checker(env);
   const expr = c.check(ast, new Set(), expected);
   if (expr && expected && !assignable(expr.type, expected)) {
-    c.fail(ast, `Expected ${typeToString(expected)}, got ${typeToString(expr.type)}`);
+    c.fail(ast, `Expected ${typeToString(expected)}, got ${typeToString(expr.type)}`, undefined, { code: "type-mismatch" });
     return { errors: c.errors, nodeCount: countNodes(ast) };
   }
   return { expr: c.errors.length ? undefined : expr, errors: c.errors, nodeCount: countNodes(ast) };
@@ -976,8 +994,4 @@ export function exprChildren(e: TExpr): TExpr[] {
     case "hasPermission":
       return [];
   }
-}
-
-function toFieldName(typeName: string): string {
-  return typeName.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 }

@@ -1,9 +1,10 @@
 import { formatPath, leadingLoads, requiresPrincipal, resolveType, usesPermissions, walkExpr, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import { paramTypes, type PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
-import { Code, emitAs, emitExpr, MAX_LINE, pascal, pyString, pyType, toSnake, type ExprContext, type Imports } from "./support.ts";
+import { Code, EXIT_PARAMS, comment, emitAs, emitExpr, MAX_LINE, pascal, pyString, pyType, toSnake, type ExprContext, type Imports } from "./support.ts";
 
-import { accessCtx, requirementKwargs, requirementText, rolesTuple, securityModule } from "./security.ts";
+import { accessCtx, requirementKwargs, rolesTuple, securityModule } from "./security.ts";
+import { bindings, requirementText } from "../shared.ts";
 
 export function repoAttr(aggregate: string): string {
   return `${toSnake(aggregate)}_repository`;
@@ -77,9 +78,10 @@ export function portsFile(L: Layout): PyFile {
     c.line("@dataclass(frozen=True)");
     c.line("class RecordedResult:");
     c.indent(() => {
-      c.docstring("What an idempotent use case returned for one idempotency key.");
+      c.docstring("What an idempotent use case returned for one idempotency key, and the command it ran (its SHA-256).");
       c.line();
       c.line("value: object");
+      c.line("command_sha256: str");
     });
     c.line().line();
     c.line("class IdempotencyStore(Protocol):");
@@ -88,7 +90,7 @@ export function portsFile(L: Layout): PyFile {
         [
           "Results of idempotent use cases by key: a repeated command returns the first result instead of running again.",
           "",
-          "record() is called inside the use case's transaction, before commit. Store the record in the same transaction as the aggregates, so a rolled-back run leaves none, and make (use_case, key) unique so that two concurrent runs with the same key cannot both commit. Only successful runs are recorded; a failed one may be retried.",
+          "The unit of work provides it, bound to its transaction: record() runs before commit, so a rolled-back run leaves no record. Make (use_case, key) unique so that two concurrent runs with the same key cannot both commit. Only successful runs are recorded; a failed one may be retried.",
         ].join("\n"),
       );
       c.line();
@@ -98,13 +100,35 @@ export function portsFile(L: Layout): PyFile {
     });
   }
   c.line().line();
+  imp.from("typing", "Self");
+  imp.from("types", "TracebackType");
   c.line("class UnitOfWork(Protocol):");
   c.indent(() => {
-    c.docstring("Transaction boundary of a use case.");
+    c.docstring(
+      [
+        `One transaction of the ${L.ca.ir.name} context and the repositories bound to it.`,
+        "",
+        "Use cases take a factory (`Callable[[], UnitOfWork]`) and open one per call: `with unit_of_work() as uow:`. Each one owns its connection, transaction and the versions its repositories loaded, so use cases can be shared by concurrent requests. `commit()` makes the writes so far durable; leaving the block without it, or with an exception, rolls back.",
+      ].join("\n"),
+    );
+    for (const ag of L.ca.ir.aggregates) {
+      c.line();
+      c.line("@property");
+      c.line(`def ${repoAttr(ag.name)}(self) -> ${ag.name}Repository: ...`);
+    }
+    if (L.ca.ir.useCases.some((u) => u.idempotencyKey)) {
+      c.line();
+      c.line("@property");
+      c.line("def idempotency_store(self) -> IdempotencyStore: ...");
+    }
     c.line();
     c.line("def commit(self) -> None: ...");
     c.line();
-    c.line("def rollback(self) -> None: ...");
+    c.line("def __enter__(self) -> Self: ...");
+    c.line();
+    c.line("def __exit__(");
+    c.indent(() => EXIT_PARAMS.forEach((p) => c.line(p)));
+    c.line(") -> None: ...");
   });
   const exts = L.ca.ir.extensionPoints;
   c.line().line();
@@ -137,12 +161,16 @@ export function resolveReturn(L: Layout, src: string): Type {
 }
 
 interface Deps {
+  /** Aggregates whose repositories the steps use (through the unit of work). */
   repos: string[];
   clock: boolean;
   ids: boolean;
   extensions: boolean;
   publisher: boolean;
-  uow: boolean;
+  /** `transaction: required`: the steps commit once, at the end. */
+  transactional: boolean;
+  /** The use case opens a unit of work (it uses a repository, a transaction or the idempotency store). */
+  unitOfWork: boolean;
   /** The use case declares an idempotency_key. */
   idempotency: boolean;
   /** Cross-tenant use cases record each access (`CrossTenantAudit`). */
@@ -151,13 +179,15 @@ interface Deps {
 
 export function useCaseDeps(L: Layout, uc: UseCaseIR): Deps {
   const info = L.ca.useCases.get(uc.name)!;
+  const transactional = uc.transaction === "required";
   return {
     repos: info.repositories,
     clock: info.usesClock,
     ids: info.usesIds,
     extensions: info.extensions.length > 0,
     publisher: info.publishes.length > 0,
-    uow: uc.transaction === "required",
+    transactional,
+    unitOfWork: transactional || info.repositories.length > 0 || !!uc.idempotencyKey,
     idempotency: !!uc.idempotencyKey,
     ...(L.scopeOf(uc) === "cross_tenant" ? { audit: true } : {}),
   };
@@ -165,13 +195,12 @@ export function useCaseDeps(L: Layout, uc: UseCaseIR): Deps {
 
 /** Constructor keyword names, in a stable order (shared with the test generator). */
 export function depParams(d: Deps): { name: string; type: string }[] {
-  const out = d.repos.map((r) => ({ name: repoAttr(r), type: `${r}Repository` }));
+  const out: { name: string; type: string }[] = [];
+  if (d.unitOfWork) out.push({ name: "unit_of_work", type: "UnitOfWork" });
   if (d.clock) out.push({ name: "clock", type: "Clock" });
   if (d.ids) out.push({ name: "ids", type: "IdGenerator" });
   if (d.extensions) out.push({ name: "extensions", type: "Extensions" });
   if (d.publisher) out.push({ name: "event_publisher", type: "EventPublisher" });
-  if (d.uow) out.push({ name: "unit_of_work", type: "UnitOfWork" });
-  if (d.idempotency) out.push({ name: "idempotency_store", type: "IdempotencyStore" });
   if (d.audit) out.push({ name: "audit", type: "CrossTenantAudit" });
   return out;
 }
@@ -216,7 +245,7 @@ function describeSteps(steps: StepIR[], indent = "    ", counter = { n: 0 }): st
         out.push(`${p}let ${s.name} = ${s.value}`);
         break;
       case "if":
-        out.push(`${p}if ${s.condition}:`);
+        out.push(`${p}if ${s.condition.replace(/\s+/g, " ")}:`);
         out.push(...describeSteps(s.then, indent + "    ", counter));
         if (s.else.length) {
           out.push(`${indent}   else:`);
@@ -275,7 +304,9 @@ function useCase(L: Layout, c: Code, uc: UseCaseIR, imp: Imports): void {
     d.push("", "Steps:", ...describeSteps(uc.steps));
     c.docstring(d.join("\n"));
     c.line();
-    c.line(`def __init__(self${params.length ? ", *" : ""}${params.map((p) => `, ${p.name}: ${p.type}`).join("")}) -> None:`);
+    if (deps.unitOfWork) imp.from("collections.abc", "Callable");
+    const annotation = (p: { name: string; type: string }) => (p.name === "unit_of_work" ? `Callable[[], ${p.type}]` : p.type);
+    c.line(`def __init__(self${params.length ? ", *" : ""}${params.map((p) => `, ${p.name}: ${annotation(p)}`).join("")}) -> None:`);
     c.indent(() => {
       if (!params.length) c.line("pass");
       for (const p of params) c.line(`self._${p.name} = ${p.name}`);
@@ -293,14 +324,16 @@ function useCase(L: Layout, c: Code, uc: UseCaseIR, imp: Imports): void {
     }
     c.indent(() => {
       const doc = [
-        deps.uow
-          ? "Runs the steps in one transaction. Events marked publish_after_commit are published only after a successful commit."
-          : "Runs the steps without a transaction boundary.",
+        deps.transactional
+          ? "Runs the steps in one unit of work and commits once at the end. Events marked publish_after_commit are published only after a successful commit."
+          : deps.unitOfWork
+            ? "Runs the steps in a unit of work without a transaction boundary: each save is committed on its own."
+            : "Runs the steps without a transaction boundary.",
       ];
       if (uc.idempotencyKey) {
         doc.push(
           "",
-          `Idempotent by command.${uc.idempotencyKey}: a key that already succeeded returns the recorded result without running the steps, saving or publishing again. Failed runs are not recorded.${tenantSource ? (auth ? " Keys are kept per tenant and principal, and authorization runs before the lookup." : " Keys are kept per tenant.") : auth ? " Keys are kept per principal, and authorization runs before the lookup." : ""}`,
+          `Idempotent by command.${uc.idempotencyKey}: a key that already succeeded returns the recorded result without running the steps, saving or publishing again. A key reused with another command raises IdempotencyKeyReused. Failed runs are not recorded.${tenantSource ? (auth ? " Keys are kept per tenant and principal, and authorization runs before the lookup." : " Keys are kept per tenant.") : auth ? " Keys are kept per principal, and authorization runs before the lookup." : ""}`,
         );
       }
       if (auth && scope === "tenant") {
@@ -332,56 +365,54 @@ function useCase(L: Layout, c: Code, uc: UseCaseIR, imp: Imports): void {
         c.line(`principal = authorize(principal, ${pyString(uc.name)}${requirementKwargs(auth.roles, auth.permissions)})`);
       }
       if (auth?.rule && !auth.after) emitAllowIf(auth.rule);
-      const record = () => {
-        if (!uc.idempotencyKey) return;
-        imp.from(L.ports, "RecordedResult");
-        c.line(`self._idempotency_store.record(${pyString(uc.name)}, key, RecordedResult(value=${ret === "None" ? "None" : "result"}))`);
-      };
-      if (uc.idempotencyKey) {
-        // Keys are kept per tenant (and principal): the same key in another tenant is another request.
-        if (tenantSource) c.line(`key = f"{${tenantSource}}:${auth ? "{principal.id}:" : ""}{command.${uc.idempotencyKey}}"`);
-        else c.line(auth ? `key = f"{principal.id}:{command.${uc.idempotencyKey}}"` : `key = str(command.${uc.idempotencyKey})`);
-        c.line(`recorded = self._idempotency_store.get(${pyString(uc.name)}, key)`);
-        c.line("if recorded is not None:");
-        c.indent(() => {
-          if (ret === "None") c.line("return");
-          else {
-            imp.from("typing", "cast");
-            c.line(`return cast(${ret}, recorded.value)`);
-          }
-        });
-      }
       c.line("after_commit: list[DomainEvent] = []");
-      const call = `self._run(command, ${runTakesPrincipal ? "principal, " : ""}${runTakesTenant ? `${tenantSource}, ` : ""}after_commit)`;
-      if (deps.uow) {
-        c.line("try:");
-        c.indent(() => {
-          c.line(ret === "None" ? call : `result = ${call}`);
-          record();
-          c.line("self._unit_of_work.commit()");
-        });
-        c.line("except BaseException:");
-        c.indent(() => {
-          c.line("self._unit_of_work.rollback()");
-          c.line("raise");
-        });
-      } else if (L.model.security?.tenancy && ret !== "None" && !uc.idempotencyKey && !(deps.publisher && info.publishes.length)) {
-        // Nothing runs after the steps: return their result directly (ruff RET504; tenancy models only, so the
-        // output of older models stays byte for byte the same).
-        c.line(`return ${call}`);
-        return;
-      } else {
+      const call = `self._run(${deps.unitOfWork ? "uow, " : ""}command, ${runTakesPrincipal ? "principal, " : ""}${runTakesTenant ? `${tenantSource}, ` : ""}after_commit)`;
+      const publishes = deps.publisher && info.publishes.length > 0;
+      // Nothing runs after the steps: return their result directly (ruff RET504).
+      const direct = ret !== "None" && !deps.transactional && !uc.idempotencyKey && !publishes;
+      const steps = () => {
+        if (uc.idempotencyKey) {
+          // Keys are kept per tenant (and principal): the same key in another tenant is another request.
+          imp.from(L.runtime, "IdempotencyKeyReused", "command_sha256", "idempotency_key");
+          imp.from(L.ports, "RecordedResult");
+          const parts = [...(tenantSource ? [tenantSource] : []), ...(auth ? ["principal.id"] : []), `command.${uc.idempotencyKey}`];
+          c.line(`key = idempotency_key(${parts.join(", ")})`);
+          c.line(`recorded = uow.idempotency_store.get(${pyString(uc.name)}, key)`);
+          c.line("if recorded is not None:");
+          c.indent(() => {
+            c.line("if recorded.command_sha256 != command_sha256(command):");
+            c.indent(() => c.line(`raise IdempotencyKeyReused(use_case=${pyString(uc.name)})`));
+            if (ret === "None") c.line("return");
+            else {
+              imp.from("typing", "cast");
+              c.line(`return cast(${ret}, recorded.value)`);
+            }
+          });
+        }
+        if (direct) {
+          c.line(`return ${call}`);
+          return;
+        }
         c.line(ret === "None" ? call : `result = ${call}`);
-        record();
-      }
-      if (deps.publisher && info.publishes.length) {
+        if (uc.idempotencyKey) {
+          const value = ret === "None" ? "None" : "result";
+          c.line(`uow.idempotency_store.record(${pyString(uc.name)}, key, RecordedResult(value=${value}, command_sha256=command_sha256(command)))`);
+        }
+        if (deps.transactional || uc.idempotencyKey) c.line("uow.commit()");
+      };
+      if (deps.unitOfWork) {
+        c.line("with self._unit_of_work() as uow:");
+        c.indent(steps);
+      } else steps();
+      if (direct) return;
+      if (publishes) {
         c.line("if after_commit:");
         c.indent(() => c.line("self._event_publisher.publish(tuple(after_commit))"));
       }
       if (ret !== "None") c.line("return result");
     });
     c.line();
-    const runParams = [`command: ${uc.command}`, ...(runTakesPrincipal ? ["principal: Principal"] : []), ...(runTakesTenant ? ["tenant: TenantId"] : []), "after_commit: list[DomainEvent]"];
+    const runParams = [...(deps.unitOfWork ? ["uow: UnitOfWork"] : []), `command: ${uc.command}`, ...(runTakesPrincipal ? ["principal: Principal"] : []), ...(runTakesTenant ? ["tenant: TenantId"] : []), "after_commit: list[DomainEvent]"];
     if (runTakesTenant) imp.from(sec, "TenantId");
     const runHead = `def _run(self, ${runParams.join(", ")}) -> ${ret}:`;
     if (runHead.length + 4 <= MAX_LINE) c.line(runHead);
@@ -399,7 +430,7 @@ function useCase(L: Layout, c: Code, uc: UseCaseIR, imp: Imports): void {
       const afterStep = (s: StepIR) => {
         if (auth?.rule && s === auth.after) emitAllowIf(auth.rule);
       };
-      emitSteps(L, c, uc.steps, ectx, imp, counter, bindings(uc.steps), info.returnType, afterStep, runTakesTenant ? "tenant" : undefined);
+      emitSteps(L, c, uc.steps, ectx, imp, counter, bindings(uc.steps), info.returnType, afterStep, runTakesTenant ? "tenant" : undefined, !deps.transactional);
     });
   });
 }
@@ -423,6 +454,7 @@ function emitSteps(
   returnType: Type | undefined,
   afterStep?: (s: StepIR) => void,
   tenant?: string,
+  commitEachSave = false,
 ): void {
   const aggregateOf = (v: string) => L.ca.ir.aggregates.find((a) => a.name === vars.get(v));
   /** `tenant, ` before the arguments of a repository call of a tenant-scoped aggregate. */
@@ -445,7 +477,7 @@ function emitSteps(
         const ag = L.ca.ir.aggregates.find((a) => a.name === s.aggregate)!;
         const key = X([...s.path, "by"]);
         c.line(`# ${n}. load ${s.aggregate}`);
-        c.line(`${s.as} = self._${repoAttr(ag.name)}.get(${bound(ag.name)}${key})`);
+        c.line(`${s.as} = uow.${repoAttr(ag.name)}.get(${bound(ag.name)}${key})`);
         c.line(`if ${s.as} is None:`);
         c.indent(() => {
           if (s.notFound) {
@@ -487,7 +519,9 @@ function emitSteps(
       case "save": {
         const ag = aggregateOf(s.target)!;
         c.line(`# ${n}. save ${s.target}`);
-        c.line(`self._${repoAttr(ag.name)}.save(${bound(ag.name)}${s.target})`);
+        c.line(`uow.${repoAttr(ag.name)}.save(${bound(ag.name)}${s.target})`);
+        // transaction: none: every save is its own transaction.
+        if (commitEachSave) c.line("uow.commit()");
         break;
       }
       case "publish": {
@@ -499,18 +533,18 @@ function emitSteps(
         break;
       }
       case "if": {
-        c.line(`# ${n}. if ${s.condition}`);
+        c.line(comment(`${n}. if ${s.condition}`));
         c.line(`if ${X([...s.path, "condition"])}:`);
         c.indent(() => {
           if (!s.then.length) c.line("pass");
-          emitSteps(L, c, s.then, ectx, imp, counter, vars, returnType, undefined, tenant);
+          emitSteps(L, c, s.then, ectx, imp, counter, vars, returnType, undefined, tenant, commitEachSave);
         });
         if (s.else.length && endsTerminal(s.then)) {
           // The then-branch returns or raises, so the else-branch needs no `else:` (ruff RET505 / RET506).
-          emitSteps(L, c, s.else, ectx, imp, counter, vars, returnType, undefined, tenant);
+          emitSteps(L, c, s.else, ectx, imp, counter, vars, returnType, undefined, tenant, commitEachSave);
         } else if (s.else.length) {
           c.line("else:");
-          c.indent(() => emitSteps(L, c, s.else, ectx, imp, counter, vars, returnType, undefined, tenant));
+          c.indent(() => emitSteps(L, c, s.else, ectx, imp, counter, vars, returnType, undefined, tenant, commitEachSave));
         }
         break;
       }
@@ -570,14 +604,3 @@ function touchesTenantRepo(L: Layout, uc: UseCaseIR): boolean {
   return walk(uc.steps);
 }
 
-/** Variable → aggregate bindings of one use case (names are unique within a use case). */
-function bindings(steps: StepIR[], out = new Map<string, string>()): Map<string, string> {
-  for (const s of steps) {
-    if (s.kind === "load" || s.kind === "create") out.set(s.as, s.aggregate);
-    if (s.kind === "if") {
-      bindings(s.then, out);
-      bindings(s.else, out);
-    }
-  }
-  return out;
-}

@@ -26,6 +26,7 @@ import { prop } from "./names.ts";
 import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
+import { describeThen, scenarioDoc } from "../shared.ts";
 
 // ---------------------------------------------------------------------------
 // testing.ts — in-memory adapters for the ports of one context
@@ -108,29 +109,6 @@ export function testFile(L: TsLayout, module: string, doc: string, imp: TsImport
   const used = ["describe", "expect", "test"].filter((n) => new RegExp(`(^|[^\\w.])${n}\\(`).test(body));
   imp.value(runner(L), ...used);
   return { path: L.file(module), content: assemble(header(L.model), doc, imp, body) };
-}
-
-function describeThen(t: ScenarioThenIR): string[] {
-  const out: string[] = [];
-  if (t.raises) out.push(`raises ${t.raises}`);
-  if (t.hasReturns) out.push(`returns ${spacedJson(t.returns)}`);
-  if (t.state) out.push(`state ${spacedJson(t.state)}`);
-  if (t.emits) out.push(t.emits.length ? `emits ${t.emits.map((e) => e.event).join(", ")}` : "emits nothing");
-  return out;
-}
-
-/** JSON with spaces after separators (so long doc lines can wrap); `path` bookkeeping keys are dropped. */
-function spacedJson(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(spacedJson).join(", ")}]`;
-  if (v && typeof v === "object") {
-    const entries = Object.entries(v).filter(([k, x]) => k !== "path" && x !== undefined);
-    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}: ${spacedJson(x)}`).join(", ")}}`;
-  }
-  return JSON.stringify(v ?? null);
-}
-
-function scenarioDoc(sc: { description?: string }, lines: string[]): string {
-  return [sc.description ?? "Scenario generated from the model.", "", ...lines].join("\n");
 }
 
 export function importError(L: TsLayout, imp: TsImports, name: string): void {
@@ -679,5 +657,19 @@ function otherTenantTest(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): v
     c.line(`await expectRejects(() => useCase.execute(command, principal), ${error});`);
     if (deps.uow) c.line("expect(unitOfWork.committed).toBe(false);");
     if (deps.publisher) c.line("expect(eventPublisher.published).toEqual([]);");
+  }, ");");
+  const given = sc.given.aggregates.find((a) => a.type === first.aggregate)!;
+  const identity = prop(L.aggregate(first.aggregate)!.identity);
+  imp.value(L.contextTesting, `InMemory${first.aggregate}Repository`);
+  c.line();
+  c.doc(`Rows are keyed by (tenant, id): another tenant may store a ${first.aggregate} with the same id, and each tenant reads its own.`);
+  c.block(`test("tenancy: two tenants may use the same ${first.aggregate} id", () =>`, () => {
+    c.line(`const repository = new InMemory${first.aggregate}Repository();`);
+    c.line(`const mine = ${build(L, first.aggregate, "aggregate", given.fields, imp)};`);
+    c.line(`const theirs = ${build(L, first.aggregate, "aggregate", given.fields, imp, otherTenant(L))};`);
+    c.line("repository.seed(mine);");
+    c.line("repository.save(theirs.tenantId, theirs);");
+    c.line(`expect(repository.get(mine.tenantId, mine.${identity})).toBe(mine);`);
+    c.line(`expect(repository.get(theirs.tenantId, mine.${identity})).toBe(theirs);`);
   }, ");");
 }

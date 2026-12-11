@@ -1,6 +1,6 @@
 import { flowsMarkdown, formatPath, REVIEW_CATEGORIES, reviewMarkdown, reviewQuestions, validateModelText, type Analysis, type ModelIR, type Path, type ProofReport, type ReviewQuestion, type ReviewVerdict } from "@ddd/core";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, describeError } from "../api.ts";
+import { api, ApiError, describeError, type ProofReason } from "../api.ts";
 import { downloadBlob, safeFileName } from "../lib/download.ts";
 import { answersOf, filterQuestions, reviewState, type ReviewFilter, type StoredAnswer } from "../lib/review.ts";
 import { FlowReview } from "./FlowReview.tsx";
@@ -79,7 +79,7 @@ export function ReviewView({
 }) {
   const result = useMemo(() => validateModelText(savedYaml), [savedYaml]);
   // Proofs of the saved version (Z3 on the server, docs/09 §29): their counterexamples are questions too.
-  const [proofs, setProofs] = useState<{ version: number; loading: boolean; report?: ProofReport | null; reason?: string; error?: string }>({ version: 0, loading: false });
+  const [proofs, setProofs] = useState<{ version: number; loading: boolean; report?: ProofReport | null; reason?: ProofReason; error?: string }>({ version: 0, loading: false });
   const report = proofs.version === savedVersion ? (proofs.report ?? undefined) : undefined;
   const questions = useMemo(() => (result.analysis && result.ok ? reviewQuestions(result.analysis, report ? { proofs: report } : {}) : []), [result, report]);
   const [stored, setStored] = useState<Record<string, StoredAnswer>>({});
@@ -121,7 +121,8 @@ export function ReviewView({
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     setProofs({ version: savedVersion, loading: true });
-    // The server answers "running" while a first proof of the version is still going: ask again shortly.
+    // The server answers "running" while a first proof of the version is still going, and 429 "busy" while its proof
+    // queue is full: ask again shortly.
     const ask = () =>
       api.proofs(projectId, savedVersion).then(
         (r) => {
@@ -129,7 +130,11 @@ export function ReviewView({
           if (r.reason === "running") timer = setTimeout(ask, 2000);
           else setProofs({ version: r.version, loading: false, report: r.report, ...(r.reason ? { reason: r.reason } : {}) });
         },
-        (e) => live && setProofs({ version: savedVersion, loading: false, error: describeError(e) }),
+        (e) => {
+          if (!live) return;
+          if (e instanceof ApiError && e.code === "busy") timer = setTimeout(ask, 4000);
+          else setProofs({ version: savedVersion, loading: false, error: describeError(e) });
+        },
       );
     void ask();
     return () => {

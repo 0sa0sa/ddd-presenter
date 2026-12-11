@@ -3,22 +3,14 @@
  * (valid, expired, wrong issuer / audience, forged, `alg: none`, an HMAC token signed with the public key), the
  * authorization checks, the token bucket with a fake clock and the RateLimit headers.
  */
-import { claimType, DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, usesPermissions, type ModelIR, type ResolvedPrincipal } from "@ddd/core";
+import { DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, usesPermissions, type ModelIR, type ResolvedPrincipal } from "@ddd/core";
 
 import type { PyFile } from "./domain.ts";
 import { assemble, type Layout } from "./layout.ts";
 import { authenticationModule, rateLimitModule, securityModule } from "./security.ts";
 import { Code, Imports, pyString } from "./support.ts";
 import { principalPy } from "./tests.ts";
-
-function sampleClaim(type: string): unknown {
-  const t = claimType(type);
-  if (t?.k === "list") return ["sample"];
-  if (t?.k === "primitive" && t.name === "UUID") return "00000000-0000-4000-8000-0000000000c1";
-  if (t?.k === "primitive" && t.name === "Integer") return 7;
-  if (t?.k === "primitive" && t.name === "Boolean") return true;
-  return "sample";
-}
+import { sampleClaim } from "../shared.ts";
 
 function jsonLiteral(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(jsonLiteral).join(", ")}]`;
@@ -151,6 +143,34 @@ export function securityTestFile(model: ModelIR, Ls: Layout[]): PyFile | undefin
         c.line("assert principal.tenant_id is None");
         c.line("assert principal.roles == ()");
         if (platform.length) c.line("assert principal.platform_roles == ()");
+      });
+    }
+    const email = sec.principal.claims.find((cl) => (cl.claim ?? cl.name) === "email");
+    if (email) {
+      const value = jsonLiteral(sampleClaim(email.type));
+      const token = (extra: string) => `f"Bearer {_token({'email': ${value.replace(/"/g, "'")}${extra}})}"`;
+      c.line().line();
+      c.line("def test_an_email_the_token_marks_unverified_is_dropped() -> None:");
+      c.indent(() => {
+        c.docstring("Many identity providers issue unverified addresses: `email` counts only when `email_verified` is absent or true.");
+        c.line(`for kept in (${token("")}, ${token(", 'email_verified': True")}):`);
+        c.indent(() => {
+          c.line("principal = AUTHENTICATOR.authenticate(kept)");
+          c.line("assert principal is not None");
+          c.line(`assert principal.${email.name} == ${value}`);
+        });
+        c.line('for flag in (False, "true"):');
+        c.indent(() => {
+          if (email.required) {
+            imp.from(secMod, "Unauthenticated");
+            c.line("with pytest.raises(Unauthenticated):");
+            c.indent(() => c.line(`AUTHENTICATOR.authenticate(${token(", 'email_verified': flag")})`));
+          } else {
+            c.line(`dropped = AUTHENTICATOR.authenticate(${token(", 'email_verified': flag")})`);
+            c.line("assert dropped is not None");
+            c.line(`assert dropped.${email.name} is None`);
+          }
+        });
       });
     }
     c.line().line();
@@ -381,6 +401,21 @@ function rateLimitTests(model: ModelIR, c: Code, imp: Imports): void {
     c.line("}");
     c.line("_, allowed = take_token(None, POLICY, 0)");
     c.line('assert "Retry-After" not in rate_limit_headers(POLICY, allowed)');
+  });
+  c.line().line();
+  c.line("def test_the_in_memory_store_keeps_at_most_max_keys_buckets_dropping_the_least_recent() -> None:");
+  c.indent(() => {
+    c.docstring("Key spraying (a new client IP per request) cannot grow the store: above `max_keys` the least recently used bucket is forgotten.");
+    c.line('once = RateLimit(name="example", requests=1, window_seconds=60, by="ip")');
+    c.line("limiter = RateLimiter(InMemoryRateLimitStore(max_keys=10), clock=lambda: 0.0)");
+    c.line('sprayed = [f"192.0.2.{n}" for n in range(10 + 25)]');
+    c.line("assert all(limiter.consume(once, subject).allowed for subject in sprayed)");
+    c.line("assert not any(limiter.consume(once, subject).allowed for subject in sprayed[-10:])");
+    c.line("assert limiter.consume(once, sprayed[0]).allowed");
+    c.line("small = RateLimiter(InMemoryRateLimitStore(max_keys=3), clock=lambda: 0.0)");
+    c.line('for subject in ("a", "b", "c", "a", "d"):');
+    c.indent(() => c.line("small.consume(once, subject)"));
+    c.line('assert [small.consume(once, s).allowed for s in ("a", "c", "d", "b")] == [False, False, False, True]');
   });
   if (model.security?.tenancy) {
     c.line().line();

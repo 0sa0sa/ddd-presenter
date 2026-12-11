@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, describeError, type Me } from "../api.ts";
+import { askConfirm, Modal } from "./Modal.tsx";
 
 export function TopBar({ me, crumbs, children, onLogout }: { me: Me; crumbs?: ReactNode; children?: ReactNode; onLogout: () => void }) {
   const [menu, setMenu] = useState(false);
@@ -21,7 +22,7 @@ export function TopBar({ me, crumbs, children, onLogout }: { me: Me; crumbs?: Re
 
   const logoutEverywhere = async () => {
     setMenu(false);
-    if (!window.confirm("すべてのブラウザと端末からログアウトします。よろしいですか？")) return;
+    if (!(await askConfirm("すべてのブラウザと端末からログアウトします。よろしいですか？"))) return;
     try {
       await api.logoutEverywhere();
     } catch {
@@ -98,7 +99,7 @@ function PasswordDialog({ hasPassword, onClose }: { hasPassword: boolean; onClos
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="password-title" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+    <Modal labelledBy="password-title" className="" onClose={onClose}>
       <form className="modal password-dialog" onSubmit={(e) => void submit(e)}>
         <h2 id="password-title">{hasPassword ? "パスワードを変更" : "パスワードを設定"}</h2>
         {done ? (
@@ -139,6 +140,6 @@ function PasswordDialog({ hasPassword, onClose }: { hasPassword: boolean; onClos
           )}
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }

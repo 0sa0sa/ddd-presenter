@@ -95,7 +95,7 @@ export function AssistPanel({
       <div hidden={tab !== "facilitator"}>
         <FacilitatorPanel projectId={projectId} boardId={boardId} board={board} user={user} canEdit={canEdit} aiActive={aiActive} onChange={onChange} onFocus={onFocus} onShowGhosts={onShowGhosts} />
       </div>
-      {tab === "workshop" && <WorkshopPanel board={board} user={user} canEdit={canEdit} voting={voting} onVoting={onVoting} onChange={onChange} onFocus={onFocus} />}
+      {tab === "workshop" && <WorkshopPanel board={board} model={model} user={user} canEdit={canEdit} voting={voting} onVoting={onVoting} onChange={onChange} onFocus={onFocus} />}
       {tab === "model" && <SyncPanel board={board} model={model} modelText={modelText} onModelYaml={onModelYaml} canEdit={canEdit} onChange={onChange} onFocus={onFocus} onReflect={onReflect} />}
 
       {tab === "hints" && (

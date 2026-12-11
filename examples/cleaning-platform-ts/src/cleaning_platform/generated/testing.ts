@@ -89,21 +89,19 @@ export class InMemoryRepository<A extends AggregateRoot, K> implements Transacti
 }
 
 /**
- * In-memory repository of a tenant-scoped aggregate (the semantics of the PostgreSQL adapter):
- * `get` sees the given tenant's aggregates only (another tenant's is null, like a missing one) and
- * `save` refuses an aggregate of another tenant, or an id another tenant already uses
- * (TenantMismatch).
+ * In-memory repository of a tenant-scoped aggregate, keyed by (tenant, id) like the table:
+ * `get` sees the given tenant's aggregates only (another tenant's is null, like a missing one),
+ * `save` refuses an aggregate of another tenant (TenantMismatch), and two tenants may use the
+ * same id.
  */
 export class InMemoryTenantRepository<
   A extends AggregateRoot & { readonly tenantId: TenantId },
   K,
 > {
-  readonly #store: InMemoryRepository<A, K>;
-  readonly #identity: (aggregate: A) => K;
+  readonly #store: InMemoryRepository<A, string>;
 
   constructor(identity: (aggregate: A) => K, unitOfWork?: FakeUnitOfWork) {
-    this.#store = new InMemoryRepository(identity, unitOfWork);
-    this.#identity = identity;
+    this.#store = new InMemoryRepository((a) => tenantKey(a.tenantId, identity(a)), unitOfWork);
   }
 
   /** Stores aggregates (of any tenant: each keeps its own `tenantId`). */
@@ -112,15 +110,11 @@ export class InMemoryTenantRepository<
   }
 
   get(tenant: TenantId, id: K): A | null {
-    const aggregate = this.#store.get(id);
-    return aggregate !== null && aggregate.tenantId === tenant ? aggregate : null;
+    return this.#store.get(tenantKey(tenant, id));
   }
 
   save(tenant: TenantId, aggregate: A): void {
-    const existing = this.#store.get(this.#identity(aggregate));
-    if (aggregate.tenantId !== tenant || (existing !== null && existing.tenantId !== tenant)) {
-      throw new TenantMismatch();
-    }
+    if (aggregate.tenantId !== tenant) throw new TenantMismatch();
     this.#store.save(aggregate);
   }
 
@@ -128,6 +122,10 @@ export class InMemoryTenantRepository<
   all(): A[] {
     return this.#store.all();
   }
+}
+
+function tenantKey(tenant: TenantId, id: unknown): string {
+  return JSON.stringify([tenant, id]);
 }
 
 /** CrossTenantAudit that keeps every recorded access (for assertions). */

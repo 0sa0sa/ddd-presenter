@@ -3,6 +3,7 @@
  * the generated ARCHITECTURE.md, and SVG / draw.io exports of a positioned view. Pure and deterministic.
  */
 import type { ArchElement, ArchKind, ArchView, Architecture } from "./architecture.ts";
+import { drawioFile, fnv1a, mermaidText, xmlAttr as attr, xmlText as xml } from "./text-escape.ts";
 
 export interface Point {
   x: number;
@@ -157,32 +158,18 @@ export function placeArchitecture(view: ArchView, saved: Record<string, Point> =
 // Mermaid
 // ---------------------------------------------------------------------------
 
-function fnv(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8, "0").slice(0, 6);
-}
-
 /** Mermaid node ids of a view's elements and groups: `[A-Za-z0-9_]`, prefixed, unique, stable. */
 export function mermaidIds(view: ArchView): Map<string, string> {
   const ids = new Map<string, string>();
   const used = new Set<string>();
   for (const id of [...view.groups.map((g) => g.id), ...view.elements.map((e) => e.id)]) {
     let m = `n_${id.replace(/[^A-Za-z0-9]+/g, "_").replace(/_+$/, "")}`;
-    if (/[^\x00-\x7f]/.test(id) || used.has(m)) m = `${m}_${fnv(id)}`;
+    if (/[^\x00-\x7f]/.test(id) || used.has(m)) m = `${m}_${fnv1a(id).slice(0, 6)}`;
     while (used.has(m)) m = `${m}_`;
     used.add(m);
     ids.set(id, m);
   }
   return ids;
-}
-
-/** Text inside a quoted Mermaid label (entity codes for the characters Mermaid would parse). */
-export function mermaidText(s: string): string {
-  return s.replace(/#/g, "#35;").replace(/"/g, "#quot;").replace(/</g, "#lt;").replace(/>/g, "#gt;").replace(/\r?\n/g, " ");
 }
 
 const SHAPE: Record<ArchKind, [string, string]> = {
@@ -334,8 +321,6 @@ export const ARCH_FILL: Record<ArchKind, { fill: string; stroke: string; text: s
   adapter: { fill: "#f4f4f4", stroke: "#8a8a8a", text: "#000000" },
 };
 
-const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
 function clip(text: string, maxUnits: number): string {
   let n = 0;
   let out = "";
@@ -474,13 +459,11 @@ export function architectureToSvg(view: ArchView, positions: Record<string, Poin
   return out.join("\n") + "\n";
 }
 
-const attr = (s: string) => xml(s).replace(/\n/g, "&#xa;");
-
 /** A positioned view as a draw.io file (one page, uncompressed; groups as dashed frames behind the boxes). */
 export function architectureToDrawio(view: ArchView, positions: Record<string, Point> = {}, name = view.title): string {
   const b = boxes(view, positions);
   const ids = mermaidIds(view);
-  const cells: string[] = ['<mxCell id="0" />', '<mxCell id="1" parent="0" />'];
+  const cells: string[] = [];
   const geo = (x: Box) => `<mxGeometry x="${x.x}" y="${x.y}" width="${x.w}" height="${x.h}" as="geometry" />`;
   for (const g of groupBoxes(view, b)) {
     cells.push(`<mxCell id="${ids.get(g.id)}" value="${attr(g.label)}" style="rounded=1;arcSize=3;whiteSpace=wrap;html=0;fillColor=none;strokeColor=#9aa6b2;dashed=1;align=left;verticalAlign=top;spacingLeft=10;fontStyle=1;" vertex="1" parent="1">${geo(g.box)}</mxCell>`);
@@ -495,16 +478,5 @@ export function architectureToDrawio(view: ArchView, positions: Record<string, P
     const value = r.technology ? `${r.label}\n[${r.technology}]` : r.label;
     cells.push(`<mxCell id="rel_${i}" value="${attr(value)}" style="html=0;endArrow=block;endFill=1;strokeColor=#666666;fontSize=10;${r.dashed ? "dashed=1;" : ""}" edge="1" parent="1" source="${ids.get(r.source)}" target="${ids.get(r.target)}"><mxGeometry relative="1" as="geometry" /></mxCell>`);
   });
-  return [
-    `<mxfile host="DDD Presenter" type="device">`,
-    `  <diagram id="ddd-architecture" name="${attr(name)}">`,
-    `    <mxGraphModel grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" math="0" shadow="0">`,
-    `      <root>`,
-    ...cells.map((c) => `        ${c}`),
-    `      </root>`,
-    `    </mxGraphModel>`,
-    `  </diagram>`,
-    `</mxfile>`,
-    "",
-  ].join("\n");
+  return drawioFile("ddd-architecture", name, cells);
 }

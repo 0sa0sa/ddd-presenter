@@ -120,17 +120,24 @@ def create_connect_app(
     authenticate: Callable[[str | None], Principal | None] | None = None,
     rate_limiter: RateLimiter | None = None,
     on_error: Callable[[Exception], None] | None = None,
+    max_body_bytes: int = 1 << 20,
 ) -> WsgiApp:
     """The model's use cases and queries over the Connect protocol, as a WSGI application: `POST
     /api/<package>.<Service>/<Method>` with a protobuf JSON or binary body (queries also `GET
     ?encoding=json|proto&message=`), for any Connect client of the contract in `generated/proto/`.
 
     `services` maps each use case / query name to its service (anything with `execute`); an rpc
-    whose service is not given answers `unimplemented`.
+    whose service is not given answers `unimplemented`. The services are built once and shared by
+    every request (and WSGI thread): give use cases a unit of work factory and readers a connection
+    factory (e.g. psycopg_pool's `pool.connection`), so each call gets its own connection and
+    transaction.
 
     `authenticate` turns the Authorization header into the principal (e.g.
     `BearerJwtAuthenticator(...).authenticate`); the use cases and queries authorize it. Rate limits
     follow `RATE_LIMITS` (`rate_limiter`, per principal, tenant, client IP or for everyone).
+
+    A request body above `max_body_bytes` (default 1 MiB) answers `resource_exhausted` before it is
+    read.
 
     Mount it with any WSGI server or framework (`wsgiref`, gunicorn, Flask's `DispatcherMiddleware`,
     Django).
@@ -162,4 +169,5 @@ def create_connect_app(
         authenticate=authenticate,
         rate_check=rate_check,
         on_error=on_error,
+        max_body_bytes=max_body_bytes,
     )

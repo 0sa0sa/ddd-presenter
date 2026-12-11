@@ -15,7 +15,7 @@ CREATE SCHEMA IF NOT EXISTS cleaning_staff;
 -- Aggregate CleaningStaffInvitation (tenant-scoped). tenant_id: the tenant a row belongs to (set on insert, never updated);
 -- every generated statement filters by it. version: optimistic locking (incremented by every save).
 CREATE TABLE IF NOT EXISTS cleaning_staff.cleaning_staff_invitation (
-  id uuid PRIMARY KEY,
+  id uuid NOT NULL,
   tenant_id uuid NOT NULL,
   email_value text NOT NULL,
   status text NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked')),
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS cleaning_staff.cleaning_staff_invitation (
   expires_at timestamptz NOT NULL,
   accepted_at timestamptz,
   version bigint NOT NULL,
-  UNIQUE (tenant_id, id)
+  PRIMARY KEY (tenant_id, id)
 );
 
 -- Row level security: defense in depth behind the tenant_id filter of every statement. Connect as a role that

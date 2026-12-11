@@ -7,7 +7,9 @@ import {
   eventNameFor,
   eventTextFor,
   pastParticiple,
+  proposalScope,
   proposeLocally,
+  readProposalAnswer,
   sampleBoard,
   suggestInline,
   unifiedDiff,
@@ -155,5 +157,44 @@ describe("board ghosts", () => {
 
   test("a complete board has only structural gaps suggested", () => {
     expect(boardGhosts(sampleBoard()).filter((g) => g.kind !== "command")).toEqual([]);
+  });
+});
+
+describe("what a proposal changes beyond its target", () => {
+  const before = `schema_version: 1
+contexts:
+  - name: Billing
+    aggregates:
+      - name: Invoice
+        operations: [{ name: pay }]
+      - name: Payment
+    use_cases:
+      - { name: pay_invoice, authorize: { roles: [clerk] } }
+  - name: Identity
+    description: users
+`;
+
+  test("changes inside the aggregate are in scope; other aggregates, other contexts and access rules are listed", () => {
+    const after = before
+      .replace("operations: [{ name: pay }]", "operations: [{ name: pay }, { name: cancel }]")
+      .replace("- name: Payment", "- name: Payment\n        description: changed")
+      .replace("description: users", "description: everyone")
+      .replace("roles: [clerk]", "roles: [clerk, guest]");
+    expect(proposalScope(before, after, "Billing", "Invoice")).toEqual({
+      outside: ["contexts.Billing.aggregates.Payment.description", "contexts.Identity.description"],
+      sensitive: ["contexts.Billing.use_cases.pay_invoice.authorize.roles"],
+    });
+    expect(proposalScope(before, after, "Billing").outside).toEqual(["contexts.Identity.description"]);
+    expect(proposalScope(before, before, "Billing", "Invoice")).toEqual({ outside: [], sensitive: [] });
+  });
+});
+
+describe("reading an AI proposal answer", () => {
+  test("only an object with model text is a proposal; list entries that are not strings are dropped", () => {
+    expect(readProposalAnswer({ yaml: 5, summary: "not an array" })).toBeUndefined();
+    expect(readProposalAnswer({ yaml: "  " })).toBeUndefined();
+    expect(readProposalAnswer([{ yaml: "x" }])).toBeUndefined();
+    expect(readProposalAnswer(null)).toBeUndefined();
+    expect(readProposalAnswer({ yaml: "a: 1\n", summary: ["added", 3], facts: "no", questions: [null, "why?"] })).toEqual({ yaml: "a: 1\n", summary: ["added"], facts: [], assumptions: [], questions: ["why?"] });
   });
 });

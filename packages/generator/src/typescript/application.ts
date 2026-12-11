@@ -6,8 +6,9 @@ import { entry, file, type TsFile } from "./domain.ts";
 import { emitAs, emitExpr, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
 import { camel, ident, pascal, prop, toSnake } from "./names.ts";
-import { requirementText, rolesLiteral } from "./security.ts";
+import { rolesLiteral } from "./security.ts";
 import { tsType } from "./types.ts";
+import { bindings, requirementText } from "../shared.ts";
 
 export function repoName(aggregate: string): string {
   return `${camel(toSnake(aggregate))}Repository`;
@@ -553,14 +554,3 @@ function emitAllowIf(c: Code, uc: UseCaseIR, rule: TExpr, ctx: ExprContext): voi
   c.line(`allowIf(${emitExpr(rule, ctx)}, ${tsString(uc.name)});`);
 }
 
-/** Variable → aggregate bindings of one use case (names are unique within a use case). */
-function bindings(steps: StepIR[], out = new Map<string, string>()): Map<string, string> {
-  for (const s of steps) {
-    if (s.kind === "load" || s.kind === "create") out.set(s.as, s.aggregate);
-    if (s.kind === "if") {
-      bindings(s.then, out);
-      bindings(s.else, out);
-    }
-  }
-  return out;
-}

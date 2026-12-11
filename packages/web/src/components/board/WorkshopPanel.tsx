@@ -1,4 +1,4 @@
-import { DEFAULT_VOTES, phaseOf, STICKY_KINDS, voteRanking, votesLeft, WORKSHOP_PHASES, type Board } from "@ddd/core";
+import { DEFAULT_VOTES, phaseOf, STICKY_KINDS, voteRanking, votesLeft, WORKSHOP_PHASES, type Board, type ModelIR } from "@ddd/core";
 import { useEffect, useState } from "react";
 
 /** Remaining time of the shared timebox, updated every second. */
@@ -17,6 +17,7 @@ const mmss = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms 
 /** Facilitation: the workshop steps, what to ask, auto-checked progress, a shared timer and dot voting. */
 export function WorkshopPanel({
   board,
+  model,
   user,
   canEdit,
   voting,
@@ -25,6 +26,8 @@ export function WorkshopPanel({
   onFocus,
 }: {
   board: Board;
+  /** The current model (unsaved edits included); the last step checks the board against it. */
+  model?: ModelIR;
   user: string;
   canEdit: boolean;
   voting: boolean;
@@ -34,7 +37,7 @@ export function WorkshopPanel({
 }) {
   const phase = phaseOf(board);
   const index = WORKSHOP_PHASES.indexOf(phase);
-  const checks = phase.checks(board);
+  const checks = phase.checks(board, model);
   const remaining = useRemaining(board.workshop?.timerEndsAt);
   const ranking = voteRanking(board);
   const left = votesLeft(board, user);

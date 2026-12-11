@@ -1,0 +1,286 @@
+/**
+ * Language-neutral parts of the generators, used by both targets: what the model means (bindings, ordering,
+ * authorization predicates), the sample data generated tests use, and the English the generated docs say. Every
+ * function returns data or prose, never target syntax; each target renders the result.
+ */
+import {
+  claimType,
+  formatPath,
+  queryScope,
+  requiresPrincipal,
+  type AggregateIR,
+  type ColumnIR,
+  type ContextAnalysis,
+  type ModelIR,
+  type PolicyInfo,
+  type PolicyIR,
+  type QueryPlan,
+  type RelationshipIR,
+  type ScenarioThenIR,
+  type SecurityIR,
+  type StepIR,
+  type TExpr,
+  type Type,
+  type UseCaseIR,
+} from "@ddd/core";
+
+/** What the shared functions read of a target's layout of one context. */
+export interface ContextView {
+  readonly model: ModelIR;
+  readonly ca: ContextAnalysis;
+}
+
+// ---------------------------------------------------------------------------
+// The model
+// ---------------------------------------------------------------------------
+
+export function isDecimal(t: Type | undefined): boolean {
+  if (t?.k === "optional") return isDecimal(t.inner);
+  return t?.k === "primitive" && t.name === "Decimal";
+}
+
+/** Orders `items` so that each comes after the items it depends on (cycles are cut where they close). */
+export function topoSort<T extends { name: string }>(items: T[], deps: (t: T) => string[]): T[] {
+  const byName = new Map(items.map((i) => [i.name, i]));
+  const out: T[] = [];
+  const seen = new Set<string>();
+  const visit = (t: T, stack: Set<string>) => {
+    if (seen.has(t.name) || stack.has(t.name)) return;
+    stack.add(t.name);
+    for (const d of deps(t)) {
+      const x = byName.get(d);
+      if (x) visit(x, stack);
+    }
+    seen.add(t.name);
+    out.push(t);
+  };
+  for (const i of items) visit(i, new Set());
+  return out;
+}
+
+/** The value objects and entities that fields of these types are made of. */
+export function namedDeps(types: Map<string, Type>): string[] {
+  const out: string[] = [];
+  const walk = (t: Type) => {
+    if (t.k === "optional") walk(t.inner);
+    else if (t.k === "list") walk(t.item);
+    else if (t.k === "vo" || t.k === "entity") out.push(t.name);
+  };
+  types.forEach(walk);
+  return out;
+}
+
+/** Use case variable → aggregate, for every `load` and `create` step (also inside `if`). */
+export function bindings(steps: StepIR[], out = new Map<string, string>()): Map<string, string> {
+  for (const s of steps) {
+    if (s.kind === "load" || s.kind === "create") out.set(s.as, s.aggregate);
+    if (s.kind === "if") {
+      bindings(s.then, out);
+      bindings(s.else, out);
+    }
+  }
+  return out;
+}
+
+export interface ResolvedPolicy {
+  policy: PolicyIR;
+  info: PolicyInfo;
+  useCase: UseCaseIR;
+}
+
+/** The context's policies whose event and use case the checker resolved. */
+export function resolvedPolicies(L: ContextView): ResolvedPolicy[] {
+  return L.ca.ir.policies.flatMap((policy) => {
+    const info = L.ca.policies.get(policy.name);
+    const useCase = L.ca.ir.useCases.find((u) => u.name === policy.run);
+    return info && useCase ? [{ policy, info, useCase }] : [];
+  });
+}
+
+/** The typed expression of a policy's argument for the use case input `input`. */
+export function policyArgExpr(L: ContextView, p: PolicyIR, input: string): TExpr {
+  const e = L.ca.exprs.get(formatPath([...p.path, "args", input]));
+  if (!e) throw new Error(`missing typed policy argument ${p.name}.${input}`);
+  return e;
+}
+
+/** How a column's values are read back (the in-memory readers compare by this kind). */
+export function valueKind(c: ColumnIR): string {
+  return ({ text: "text", bigint: "integer", numeric: "decimal", boolean: "boolean", uuid: "uuid", timestamptz: "instant", date: "date", jsonb: "text" } as const)[c.sql];
+}
+
+// ---------------------------------------------------------------------------
+// Authorization
+// ---------------------------------------------------------------------------
+
+export function protectedQuery(L: ContextView, plan: QueryPlan): boolean {
+  return !!L.model.security && requiresPrincipal(plan.query);
+}
+
+/** The principal members a protected query's rows are scoped by; a claim the token may omit is optional. */
+export function scopeMembers(L: ContextView, plan: QueryPlan): { member: string; optional: boolean }[] {
+  const sec = L.model.security;
+  if (!sec) return [];
+  return queryScope(plan.query).map((member) => ({ member, optional: member !== "id" && !sec.principal.claims.find((c) => c.name === member)?.required }));
+}
+
+export function protectedAggregates(L: ContextView): AggregateIR[] {
+  return L.model.security ? L.ca.ir.aggregates.filter(requiresPrincipal) : [];
+}
+
+export function rolesText(roles: string[]): string {
+  if (!roles.length) return "any authenticated principal";
+  return roles.length === 1 ? `the role ${roles[0]}` : `one of the roles ${roles.join(", ")}`;
+}
+
+export function requirementText(roles: string[], permissions: string[]): string {
+  if (!permissions.length) return rolesText(roles);
+  const p = permissions.length === 1 ? `the permission ${permissions[0]}` : `one of the permissions ${permissions.join(", ")}`;
+  return roles.length ? `${rolesText(roles)} or ${p}` : p;
+}
+
+// ---------------------------------------------------------------------------
+// Sample data for generated tests
+// ---------------------------------------------------------------------------
+
+/** A plausible value of `t` (JSON-like: strings for Decimal, UUID and times) for a field called `name`. */
+export function sampleValue(t: Type, name: string, fieldTypes: (owner: string) => Map<string, Type>, enumValues: (e: string) => string[], depth = 0): unknown {
+  if (t.k === "optional") return sampleValue(t.inner, name, fieldTypes, enumValues, depth);
+  switch (t.k) {
+    case "primitive":
+      switch (t.name) {
+        case "String":
+          return name.includes("email") ? "user@example.com" : `sample ${name}`;
+        case "Integer":
+          return 1;
+        case "Decimal":
+          return "1.00";
+        case "Boolean":
+          return true;
+        case "UUID":
+          return "00000000-0000-0000-0000-0000000000e1";
+        case "DateTime":
+          return "2026-01-02T09:00:00+00:00";
+        case "Date":
+          return "2026-01-02";
+      }
+      break;
+    case "ref":
+      return "00000000-0000-0000-0000-0000000000e2";
+    case "enum":
+      return enumValues(t.name)[0];
+    case "list":
+      return depth > 2 ? [] : [sampleValue(t.item, name, fieldTypes, enumValues, depth + 1)];
+    case "vo":
+    case "entity": {
+      const out: Record<string, unknown> = {};
+      for (const [k, ft] of fieldTypes(t.name)) if (ft.k !== "optional" || depth < 2) out[k] = sampleValue(ft, `${name}.${k}`, fieldTypes, enumValues, depth + 1);
+      return out;
+    }
+  }
+  return null;
+}
+
+const OTHER_UUID = "00000000-0000-0000-0000-00000000ffff";
+
+/**
+ * A value of `t` different from `avoid` (for "a cursor reused with other parameters"), JSON-like as `sampleValue`;
+ * null for a type without one.
+ */
+export function otherValue(L: ContextView, t: Type, avoid: unknown): unknown {
+  const b = t.k === "optional" ? t.inner : t;
+  const unless = (value: string, otherwise: string) => (avoid === value ? otherwise : value);
+  if (b.k === "enum") {
+    const values = L.ca.ir.enums.find((e) => e.name === b.name)!.values;
+    return values.find((v) => v !== avoid) ?? values[0];
+  }
+  if (b.k === "ref") return unless(OTHER_UUID, "00000000-0000-0000-0000-00000000fffe");
+  if (b.k !== "primitive") return null;
+  switch (b.name) {
+    case "Integer":
+      return typeof avoid === "number" ? avoid + 1 : 1;
+    case "Decimal":
+      return unless("1", "2");
+    case "Boolean":
+      return avoid !== true;
+    case "UUID":
+      return unless(OTHER_UUID, "00000000-0000-0000-0000-00000000fffe");
+    case "DateTime":
+      return unless("2000-01-01T00:00:00+00:00", "2000-01-02T00:00:00+00:00");
+    case "Date":
+      return unless("2000-01-01", "2000-01-02");
+    default:
+      return `${typeof avoid === "string" ? avoid : ""}~other`;
+  }
+}
+
+/** An id of the principal's type other than `id` (for "a cursor of another principal"). */
+export function otherPrincipalId(sec: SecurityIR, id: string): string {
+  if (sec.principal.idType === "UUID") return id === "00000000-0000-4000-8000-0000000000ff" ? "00000000-0000-4000-8000-0000000000fe" : "00000000-0000-4000-8000-0000000000ff";
+  return id === "other-principal" ? "another-principal" : "other-principal";
+}
+
+/** A value of a claim's declared type for tokens in generated tests. */
+export function sampleClaim(type: string): unknown {
+  const t = claimType(type);
+  if (t?.k === "list") return ["sample"];
+  if (t?.k === "primitive" && t.name === "UUID") return "00000000-0000-4000-8000-0000000000c1";
+  if (t?.k === "primitive" && t.name === "Integer") return 7;
+  if (t?.k === "primitive" && t.name === "Boolean") return true;
+  return "sample";
+}
+
+// ---------------------------------------------------------------------------
+// Prose of generated docs and test docstrings
+// ---------------------------------------------------------------------------
+
+export function describeRelationship(rel: RelationshipIR | undefined, info: PolicyInfo): string {
+  if (!info.crossContext) return "this context";
+  return `${info.event.context}, ${rel?.pattern ?? "customer_supplier"}`;
+}
+
+export function describeThen(t: ScenarioThenIR): string[] {
+  const out: string[] = [];
+  if (t.raises) out.push(`raises ${t.raises}`);
+  if (t.hasReturns) out.push(`returns ${spacedJson(t.returns)}`);
+  if (t.state) out.push(`state ${spacedJson(t.state)}`);
+  if (t.emits) out.push(t.emits.length ? `emits ${t.emits.map((e) => e.event).join(", ")}` : "emits nothing");
+  return out;
+}
+
+/** JSON with a space after `,` and `:`, without the checker's `path` keys. */
+export function spacedJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(spacedJson).join(", ")}]`;
+  if (v && typeof v === "object") {
+    const entries = Object.entries(v).filter(([k, x]) => k !== "path" && x !== undefined);
+    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}: ${spacedJson(x)}`).join(", ")}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/** JSON with a space after `,` and `:` (query scenario parameters). */
+export function spaced(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(spaced).join(", ")}]`;
+  if (v && typeof v === "object") return `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${spaced(x)}`).join(", ")}}`;
+  return JSON.stringify(v ?? null);
+}
+
+export function scenarioDoc(sc: { description?: string }, lines: string[]): string {
+  return [sc.description ?? "Scenario generated from the model.", "", ...lines].join("\n");
+}
+
+/** Greedy word wrap at `width` (a word longer than `width` gets a line of its own). */
+export function wrapWords(text: string, width: number): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const w of text.split(" ")) {
+    if (cur && cur.length + 1 + w.length > width) {
+      out.push(cur);
+      cur = w;
+    } else {
+      cur = cur ? `${cur} ${w}` : w;
+    }
+  }
+  out.push(cur);
+  return out;
+}

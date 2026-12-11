@@ -111,6 +111,25 @@ def test_roles_need_an_active_tenant_and_platform_roles_their_own_claim() -> Non
     assert principal.platform_roles == ()
 
 
+def test_an_email_the_token_marks_unverified_is_dropped() -> None:
+    """Many identity providers issue unverified addresses: `email` counts only when `email_verified`
+    is absent or true.
+    """
+    for kept in (
+        f"Bearer {_token({'email': 'sample'})}",
+        f"Bearer {_token({'email': 'sample', 'email_verified': True})}",
+    ):
+        principal = AUTHENTICATOR.authenticate(kept)
+        assert principal is not None
+        assert principal.email == "sample"
+    for flag in (False, "true"):
+        dropped = AUTHENTICATOR.authenticate(
+            f"Bearer {_token({'email': 'sample', 'email_verified': flag})}"
+        )
+        assert dropped is not None
+        assert dropped.email is None
+
+
 def test_no_authorization_header_is_no_principal() -> None:
     assert AUTHENTICATOR.authenticate(None) is None
 
@@ -303,6 +322,27 @@ def test_rate_limit_header_fields() -> None:
     }
     _, allowed = take_token(None, POLICY, 0)
     assert "Retry-After" not in rate_limit_headers(POLICY, allowed)
+
+
+def test_the_in_memory_store_keeps_at_most_max_keys_buckets_dropping_the_least_recent() -> None:
+    """Key spraying (a new client IP per request) cannot grow the store: above `max_keys` the least
+    recently used bucket is forgotten.
+    """
+    once = RateLimit(name="example", requests=1, window_seconds=60, by="ip")
+    limiter = RateLimiter(InMemoryRateLimitStore(max_keys=10), clock=lambda: 0.0)
+    sprayed = [f"192.0.2.{n}" for n in range(10 + 25)]
+    assert all(limiter.consume(once, subject).allowed for subject in sprayed)
+    assert not any(limiter.consume(once, subject).allowed for subject in sprayed[-10:])
+    assert limiter.consume(once, sprayed[0]).allowed
+    small = RateLimiter(InMemoryRateLimitStore(max_keys=3), clock=lambda: 0.0)
+    for subject in ("a", "b", "c", "a", "d"):
+        small.consume(once, subject)
+    assert [small.consume(once, s).allowed for s in ("a", "c", "d", "b")] == [
+        False,
+        False,
+        False,
+        True,
+    ]
 
 
 def test_a_limit_by_tenant_keeps_one_bucket_per_tenant() -> None:

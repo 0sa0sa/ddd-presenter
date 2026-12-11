@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { analyzeBoard, boardToSvg, duplicateStickies, normalizeBoard, phaseOf, sampleBoard, timelineIssues, toggleVote, voteRanking, votesLeft, WORKSHOP_PHASES, type Board } from "../src/index.ts";
+import { analyzeBoard, boardToModel, boardToSvg, duplicateStickies, normalizeBoard, parseDrawio, phaseOf, sampleBoard, timelineIssues, toggleVote, validateModelText, voteRanking, votesLeft, WORKSHOP_PHASES, type Board } from "../src/index.ts";
 
 const ev = (id: string, text: string, x: number) => ({ id, kind: "event" as const, text, x, y: 0, w: 160, h: 100 });
 
@@ -16,6 +16,39 @@ describe("workshop steps", () => {
     expect(done.every((c) => c.done)).toBe(true);
     const bad = WORKSHOP_PHASES[0]!.checks({ version: 1, items: [...items, ev("x", "招待を送る", 0)], frames: [], connectors: [] });
     expect(bad[1]).toMatchObject({ done: false, itemIds: ["x"] });
+  });
+
+  test("the step check, the board hints and the draw.io reader agree on what is past tense", () => {
+    const table: [string, boolean][] = [
+      ["招待が受諾された", true],
+      ["支払い完了", true],
+      ["メール送信済み", true],
+      ["Payment failed", true],
+      ["Invoice sent", true],
+      ["Order paid", true],
+      ["招待を送る", false],
+      ["Send invoice", false],
+    ];
+    for (const [text, past] of table) {
+      const b: Board = { version: 1, items: [ev("e", text, 0)], frames: [], connectors: [] };
+      const stepSaysPast = !WORKSHOP_PHASES[0]!.checks(b)[1]!.itemIds.includes("e");
+      const hintSaysPast = !analyzeBoard(b).some((f) => f.code === "event-not-past");
+      const p = parseDrawio(`<mxGraphModel><root><mxCell id="a" value="${text}" vertex="1" parent="1"><mxGeometry width="100" height="60" as="geometry"/></mxCell></root></mxGraphModel>`);
+      const readerSaysEvent = p.ok && p.pages[0]!.colors[0]!.suggested === "event";
+      expect([text, stepSaysPast, hintSaysPast, readerSaysEvent]).toEqual([text, past, past, past]);
+    }
+  });
+
+  test("the reflection step is done when the model has every sticky's element, not when the stickies merely have code names", () => {
+    const reflect = WORKSHOP_PHASES.find((p) => p.id === "reflect")!;
+    const b = sampleBoard();
+    b.items.find((i) => i.id === "p-welcome")!.codeName = "send_welcome_mail_on_invitation_accepted";
+    const empty = validateModelText("schema_version: 1\nproject: staff\ngeneration:\n  package: staff\ncontexts:\n  - name: Core\n    aggregates: []\n").model!;
+    const before = reflect.checks(b, empty)[0]!;
+    expect(before.done).toBe(false);
+    expect(before.itemIds).toContain("c-accept");
+    const reflected = validateModelText(boardToModel(b, "schema_version: 1\nproject: staff\ngeneration:\n  package: staff\ncontexts:\n  - name: Core\n    aggregates: []\n").yaml!).model!;
+    expect(reflect.checks(b, reflected)[0]).toMatchObject({ done: true, itemIds: [] });
   });
 
   test("the sample board passes the process step", () => {

@@ -88,3 +88,58 @@ describe("subdomains", () => {
     expect(fromModel.frames.find((f) => f.codeName === "CleaningStaff")!.subdomain).toBe("core");
   });
 });
+
+describe("CORE-14: equal names in two aggregates or contexts", () => {
+  const TWO = `schema_version: 1
+project: demo
+contexts:
+  - name: Sales
+    aggregates:
+      - name: Order
+        identity: id
+        fields: [{ name: id, type: UUID }]
+        operations: [{ name: cancel, changes: {}, emits: [{ name: Cancelled, fields: [id] }] }]
+      - name: Subscription
+        identity: id
+        fields: [{ name: id, type: UUID }]
+        operations: [{ name: cancel, changes: {}, emits: [{ name: Ended, fields: [id] }] }]
+  - name: Billing
+    aggregates:
+      - name: Invoice
+        identity: id
+        fields: [{ name: id, type: UUID }]
+        operations: [{ name: cancel, changes: {}, emits: [{ name: Cancelled, fields: [id] }] }]
+`;
+  const m = model(TWO);
+  const sticky = (id: string, kind: "command" | "event" | "aggregate", codeName: string, x = 0, y = 0) => ({ id, kind, text: codeName, codeName, x, y, w: 160, h: 100 });
+
+  test("one sticky stands for one element: the other cancel commands stay missing", () => {
+    const board: Board = { ...emptyBoard(), items: [sticky("s1", "command", "cancel")] };
+    const c = compareBoardWithModel(board, m);
+    expect(c.linked).toEqual(["s1"]);
+    expect(c.missing.filter((e) => e.kind === "command").map((e) => `${e.context}.${e.aggregate}.${e.name}`)).toEqual(["Sales.Subscription.cancel", "Billing.Invoice.cancel"]);
+  });
+
+  test("a full board places and links every same-named command and event", () => {
+    const { board } = addModelElementsToBoard(emptyBoard(), m, compareBoardWithModel(emptyBoard(), m).missing);
+    expect(board.items.filter((i) => i.codeName === "cancel")).toHaveLength(3);
+    expect(board.items.filter((i) => i.codeName === "Cancelled")).toHaveLength(2);
+    expect(compareBoardWithModel(board, m)).toMatchObject({ missing: [], stale: [] });
+  });
+
+  test("the frame and the connected aggregate decide which element a sticky stands for", () => {
+    const { board } = addModelElementsToBoard(emptyBoard(), m, compareBoardWithModel(emptyBoard(), m).missing);
+    const billing = board.frames.find((f) => f.codeName === "Billing")!;
+    const billingCancel = board.items.find((i) => i.codeName === "cancel" && frameOf(board, i)?.id === billing.id)!;
+    // Without the Invoice's cancel sticky, it is the one reported missing.
+    const without: Board = { ...board, items: board.items.filter((i) => i.id !== billingCancel.id), connectors: board.connectors.filter((k) => k.from !== billingCancel.id && k.to !== billingCancel.id) };
+    expect(compareBoardWithModel(without, m).missing.map((e) => `${e.context}.${e.aggregate}.${e.name}`)).toEqual(["Billing.Invoice.cancel"]);
+  });
+
+  test("a scoped rename on the board changes only the stickies of that context", () => {
+    const { board } = addModelElementsToBoard(emptyBoard(), m, compareBoardWithModel(emptyBoard(), m).missing);
+    const renamed = renameOnBoard(board, "Cancelled", "InvoiceCancelled", ["event"], { context: "Billing" });
+    const contexts = renamed.items.filter((i) => i.kind === "event" && i.codeName !== "Ended").map((i) => `${frameOf(renamed, i)?.codeName}:${i.codeName}`);
+    expect(contexts.sort()).toEqual(["Billing:InvoiceCancelled", "Sales:Cancelled"]);
+  });
+});

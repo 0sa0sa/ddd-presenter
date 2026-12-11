@@ -133,7 +133,7 @@ describe("tenancy and RBAC: PostgreSQL and Python emission", () => {
   test("DDL: tenant_id, uniqueness and indexes per tenant, row level security that fails closed (rls: on only)", () => {
     const ddl = file(ts(), "sql/hiring.sql");
     has(ddl, "  tenant_id uuid NOT NULL,");
-    has(ddl, "  UNIQUE (tenant_id, id)");
+    has(ddl, "  PRIMARY KEY (tenant_id, id)");
     has(ddl, "ALTER TABLE hiring.invitation ENABLE ROW LEVEL SECURITY;");
     has(ddl, "ALTER TABLE hiring.invitation FORCE ROW LEVEL SECURITY;");
     has(ddl, "CREATE POLICY tenant_isolation ON hiring.invitation\n  USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)\n  WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);");
@@ -171,8 +171,8 @@ describe("tenancy and RBAC: PostgreSQL and Python emission", () => {
     has(sec, 'raise Unauthenticated(action=action, error="missing_tenant")');
     const uc = file(out, "hiring/application/use_cases.py");
     has(uc, 'principal, tenant = authorize_in_tenant(principal, "issue_invitation", permissions=("invitation.issue",)');
-    has(uc, 'key = f"{tenant}:{principal.id}:{command.request_id}"');
-    has(uc, "self._invitation_repository.save(tenant, invitation)");
+    has(uc, "key = idempotency_key(tenant, principal.id, command.request_id)");
+    has(uc, "uow.invitation_repository.save(tenant, invitation)");
     has(file(out, "hiring/application/ports.py"), "def get(self, tenant: TenantId, id: UUID) -> Invitation | None: ...");
     has(file(out, "staffing/application/policies.py"), "self._use_case.execute(command, TenantContext(tenant_id=event.tenant_id))");
     has(file(out, "generated/_persistence.py"), "SET_TENANT = \"SELECT set_config('app.tenant_id', %(p1)s::text, true)\"");

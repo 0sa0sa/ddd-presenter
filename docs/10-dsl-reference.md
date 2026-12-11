@@ -121,11 +121,14 @@ generation:
 
 - `src/<package>/generated/proto/`: §1.2 と同じ protobuf の契約。
 - `generated/_connect.py`: モデルに依存しない部分。protobuf JSON とバイナリの変換、手続きの表、Connect のエラー、WSGI アプリ。依存は Pydantic と標準ライブラリだけ。
-- `generated/connect.py`: `create_connect_app(services, *, authenticate=…, rate_limiter=…, on_error=…)`。
+- `generated/connect.py`: `create_connect_app(services, *, authenticate=…, rate_limiter=…, on_error=…, max_body_bytes=1 << 20)`。
   - Use case とクエリを rpc として出す WSGI アプリで、`wsgiref`・gunicorn・Flask・Django に載せられる。
   - `services` は Use case 名・クエリ名から、そのサービス（`execute` を持つもの）への対応。渡さない rpc は `unimplemented` になる。
   - `authenticate` は Authorization ヘッダーの値から principal を作る関数（`BearerJwtAuthenticator(...).authenticate` をそのまま渡せる）。
-  - レート制限は `RATE_LIMITS` に従う。
+  - レート制限は `RATE_LIMITS` に従う。認証とレート制限は本文を読む前に行う。拒否したトークンも呼び出し元 IP のバケットからトークンを 1 つ取る（トークンの総当たりを制限する）。
+  - 401 の `WWW-Authenticate` は、拒否したトークンなら `Bearer error="invalid_token"`、テナントがなければ `error_description="no active tenant"` も付ける（TypeScript と同じ）。
+  - `max_body_bytes`（既定 1 MiB）を超える本文は読まずに `resource_exhausted`（429）。JSON・UTF-8・base64・`Content-Length` が壊れた要求は `invalid_argument`（400）で、500 にしない。
+  - `tenant_mismatch`（リポジトリが他テナントのデータを拒んだ）はプログラムの誤りなので `internal`（500）にして `on_error` に渡す。
   - 要求は rpc のコマンド（クエリは入力）のモデルで検証する。エラーの対応は TypeScript と同じ。
 - テスト `tests/generated/test_connect.py`。
 
@@ -139,9 +142,9 @@ generation:
 | `Date` | `datetime.date` | |
 | Enum / Value Object / Entity の名前 | 生成クラス | Entityは所属Aggregateの中でのみ使える |
 | `List[T]` | `tuple[T, ...]` | 不変 |
-| `Ref[Aggregate]` | `UUID` | 別Aggregateは直接保持せずIDで参照 |
+| `Ref[Aggregate]` | `UUID` | 別Aggregateは直接保持せずIDで参照。参照先の識別子は UUID でなければならない。`Ref[Order]` の位置に `Ref[Customer]` は書けない（素の `UUID` は書ける） |
 
-`required: false` で省略可能（`T | None`, 既定 `None`）。`{ ... }` の中で `List[X]` を書くときは `type: "List[X]"` と引用符で囲む（囲まないと YAML はリストの始まりと読む。診断はその位置と、引用符で囲んだ書き方を示す）。
+`required: false` で省略可能（`T | None`, 既定 `None`）。`number: 5` は protobuf のフィールド番号（Connect の binary codec と `generated/proto/` が使う）。書かないフィールドは宣言の順の番号（1, 2, 3 …、cross_tenant の Use case 入力は `tenant_id` の後の 2 から）になる。番号は 1〜536870911（19000〜19999 を除く）で、同じメッセージの中で重ならないこと（`duplicate-field-number`）。使わない番号は生成する `.proto` に `reserved` として書く。クエリのパラメータには書けない。`{ ... }` の中で `List[X]` を書くときは `type: "List[X]"` と引用符で囲む（囲まないと YAML はリストの始まりと読む。診断はその位置と、引用符で囲んだ書き方を示す）。
 
 YAML のアンカーとエイリアス（`&name` / `*name`）は使えるが、展開が合計50回を超えるとエラー `yaml-aliases` になる（巨大な展開でツールを止めないため）。モデルではふつう必要ない。
 
@@ -180,7 +183,7 @@ aggregates:
   check_on: [construct, transition]          # 既定は両方
 ```
 
-`construct` を含むInvariantはすべてのインスタンス化（状態遷移の候補状態を含む）で評価される。`transition` だけのものは操作の候補状態に対して評価される。
+`construct` を含むInvariantはすべてのインスタンス化（状態遷移の候補状態を含む）で評価される。`transition` だけのものは操作の候補状態に対して評価される。`check_on` は空にできない。Entity と Value Object のInvariantは作られたときにだけ評価されるので、`construct` を含まない `check_on` はエラー（`never-checked`）になる。
 
 違反時のエラーには `details["rule"]` にInvariant名が入る。`construct` を含むInvariantについては、シナリオの値（`given` のAggregate、成功する `construct`、Use caseの入力など）を少しだけ変えて「そのルールだけが最初に破れる」値を探し、見つかれば `tests/generated/test_<context>_invariants.py` にそのオブジェクトを作るテストを生成する（エラーの型と `details["rule"]` の両方を確かめる）。見つからないとき（引数を使う式、Value Objectどうしの比較、制約上破れない式など）はテストを作らず、`ddd rules` では未検証のまま表示する。
 
@@ -241,7 +244,7 @@ Factory のない Aggregate は、どの状態でも外から来うるので、�
 | 比較 | `==` `!=` `<` `<=` `>` `>=`（連鎖比較は不可） |
 | 算術 | `+` `-` `*` `/`、単項 `-`、括弧（→ 4.1） |
 | 論理 | `and` `or` `not`、括弧 |
-| null | `accepted_at != null and accepted_at > at`（null確認のあとは非nullとして扱う） |
+| null | `accepted_at != null and accepted_at > at`（null確認のあとは非nullとして扱う。Use case の `if` の条件の null 確認は、その分岐の中と、もう一方の分岐が `fail` / `return` で終わるときはその後の手順にも効く） |
 | 時間 | `placed_at + hours(24)`, `at - placed_at < days(7)`（→ 4.2） |
 | コレクション | `sum(lines, item.quantity)`, `any(lines, item.line_id == line_id)`（→ 4.3） |
 | 値の組み立て | `Money(amount=total, currency="JPY")`, `with(item, quantity=q)`（→ 4.4） |
@@ -269,7 +272,7 @@ Use case の中だけで使えるもの: `clock.now`、`ids.new`、読み込ん�
 - 結果は比較にも、`changes`・ファクトリの `fields`・イベントの `value`・Use case の引数・条件・`let`・`return` にも使える。
 - `round(x, 2)` は小数点以下2桁に**四捨五入**（`ROUND_HALF_UP`）した Decimal。桁数は整数のリテラル（0〜28）。金額の端数処理に使う（`decimal_places` の制約があるフィールドに入れる前に丸める）。
 - `min(a, b)` / `max(a, b)`: 数値どうし（Integer と Decimal が混ざれば Decimal）、または DateTime・Date・Duration どうし。
-- 0 で割ると実行時に Python の `decimal.DivisionByZero` などの例外（Domain Error ではない）になる。0 になりうる値で割る前に、Invariant やガードで防ぐ。
+- 0 で割ると、生成するコード（Python・TypeScript とも）は `ConstraintViolation` を出す（Z3 の証明も同じに扱う）。業務のエラーとして断りたいなら、0 になりうる値で割る前に Invariant やガードで防ぐ。
 - Value Object や String には使えない。`"+" is not defined for Money and Integer` のようなエラーになり、ヒントで数値のフィールド（`price.amount`）と組み立て方（`Money(amount=..., currency=...)`）を示す。
 - Use case の `return` が Integer と Decimal の両方を返すときは Decimal として扱う。
 
@@ -836,7 +839,7 @@ YAML の1ファイルの代わりに、層ごとのファイルにモデルを�
 | `<context>.scenarios.yaml` | シナリオ（生成テスト）。中身は YAML 形式の `scenarios:` と同じ | テスト |
 | `ddd/v1/options.proto`, `buf.yaml` | `.proto` が使うオプションの定義と buf の設定（`ddd migrate --split` が書く。`buf.yaml` は lint を STANDARD、`ddd/` を lint しない、breaking を WIRE_JSON にする） | — |
 
-`ddd.yaml` のあるディレクトリがモデルの根で、その下のファイルを（`node_modules`・`.` で始まるディレクトリ・`generated` などを除いて）すべて読む。`option (ddd.v1.context)` のない `.proto`（ほかのサービスや依存先の proto）はモデルの一部ではないので読まない（ハッシュにも入らない）。`.domain` / `.flow` / `.scenarios.yaml` は1行目の `context <Name>`（YAML は `context:`）で、`.proto` は `option (ddd.v1.context)` でコンテキストを決める。ファイル名と置き場所は自由（`ddd migrate --split` は `.proto` を buf の流儀どおりパッケージのディレクトリ `cleaning_staff/v1/` に置く）。1つのコンテキストに `.proto` は1つ、`.domain` / `.flow` / `.scenarios.yaml` は複数に分けてよい（パスの順に読む）。
+`ddd.yaml` のあるディレクトリがモデルの根で、その下のファイルを（`node_modules`・`.` で始まるディレクトリ・`generated` などを除いて）すべて読む。自分の `ddd.yaml` を持つ下のディレクトリは別のプロジェクトなので読まない。`option (ddd.v1.context)` のない `.proto`（ほかのサービスや依存先の proto）はモデルの一部ではないので読まない（ハッシュにも入らない）。`.domain` / `.flow` / `.scenarios.yaml` は1行目の `context <Name>`（YAML は `context:`）で、`.proto` は `option (ddd.v1.context)` でコンテキストを決める。ファイル名と置き場所は自由（`ddd migrate --split` は `.proto` を buf の流儀どおりパッケージのディレクトリ `cleaning_staff/v1/` に置く）。1つのコンテキストに `.proto` は1つ、`.domain` / `.flow` / `.scenarios.yaml` は複数に分けてよい（パスの順に読む）。
 
 ### 12.1 説明とコメント
 
@@ -851,7 +854,7 @@ message EmailAddress { ... }
 message Invitation { ... }
 ```
 
-説明を書く場所は宣言のある1か所だけ。エラー・enum・値オブジェクト・集約・フィールド・Use case とクエリ（rpc）は `.proto`、不変条件・ガード・ファクトリ・操作・Extension point は `.domain`、ポリシーは `.flow`。`.domain` の `aggregate X {` と `.flow` の `flow` / `query` の上のコメントは説明にならない（説明は `.proto` 側）。
+説明を書く場所は宣言のある1か所だけ。エラー・enum・値オブジェクト・集約・フィールド・Use case とクエリ（rpc）は `.proto`、不変条件・ガード・ファクトリ・操作・Extension point とその引数は `.domain`、ポリシーは `.flow`。引数の説明は、引数を1行に1つずつ書き、その行のすぐ上に `//` で書く。`.domain` の `aggregate X {` と `.flow` の `flow` / `query` の上のコメントは説明にならない（説明は `.proto` 側）。
 
 ### 12.2 `.proto`
 
@@ -920,7 +923,7 @@ message PlaceOrderResponse {
 | モデル | `.proto` |
 |---|---|
 | エラー | `message` + `option (ddd.v1.error) = { code message }`。フィールドが `details` |
-| enum | `enum`。値は `<ENUM名の大文字スネーク>_` を外して小文字にしたもの（`ORDER_STATUS_ON_HOLD` → `on_hold`）。番号 0 の値は読まない（buf lint が求める `_UNSPECIFIED`）。それ以外の名前は `[(ddd.v1.value) = "x"]` |
+| enum | `enum`。値は `<ENUM名の大文字スネーク>_` を外して小文字にしたもの（`ORDER_STATUS_ON_HOLD` → `on_hold`）。`ddd migrate --split` は値をそのまま大文字にして書く（`x__y` → `ST_X__Y`。Connect のランタイムと同じ綴り）。番号 0 の値は読まない（buf lint が求める `_UNSPECIFIED`）。それ以外の名前は `[(ddd.v1.value) = "x"]` |
 | 値オブジェクト | `message` + `option (ddd.v1.value_object) = { normalize { field: "value" steps: [STRIP, LOWER] } }`（`normalize` がなければ `{}`） |
 | 集約 | `message` + `option (ddd.v1.aggregate) = { identity: "id" tenancy: TENANCY_GLOBAL authorize { ... } rate_limit { ... } }` |
 | エンティティ | 集約の中の入れ子の `message` + `option (ddd.v1.entity) = { identity: "line_id" }` |
@@ -928,6 +931,8 @@ message PlaceOrderResponse {
 | クエリ | `rpc` + `option idempotency_level = NO_SIDE_EFFECTS;`。パラメータは request のフィールド（`optional` が省略可、つけないと `required: true`）。検索語（`search` の名前）・`limit`・`cursor` も request に置くが、パラメータには数えない |
 | 認可 | `(ddd.v1.authorize) = { public: true }` / `{ internal: true }` / `{ authenticated: true }` / `{ roles: [...] permissions: [...] cross_tenant: true }`。`allow_if` の規則は `.domain` / `.flow` の `authorize` 文 |
 | レート制限 | `(ddd.v1.rate_limit) = { requests: 10 per: MINUTE by: TENANT }`、既定から外すのは `{ none: true }` |
+
+Error・Value Object・Aggregate・Entity と Use case の request のフィールド番号は、書いた番号がそのまま生成される契約（`generated/proto/`、Connect の binary codec）の番号になる（宣言の順と違う番号は YAML の `number` として読む）。フィールドを消して番号を `reserved` で空けてよい（`reserved` 文は読み飛ばし、生成する `.proto` は使わない番号を `reserved` に書く）。同じ番号を 2 つのフィールドに使うとエラー（`duplicate-field-number`）。cross_tenant の Use case の `tenant_id` は 1 番。クエリの request、response、`Item` など、モデルのフィールドでないメッセージは宣言の順に 1, 2, 3 … と振り、違う番号はエラー（`field-number`）になる。
 
 response の `message` は契約（ConnectRPC などで使う形）として書くもので、モデルは読まない（戻り値の型は手順の `return` から決まる）。`ddd migrate --split` は戻り値の型から書く。
 
@@ -980,7 +985,7 @@ aggregate Order {
 
 | 文 | 意味（YAML） |
 |---|---|
-| `invariant <name>: <規則> else <Error> [on construct]` | `invariants`。`on construct` / `on transition` / `on construct, transition`（既定、書かない）/ `on none` が `check_on` |
+| `invariant <name>: <規則> else <Error> [on construct]` | `invariants`。`on construct` / `on transition` / `on construct, transition`（既定、書かない）が `check_on` |
 | `guard <name>[(<引数>)]: <条件> else <Error>` | `state_guards` |
 | `factory <name>(<引数>) [requires <ガード>, ...] { new { ... } emit ... }` | `factories`（`new` が `fields`） |
 | `operation <name>(<引数>) [requires ...] { change { ... } emit ... }` | `operations`（`change` が `changes`） |
@@ -992,7 +997,7 @@ aggregate Order {
 | `authorize <規則>` | 集約を識別子で読むときの `allow_if` |
 | `extension <name>(<引数>) -> <型> [default <値>]` | `extension_points`（`default` が `test_default`。値は YAML の書き方） |
 
-規則・条件・値はすべて §4 の Rule 式で、YAML に書くのと同じ文字列としてそのまま検査される（`and` / `or` / `not`、enum の値は小文字のまま）。式は行の終わりで終わる。長い式は括弧の中で改行できる。`requires a,` のように `,`（`where` では `and`）で終わる行は、次の行に続く。
+規則・条件・値はすべて §4 の Rule 式で、YAML に書くのと同じ文字列としてそのまま検査される（`and` / `or` / `not`、enum の値は小文字のまま）。式は行の終わりで終わる。長い式は括弧の中で改行できる。`requires a,` のように `,`（`where` では `and`）で終わる行は、次の行に続く。改行を含む `/* ... */` は行の終わりと同じで、その前の文を終える。式の文字列に改行を入れるときは `"a\nb"` と書く（`ddd migrate --split` も YAML の文字列の改行をこう書く）。
 
 ### 12.4 `.flow`
 
@@ -1036,7 +1041,6 @@ flow place_order(order_id, at) {
 
 ```ddd-flow
 query search_invitations(status, created_after) from Invitation {
-  authorize principal.email != null
   where status == :status
   where created_at > :created_after
   where company_id == principal.company_id
@@ -1055,7 +1059,7 @@ policy register_staff_on_acceptance on CleaningStaff.InvitationAccepted {
 
 YAML のモデルでも、Web の「レビュー」タブ → 「フロー図」で Use case・クエリ・ポリシーを 1 ブロックずつこの書き方で書き換えられる（docs/11 §12）。
 
-`where` の右辺は `:パラメータ`、`principal.<メンバー>`、リテラル（YAML の書き方）のどれか。`where a == :x and b > :y` と1行にも書ける。`search <パラメータ> on <フィールド>, ... <trigram|prefix|exact> [>= 類似度]`、`order by` の向きは `relevance` が `desc`、それ以外が `asc` のとき省略できる。`page` を書かなければ 20 件・最大 100 件。
+クエリに `allow_if` の規則（`authorize <規則>`）は書けない（§10.5。行の絞り込みは `where ... principal.<メンバー>`）。`authorize`・`search`・`page`・`returns` は1つのクエリに1回まで、同じ名前の `flow` / `query` を2回書くとその2つ目にエラーが出る。`where` の右辺は `:パラメータ`、`principal.<メンバー>`、リテラル（YAML の書き方）のどれか。`where a == :x and b > :y` と1行にも書ける。`search <パラメータ> on <フィールド>, ... <trigram|prefix|exact> [>= 類似度]`、`order by` の向きは `relevance` が `desc`、それ以外が `asc` のとき省略できる。`page` を書かなければ 20 件・最大 100 件。
 
 ### 12.5 シナリオ（`.scenarios.yaml`）
 
@@ -1080,8 +1084,8 @@ use_cases:
 ### 12.6 コマンドとエディタ
 
 - `ddd init <dir> --split`: サンプルを複数ファイル形式で作る。
-- `ddd migrate model.ddd.yaml --split [--out dir]`: YAML を複数ファイル形式に書き出す（YAML は残す。設定とシナリオの YAML コメントは残り、ほかのコメントは説明と区別された `//` コメントになる）。書いた結果を読み戻して検証してから終わる。
+- `ddd migrate model.ddd.yaml --split [--out dir]`: YAML を複数ファイル形式に書き出す（YAML は残す。設定とシナリオの YAML コメントは残り、ほかのコメントは説明と区別された `//` コメントになる。`queries:` のような見出しのキーや入れ子のキー、行末のコメントは、いちばん近い宣言の上に置く）。書いた結果を読み戻して検証してから終わる。
 - `ddd validate|diff|generate|rules <dir>`（または `<dir>/ddd.yaml`）: `ddd.yaml` があればそのディレクトリを複数ファイル形式として読む。引数がなく `./model.ddd.yaml` もなければ `./ddd.yaml` を読む。診断はファイル名と行で出る（`ordering.flow:12:7: error [...]`）。
 - 生成されたマニフェストの `model_sha256` は、すべてのソースをパスの順につないだものの値。YAML から移ると、生成コードは同じでもマニフェストだけ1回更新される。
-- VS Code 拡張機能: `.domain` / `.flow` の色付け、プロジェクト全体の診断（開いていない `.proto` の誤りも、そのファイルに出る）、名前の補完・ホバー・定義へ移動（別のファイルにも飛ぶ）、名前の一括変更（F2。エラー・enum・値オブジェクト・集約・エンティティ・イベント・ガード・ファクトリ・操作・Extension point。すべてのファイルを書き換え、新しいエラーが出るなら変更しない。enum は `.proto` の値の接頭辞も変える）。
-- Web: モデルのタブの「複数ファイル形式…」で、ファイルごとに見て・編集して（入力のたびに検証）、YAML に変換してモデルに反映できる。ZIP の書き出しと、ZIP・ファイル・フォルダの読み込みもできる。保存されるのは YAML（説明でないコメントは残らない）。
+- VS Code 拡張機能: `.domain` / `.flow` の色付け、プロジェクト全体の診断（開いていない `.proto` の誤りも、そのファイルに出る）、名前の補完・ホバー・定義へ移動（別のファイルにも飛ぶ）、名前の一括変更（F2。エラー・enum・値オブジェクト・集約・エンティティ・イベント・ガード・ファクトリ・操作・Extension point。すべてのファイルを書き換え、新しいエラーが出るなら変更しない。enum はその enum の値の接頭辞も変える。名前で置き換えるので、同じ名前の宣言が2つ以上ある（別のコンテキストのエラー、別の集約のファクトリなど）ときと、構文エラーがあるときは変更しない。YAML のファイルは名前の部分だけを書き換える）。構文エラーのあるファイルも、直前まで読めていた名前は補完・ホバーに出る。定義へ移動とホバーは、同じ名前があればそのファイルのコンテキストのものを出す。
+- Web: モデルのタブの「複数ファイル形式…」で、ファイルごとに見て・編集して（入力のたびに検証）、YAML に変換してモデルに反映できる。ZIP の書き出しと、ZIP・ファイル・フォルダの読み込みもできる。保存されるのは YAML。core の `applySplitToYaml` は、ファイルで変わったところだけを元の YAML に書き込む（コメント・flow スタイル・アンカーはそのまま）。元の YAML がないか、部分的な書き換えでファイルと同じモデルにならないときだけ全体を書き直す（このときコメントは残らない）。

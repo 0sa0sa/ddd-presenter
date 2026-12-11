@@ -1,4 +1,4 @@
-import { DEFAULT_TENANT_IDS, formatPath, type Analysis, type PolicyInfo, type PolicyIR, type RelationshipIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { DEFAULT_TENANT_IDS, type Analysis, type PolicyInfo, type PolicyIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 
 import { assemble, Code, SCAFFOLD_HEADER, TsImports, tsString } from "./code.ts";
 import { entry, eventType, file, type TsFile } from "./domain.ts";
@@ -7,6 +7,7 @@ import { TsLayout } from "./layout.ts";
 import { camel, pascal, prop, toSnake } from "./names.ts";
 import { testFile } from "./tests.ts";
 import { comparesByIdentity } from "./values.ts";
+import { describeRelationship, policyArgExpr, resolvedPolicies, type ResolvedPolicy, sampleValue } from "../shared.ts";
 
 /**
  * Policies (event → use case reactions) of one context:
@@ -15,26 +16,12 @@ import { comparesByIdentity } from "./values.ts";
  * - tests/generated/<context>-policies.test.ts: each policy maps its event onto the use case input.
  */
 
-interface Resolved {
-  policy: PolicyIR;
-  info: PolicyInfo;
-  useCase: UseCaseIR;
-}
-
-function resolved(L: TsLayout): Resolved[] {
-  return L.ca.ir.policies.flatMap((policy) => {
-    const info = L.ca.policies.get(policy.name);
-    const useCase = L.ca.ir.useCases.find((u) => u.name === policy.run);
-    return info && useCase ? [{ policy, info, useCase }] : [];
-  });
-}
-
 export const policyClass = (p: PolicyIR) => `${pascal(p.name)}Policy`;
 /** The use case works on tenant-scoped data: the policy runs it in the tenant of its event (docs/09 §22). */
 const inTenant = (L: TsLayout, uc: UseCaseIR) => L.scopeOf(uc) === "tenant";
 const runnerInterface = (uc: UseCaseIR) => `${pascal(uc.name)}Runner`;
 const translatorInterface = (upstream: string) => `${upstream}Translator`;
-const isAcl = (r: Resolved) => r.info.crossContext && r.info.relationship?.pattern === "anticorruption_layer";
+const isAcl = (r: ResolvedPolicy) => r.info.crossContext && r.info.relationship?.pattern === "anticorruption_layer";
 
 /** TypeScript reference to the consumed event; upstream events come through a namespace import (no name clashes). */
 function eventRef(L: TsLayout, info: PolicyInfo, imp: TsImports): string {
@@ -48,7 +35,7 @@ function eventRef(L: TsLayout, info: PolicyInfo, imp: TsImports): string {
 }
 
 /** Constructor dependencies of a policy handler, in a stable order (shared with the tests). */
-function deps(r: Resolved): { name: string; type: string }[] {
+function deps(r: ResolvedPolicy): { name: string; type: string }[] {
   const out = [{ name: "useCase", type: runnerInterface(r.useCase) }];
   if (r.info.usesClock) out.push({ name: "clock", type: "Clock" });
   if (r.info.usesIds) out.push({ name: "ids", type: "IdGenerator" });
@@ -56,31 +43,20 @@ function deps(r: Resolved): { name: string; type: string }[] {
   return out;
 }
 
-function argExpr(L: TsLayout, p: PolicyIR, input: string): TExpr {
-  const e = L.ca.exprs.get(formatPath([...p.path, "args", input]));
-  if (!e) throw new Error(`missing typed policy argument ${p.name}.${input}`);
-  return e;
-}
-
 function exprCtx(L: TsLayout, imp: TsImports, ports: { clock: string; ids: string }): ExprContext {
   return { L, imports: imp, self: "this", fixedLocals: new Set(["event"]), ports: { ...ports, extensions: "this.#extensions" } };
 }
 
 /** `Command.create({ a: event.x, b: this.#clock.now() })` from the policy's args (other inputs keep their default). */
-function commandCall(L: TsLayout, r: Resolved, imp: TsImports): string {
+function commandCall(L: TsLayout, r: ResolvedPolicy, imp: TsImports): string {
   imp.value(L.mod("commands"), r.useCase.command);
   const ctx = exprCtx(L, imp, { clock: "this.#clock", ids: "this.#ids" });
-  const args = r.useCase.input.filter((f) => r.policy.args[f.name] !== undefined).map((f) => entry(prop(f.name), emitExpr(argExpr(L, r.policy, f.name), ctx)));
+  const args = r.useCase.input.filter((f) => r.policy.args[f.name] !== undefined).map((f) => entry(prop(f.name), emitExpr(policyArgExpr(L, r.policy, f.name), ctx)));
   return `${r.useCase.command}.create(${args.length ? `{ ${args.join(", ")} }` : "{}"})`;
 }
 
-function describeRelationship(rel: RelationshipIR | undefined, info: PolicyInfo): string {
-  if (!info.crossContext) return "this context";
-  return `${info.event.context}, ${rel?.pattern ?? "customer_supplier"}`;
-}
-
 export function policiesFile(L: TsLayout): TsFile | undefined {
-  const all = resolved(L);
+  const all = resolvedPolicies(L);
   if (!all.length) return undefined;
   const mod = L.policies;
   const imp = new TsImports(mod);
@@ -197,7 +173,7 @@ export function policiesFile(L: TsLayout): TsFile | undefined {
 
 /** Customer-owned implementation of the anticorruption layers, created once. */
 export function translatorScaffold(L: TsLayout): TsFile | undefined {
-  const acl = resolved(L).filter(isAcl);
+  const acl = resolvedPolicies(L).filter(isAcl);
   if (!acl.length) return undefined;
   const module = L.extensions(L.ca.ir.name, "translators");
   const imp = new TsImports(module);
@@ -227,44 +203,6 @@ export function translatorScaffold(L: TsLayout): TsFile | undefined {
 
 const SAMPLE_ID = "00000000-0000-0000-0000-00000000e001";
 const SAMPLE_NOW = "2026-01-01T10:00:00+00:00";
-
-/** A literal sample for an event field (events carry values only, so no entities/aggregates occur here). */
-function sampleValue(t: Type, name: string, fieldTypes: (owner: string) => Map<string, Type>, enumValues: (e: string) => string[], depth = 0): unknown {
-  if (t.k === "optional") return sampleValue(t.inner, name, fieldTypes, enumValues, depth);
-  switch (t.k) {
-    case "primitive":
-      switch (t.name) {
-        case "String":
-          return name.includes("email") ? "user@example.com" : `sample ${name}`;
-        case "Integer":
-          return 1;
-        case "Decimal":
-          return "1.00";
-        case "Boolean":
-          return true;
-        case "UUID":
-          return "00000000-0000-0000-0000-0000000000e1";
-        case "DateTime":
-          return "2026-01-02T09:00:00+00:00";
-        case "Date":
-          return "2026-01-02";
-      }
-      break;
-    case "ref":
-      return "00000000-0000-0000-0000-0000000000e2";
-    case "enum":
-      return enumValues(t.name)[0];
-    case "list":
-      return depth > 2 ? [] : [sampleValue(t.item, name, fieldTypes, enumValues, depth + 1)];
-    case "vo":
-    case "entity": {
-      const out: Record<string, unknown> = {};
-      for (const [k, ft] of fieldTypes(t.name)) if (ft.k !== "optional" || depth < 2) out[k] = sampleValue(ft, `${name}.${k}`, fieldTypes, enumValues, depth + 1);
-      return out;
-    }
-  }
-  return null;
-}
 
 /**
  * A typed literal for a sample value. Value objects are written as plain object literals (not through their schema)
@@ -314,7 +252,7 @@ function sampleLiteral(v: unknown, t: Type, U: TsLayout, imp: TsImports): string
 }
 
 export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefined {
-  const all = resolved(L);
+  const all = resolvedPolicies(L);
   if (!all.length) return undefined;
   const module = L.testModule("policies");
   const imp = new TsImports(module);
@@ -353,7 +291,7 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
   }
 
   /** Lines that build the policy (with its test doubles) and the sample event, plus the expected command fields. */
-  const arrange = (r: Resolved, suffix: string): { lines: string[]; event: string; asserts: string[] } => {
+  const arrange = (r: ResolvedPolicy, suffix: string): { lines: string[]; event: string; asserts: string[] } => {
     const lines: string[] = [];
     const up = analysis.contexts.get(r.info.event.context)!;
     // The upstream layout names the modules of the event's types; imports stay relative to this test file.
@@ -374,7 +312,7 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
     const ids: string[] = [];
     if (r.info.usesIds) {
       imp.value(L.contextTesting, "SequentialIds");
-      const n = r.useCase.input.filter((f) => r.policy.args[f.name] !== undefined && argExpr(L, r.policy, f.name).t === "port").length || 1;
+      const n = r.useCase.input.filter((f) => r.policy.args[f.name] !== undefined && policyArgExpr(L, r.policy, f.name).t === "port").length || 1;
       for (let i = 0; i < n; i++) ids.push(SAMPLE_ID.slice(0, -1) + String(i + 1));
       lines.push(`const ids${suffix} = new SequentialIds([${ids.map(tsString).join(", ")}]);`);
       kw.push(`ids: ids${suffix}`);
@@ -398,7 +336,7 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
     let idIndex = 0;
     for (const f of r.useCase.input) {
       if (r.policy.args[f.name] === undefined) continue;
-      const e = argExpr(L, r.policy, f.name);
+      const e = policyArgExpr(L, r.policy, f.name);
       let expected: string;
       if (e.t === "field" || (e.t === "local" && e.name === "event")) {
         const segs: string[] = [];

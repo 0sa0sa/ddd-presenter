@@ -116,7 +116,7 @@ export interface LanguageOptions {
   /** Called with the new document after a rename; the editor applies it through its normal change path. */
   onRename: (text: string, change: { from: string; to: string }) => void;
   /** Asks the user for a new name; returns undefined when cancelled. */
-  askName: (current: string) => string | undefined;
+  askName: (current: string) => Promise<string | undefined>;
   onMessage: (message: string) => void;
 }
 
@@ -129,11 +129,14 @@ export function dddLanguage(opts: LanguageOptions): Extension {
       opts.onMessage(check.error);
       return true;
     }
-    const next = opts.askName(check.name);
-    if (!next || next === check.name) return true;
-    const r = rename(text, pos, next);
-    if (!r.ok) opts.onMessage(r.error);
-    else opts.onRename(r.text, { from: check.name, to: next });
+    void opts.askName(check.name).then((next) => {
+      if (!next || next === check.name) return;
+      // The document may have changed while the dialog was open (a poll, another panel): rename what is there now.
+      const now = view.state.doc.toString();
+      const r = rename(now, now === text ? pos : view.state.selection.main.head, next);
+      if (!r.ok) opts.onMessage(r.error);
+      else opts.onRename(r.text, { from: check.name, to: next });
+    });
     return true;
   };
 

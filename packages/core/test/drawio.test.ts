@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boardToDrawio, compressDrawioPage, drawioToBoard, emptyBoard, frameOf, parseDrawio, sampleBoard, type DrawioPage } from "../src/index.ts";
+import { boardToDrawio, compressDrawioPage, drawioToBoard, emptyBoard, frameOf, parseDrawio, sampleBoard, type Board, type DrawioPage } from "../src/index.ts";
 
 const page = (text: string): DrawioPage => {
   const r = parseDrawio(text);
@@ -98,5 +98,66 @@ describe("writing draw.io", () => {
     expect(sig(back)).toEqual(sig(board));
     expect(back.frames.map((f) => f.title).sort()).toEqual(board.frames.map((f) => f.title).sort());
     expect(back.connectors).toHaveLength(board.connectors.length);
+  });
+});
+
+const cell = (id: string, value: string, x: number, extra = "") =>
+  `<mxCell id="${id}" value="${value}" style="fillColor=#dae8fc;${extra}" vertex="1" parent="1"><mxGeometry x="${x}" y="0" width="120" height="60" as="geometry"/></mxCell>`;
+const graph = (cells: string) => `<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${cells}</root></mxGraphModel>`;
+
+describe("hostile or unusual draw.io input", () => {
+  test("a character reference beyond Unicode becomes a replacement character instead of failing the import", () => {
+    const html = page(graph(cell("a", "&amp;#99999999;x", 0, "html=1;")));
+    expect(html.shapes[0]!.text).toBe("�x");
+    const attr = page(graph(cell("a", "&#99999999;y", 0)));
+    expect(attr.shapes[0]!.text).toBe("�y");
+    const surrogate = page(graph(cell("a", "&#xD800;z", 0)));
+    expect(surrogate.shapes[0]!.text).toBe("�z");
+    const svg = parseDrawio(`<svg content="&#99999999;"></svg>`);
+    expect(svg.ok).toBe(false);
+  });
+
+  test("cell ids that differ only by punctuation stay distinct stickies", () => {
+    const p = page(graph(cell("a.1", "x", 0) + cell("a1", "y", 300) + `<mxCell id="e" edge="1" parent="1" source="a.1" target="a1"><mxGeometry relative="1" as="geometry"/></mxCell>`));
+    const r = drawioToBoard(p, emptyBoard());
+    const ids = r.board.items.map((i) => i.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(r.board.connectors).toHaveLength(1);
+    expect(r.board.connectors[0]!.from).not.toBe(r.board.connectors[0]!.to);
+  });
+
+  test("an arrow drawn between two stickies without being glued connects them; one pointing at nothing is counted as dropped", () => {
+    const edge = (id: string, sx: number, tx: number) =>
+      `<mxCell id="${id}" style="endArrow=classic" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="${sx}" y="30" as="sourcePoint"/><mxPoint x="${tx}" y="30" as="targetPoint"/></mxGeometry></mxCell>`;
+    const p = page(graph(cell("a", "招待を送る", 0) + cell("b", "招待が送られた", 200, "fillColor=#ffe6cc;") + edge("e", 121, 199) + edge("lost", 121, 900)));
+    const r = drawioToBoard(p, emptyBoard());
+    const text = (id: string) => r.board.items.find((i) => i.id === id)?.text;
+    expect(r.board.connectors.map((c) => `${text(c.from)}→${text(c.to)}`)).toEqual(["招待を送る→招待が送られた"]);
+    expect(r.droppedEdges).toBe(1);
+  });
+});
+
+describe("draw.io round trip", () => {
+  test("lanes, empty frames, code names, factories, pivotal events, subdomains and resolved hotspots come back", () => {
+    const board = sampleBoard();
+    board.lanes = [{ id: "l1", title: "Lane A", y: -50, h: 900 }];
+    board.frames.push({ id: "f-empty", title: "Empty ctx", x: 0, y: 2000, w: 600, h: 400, subdomain: "core" });
+    board.frames[0]!.subdomain = "supporting";
+    const accepted = board.items.find((i) => i.id === "e-accepted")!;
+    accepted.pivotal = true;
+    const hot = board.items.find((i) => i.id === "h-resend")!;
+    hot.resolved = true;
+    hot.resolution = "再送はしない";
+    const xml = boardToDrawio(board);
+    expect(xml).toContain("［支援］スタッフ招待");
+    const origin = { x: Math.min(...[...board.items, ...board.frames].map((b) => b.x)), y: Math.min(...[...board.items, ...board.frames].map((b) => b.y)) };
+    const back = drawioToBoard(page(xml), emptyBoard(), {}, origin).board;
+    const sig = (b: Board) =>
+      b.items.map((i) => JSON.stringify([i.kind, i.text, i.x, i.y, i.codeName ?? null, !!i.creates, !!i.pivotal, !!i.resolved, i.resolution ?? null])).sort();
+    expect(sig(back)).toEqual(sig(board));
+    const frames = (b: Board) => b.frames.map((f) => JSON.stringify([f.title, f.codeName ?? null, f.subdomain ?? null, f.x, f.y, f.w, f.h])).sort();
+    expect(frames(back)).toEqual(frames(board));
+    expect(back.lanes?.map((l) => [l.title, l.y, l.h])).toEqual([["Lane A", -50, 900]]);
+    expect(back.items.some((i) => i.kind === "note")).toBe(false);
   });
 });

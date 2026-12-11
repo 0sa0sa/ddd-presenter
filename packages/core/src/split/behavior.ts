@@ -15,6 +15,8 @@ export interface Param {
   name: string;
   type: string;
   required: boolean;
+  /** The comment block above the parameter's line. */
+  doc?: string;
   tok: Tok;
 }
 
@@ -219,7 +221,7 @@ function params(c: Cursor): Param[] {
     c.expect(":", `after parameter ${name.v}`);
     const type = typeExpr(c);
     const optional = !!c.accept("?");
-    out.push({ name: name.v, type: type.text, required: !optional, tok: name });
+    out.push({ name: name.v, type: type.text, required: !optional, ...(name.doc !== undefined ? { doc: name.doc } : {}), tok: name });
     c.newlines();
     if (!c.accept(",")) break;
     c.newlines();
@@ -308,10 +310,8 @@ function invariant(c: Cursor): Invariant {
   let checkOn: string[] | undefined;
   if (c.accept("on")) {
     checkOn = [];
-    if (!c.accept("none")) {
-      do checkOn.push(c.ident("construct or transition").v);
-      while (separator(c));
-    }
+    do checkOn.push(c.ident("construct or transition").v);
+    while (separator(c));
   }
   endStatement(c, `invariant ${name.v}`);
   return { name: name.v, expr: e, error: err.v, errorTok: err, ...(checkOn ? { checkOn } : {}), doc: kw.doc, comments: kw.comments, tok: kw };
@@ -652,6 +652,13 @@ export function parseFlow(src: string): FlowFile {
       const q: Query = { name: name.v, params: ps, from: from.v, where: [], orderBy: [], doc: t.doc, comments: t.comments, tok: name };
       block(c, `query ${name.v}`, () => {
         const k = c.peek();
+        const once = (clause: string, seen: unknown) => {
+          if (seen !== undefined) throw new SplitSyntaxError(`query ${name.v} has more than one ${clause}`, k);
+        };
+        if (c.is("authorize")) once("authorize", q.authorize);
+        if (c.is("search")) once("search", q.search);
+        if (c.is("page")) once("page", q.page);
+        if (c.is("returns")) once("returns", q.returns);
         if (c.accept("authorize")) q.authorize = expr(c, [], "the rule");
         else if (c.accept("where")) q.where.push(...filters(c));
         else if (c.accept("search")) {

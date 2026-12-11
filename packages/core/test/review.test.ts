@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { SAMPLE_MODEL } from "../../cli/src/sample.ts";
+const SAMPLE_MODEL = await Bun.file(new URL("../../../examples/cleaning-platform/model.ddd.yaml", import.meta.url)).text();
 import { reviewFindings, reviewQuestions, validateModelText, type ReviewQuestion } from "../src/index.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`../../generator/test/fixtures/${name}.ddd.yaml`, import.meta.url), "utf8");
@@ -124,6 +124,14 @@ describe("review questions: other models", () => {
     expect(answer(qs, "access:staff:Hiring.Job:read:when")[1]).toBe("staff は、Job の status が open、または本人の company_id が Job の company_id と同じときだけ Job を（ID を指定して）見られる。");
   });
 
+  test("a UUID named after an aggregate with an acronym reads as a reference (QRShelf → qr_shelf_id)", () => {
+    const text = fixture("identities")
+      .replaceAll("Shelf", "QRShelf")
+      .replace("          - { name: name, type: String }\n        factories:", "          - { name: name, type: String }\n          - { name: qr_shelf_id, type: UUID, required: false }\n        factories:");
+    const belongs = byId(questions(text)).get("relations:belongs:Catalog.Product.qr_shelf_id")!;
+    expect(belongs.basis).toContain("名前から QRShelf を指すと読んだ");
+  });
+
   test("shared (global) data and several platform roles", () => {
     const qs = questions(fixture("tenancy"));
     const shared = qs.filter((q) => q.id.startsWith("tenancy:shared:"));
@@ -143,6 +151,21 @@ describe("review questions: other models", () => {
       expect(qs.length).toBeGreaterThan(3);
       expect(new Set(qs.map((q) => q.id)).size).toBe(qs.length);
     }
+  });
+
+  test("a list's size bounds come from the invariants checked when the aggregate is built, named by the strongest rule", () => {
+    const withRules = (...rules: string[]) =>
+      fixture("ordering").replace("          - { name: at_most_50_lines, expression: count(lines) <= 50, error: TooManyLines }", rules.map((r) => `          - ${r}`).join("\n"));
+    const none = (qs: ReviewQuestion[]) => byId(qs).get("relations:entity-none:Sales.Order.OrderLine")!;
+    const max = (qs: ReviewQuestion[]) => byId(qs).get("relations:entity-max:Sales.Order.OrderLine")!;
+    // open creates an order with no lines; a transition-only rule does not stop that.
+    const transition = questions(withRules("{ name: has_lines, expression: count(lines) >= 1, error: TooManyLines, check_on: [transition] }"));
+    expect(none(transition).modelAnswer).toBe("yes");
+    expect(max(transition).modelAnswer).toBe("no");
+    const two = questions(withRules("{ name: at_most_50_lines, expression: count(lines) <= 50, error: TooManyLines }", "{ name: at_most_60_lines, expression: count(lines) <= 60, error: TooManyLines }"));
+    expect(max(two).basis).toBe("Invariant at_most_50_lines により、最大 50 個。");
+    const mirrored = questions(withRules("{ name: at_most_50_lines, expression: 50 >= count(lines), error: TooManyLines }"));
+    expect(max(mirrored).basis).toBe("Invariant at_most_50_lines により、最大 50 個。");
   });
 });
 

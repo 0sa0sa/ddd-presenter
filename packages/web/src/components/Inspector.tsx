@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { describeSteps, KIND_GLYPH, KIND_LABEL, scenarioCards, type OutlineNode } from "../lib/outline.ts";
 import { PROPOSE_KINDS, type ProposeKind } from "../lib/propose.ts";
 import { ScenarioCardView } from "./ScenariosView.tsx";
+import { askConfirm } from "./Modal.tsx";
 
 interface Props {
   node?: OutlineNode;
@@ -84,8 +85,8 @@ export function Inspector(props: Props) {
         <section>
           <button
             className="danger"
-            onClick={() => {
-              if (confirm(`${KIND_LABEL[node.kind]}「${node.name}」をモデルから削除します。参照している箇所はエラーとして表示されます。`)) props.onEdit([{ op: "remove", path: node.path }]);
+            onClick={async () => {
+              if (await askConfirm(`${KIND_LABEL[node.kind]}「${node.name}」をモデルから削除します。参照している箇所はエラーとして表示されます。`)) props.onEdit([{ op: "remove", path: node.path }]);
             }}
           >
             この{KIND_LABEL[node.kind]}を削除

@@ -58,4 +58,31 @@ describe("published JSON Schema", () => {
     expect(validate(parse(SAMPLE.replace("    enums:", "    enumz:")))).toBe(false);
     expect(validate(parse(SAMPLE.replace("name: CleaningStaffInvitation", "name: cleaning_staff_invitation")))).toBe(false);
   });
+
+  test("CORE-23: then.state is a mapping for aggregate scenarios and a list of { aggregate, id, fields } for use cases", () => {
+    const m = (aggregateThen: string, useCaseThen: string) => ({
+      schema_version: 1,
+      project: "demo",
+      contexts: [
+        {
+          name: "Sales",
+          aggregates: [
+            {
+              name: "Order",
+              identity: "id",
+              fields: [{ name: "id", type: "UUID" }],
+              scenarios: [{ name: "a", when: { construct: { id: "x" } }, then: JSON.parse(aggregateThen) }],
+            },
+          ],
+          use_cases: [{ name: "u", command: "U", steps: [], scenarios: [{ name: "b", when: { input: {} }, then: JSON.parse(useCaseThen) }] }],
+        },
+      ],
+    });
+    const ok = '{ "state": [{ "aggregate": "Order", "id": "x", "fields": {} }] }';
+    expect(validate(m('{ "state": { "id": "x" } }', ok))).toBe(true);
+    expect(validate(m('{ "state": [{ "id": "x" }] }', ok))).toBe(false);
+    expect(validate(m('{ "returns": 1 }', ok))).toBe(false);
+    expect(validate(m('{ "state": { "id": "x" } }', '{ "state": { "id": "x" } }'))).toBe(false);
+    expect(validate(m('{ "state": { "id": "x" } }', '{ "state": [{ "aggregate": "Order", "fields": {} }] }'))).toBe(false);
+  });
 });

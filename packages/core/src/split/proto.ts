@@ -215,7 +215,7 @@ function enumDecl(c: Cursor): ProtoEnum {
       continue;
     }
     if (c.is("reserved")) {
-      while (!c.accept(";")) c.next();
+      c.skipPast(";", "to end the reserved statement", c.next());
       continue;
     }
     const vname = c.ident("an enum value name");
@@ -255,7 +255,7 @@ function messageDecl(c: Cursor): ProtoMessage {
       continue;
     }
     if (c.is("reserved") || c.is("extensions")) {
-      while (!c.accept(";")) c.next();
+      c.skipPast(";", `to end the ${t.v} statement`, c.next());
       continue;
     }
     if (c.is("oneof") || c.is("map") || c.is("extend") || c.is("group")) {
@@ -371,7 +371,7 @@ export function parseProto(src: string): ProtoFile {
     }
     if (c.is("extend")) {
       // Option definitions (e.g. ddd/v1/options.proto itself): skip the block.
-      while (!c.accept("{")) c.next();
+      c.skipPast("{", "to open the extend block", t);
       let depth = 1;
       while (depth > 0) {
         const n = c.next();

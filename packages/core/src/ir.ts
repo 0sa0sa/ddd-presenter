@@ -3,7 +3,6 @@
  * validator, the generators, the CLI and the Web editor. Plain JSON-serializable data.
  */
 import type { Path } from "./diagnostics.ts";
-import type { QueryIR } from "./queries.ts";
 
 export const SCHEMA_VERSION = 1 as const;
 
@@ -253,6 +252,18 @@ export interface FieldIR extends Located {
   required: boolean;
   description?: string;
   constraints: Constraints;
+  /** Protobuf field number on the wire; without it the field is numbered by declaration order (see `fieldNumbers`). */
+  number?: number;
+}
+
+/** Largest protobuf field number. */
+export const MAX_FIELD_NUMBER = 536_870_911;
+/** Field numbers protobuf keeps for its own implementation. */
+export const RESERVED_FIELD_NUMBERS = { from: 19_000, to: 19_999 } as const;
+
+/** The wire numbers of a message's fields: the declared `number`, else `first` + the declaration index. */
+export function fieldNumbers(fields: readonly FieldIR[], first = 1): number[] {
+  return fields.map((f, i) => f.number ?? first + i);
 }
 
 export type NormalizeStep = "strip" | "lower" | "upper";
@@ -301,6 +312,7 @@ export interface ParameterIR extends Located {
   name: string;
   type: string;
   required: boolean;
+  description?: string;
 }
 
 export interface StateGuardIR extends Located {
@@ -460,4 +472,92 @@ export interface ScenarioPrincipalIR extends Located {
   tenant?: ScenarioValue;
   /** Platform roles (`platform_roles:`, with `security.tenancy`). */
   platformRoles?: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Queries: the read side of a context (`queries:`; docs/09 §19, docs/10 §10)
+// ---------------------------------------------------------------------------
+
+/** Comparison of a filter: `field <op> param` (or a literal `value`). */
+export const QUERY_OPS = ["eq", "ne", "lt", "lte", "gt", "gte"] as const;
+export type QueryOp = (typeof QUERY_OPS)[number];
+
+/** How the search parameter matches: pg_trgm similarity, case-insensitive prefix, or case-insensitive equality. */
+export const SEARCH_MODES = ["trigram", "prefix", "exact"] as const;
+export type SearchMode = (typeof SEARCH_MODES)[number];
+
+/** Pseudo field of `order_by`: the search score (trigram similarity), highest first. */
+export const RELEVANCE = "relevance";
+
+/** Defaults of `page:` and `search.min_similarity` (pg_trgm's default `similarity_threshold` is 0.3). */
+export const DEFAULT_PAGE_SIZE = 20;
+export const DEFAULT_MAX_PAGE_SIZE = 100;
+export const MAX_PAGE_SIZE_LIMIT = 1000;
+export const DEFAULT_MIN_SIMILARITY = 0.3;
+/** pg_trgm's default `pg_trgm.similarity_threshold`: the GIN index prefilter (`%`) is only exact at or above it. */
+export const PG_TRGM_DEFAULT_THRESHOLD = 0.3;
+/** Longest accepted search text (trigram extraction is linear, but there is no reason to accept megabytes). */
+export const SEARCH_MAX_LENGTH = 200;
+
+/** HTTP query-string names the generated API reserves next to the parameters. */
+export const RESERVED_QUERY_PARAMS = ["cursor", "limit"] as const;
+
+export interface QueryFilterIR extends Located {
+  /** Field path of the aggregate: `status`, `email.value` (through value objects). */
+  field: string;
+  op: QueryOp;
+  /** Parameter compared with; an optional parameter that is absent disables the filter. */
+  param?: string;
+  /** Literal compared with (instead of a parameter): the filter always applies. */
+  value?: unknown;
+  /**
+   * Member of the authenticated principal compared with (`id` or a declared claim, `security`): the filter always
+   * applies and scopes the rows to the caller (a missing optional claim is NotAuthorized, never "no filter").
+   */
+  principal?: string;
+}
+
+export interface QuerySearchIR extends Located {
+  /** Name of the (optional String) search parameter, e.g. `q`. */
+  param: string;
+  /** String field paths searched (a row matches when any of them matches). */
+  fields: string[];
+  mode: SearchMode;
+  /** trigram only: rows below this similarity (0 < x ≤ 1) do not match. */
+  minSimilarity: number;
+}
+
+export interface QueryOrderIR extends Located {
+  /** Field path, or `relevance`. */
+  field: string;
+  direction: "asc" | "desc";
+}
+
+export interface QueryScenarioIR extends Located {
+  name: string;
+  description?: string;
+  given: { aggregates: { type?: string; fields: Record<string, unknown>; path: Path }[]; principal?: ScenarioPrincipalIR; path: Path };
+  when: { params: Record<string, unknown>; limit?: number; pages: number; path: Path };
+  then: { items?: unknown[]; nextCursor?: "present" | "absent"; path: Path };
+}
+
+export interface QueryIR extends Located {
+  name: string;
+  description?: string;
+  /** Aggregate the query reads. */
+  from: string;
+  /** Typed parameters (optional unless `required: true`). */
+  params: FieldIR[];
+  where: QueryFilterIR[];
+  search?: QuerySearchIR;
+  /** Declared order; the identity is appended as the tie-breaker. */
+  orderBy: QueryOrderIR[];
+  page: { size: number; maxSize: number; path: Path };
+  /** Projection (top-level fields of the aggregate); undefined = every field. */
+  returns?: string[];
+  scenarios: QueryScenarioIR[];
+  /** Who may run it (`authorize`: public / authenticated / roles); required once `security` is declared. */
+  authorize?: AuthorizeIR;
+  /** Rate limit of its HTTP endpoint (`rate_limit`); `"none"` opts out of `security.rate_limits.default`. */
+  rateLimit?: RateLimitIR | "none";
 }

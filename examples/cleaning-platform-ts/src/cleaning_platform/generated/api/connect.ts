@@ -21,5 +21,6 @@ import { createApiHandler } from "./server.js";
 export function createConnectHandler(
   ...args: Parameters<typeof createApiHandler>
 ): (request: Request) => Promise<Response> {
-  return connectHandler(createApiHandler(...args), connectSchema, { basePath: "/api" });
+  const options = { basePath: "/api", maxBodyBytes: args[1]?.maxBodyBytes };
+  return connectHandler(createApiHandler(...args), connectSchema, options);
 }

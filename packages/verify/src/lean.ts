@@ -10,6 +10,7 @@
  * (exact), Integer `Int`, instants and durations `Int` milliseconds, String / UUID / Ref `String`.
  */
 import {
+  enforcedInvariants,
   exprChildren,
   formatPath,
   resolveType,
@@ -25,6 +26,7 @@ import {
   type TExpr,
   type Type,
 } from "@ddd/core";
+import { terminates } from "./encode.ts";
 
 /** Lean 4 keywords and tokens that cannot be identifiers without «…». */
 const KEYWORDS = new Set(
@@ -148,6 +150,8 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
         return `(${t(l)} ${rel} ${t(r)})`;
       }
       const lean = { "<": "<", "<=": "≤", ">": ">", ">=": "≥", "+": "+", "-": "-", "*": "*", "/": "/" }[op];
+      // Rat is exact; the generated code rounds a quotient that does not terminate to 28 digits.
+      if (op === "/" && !terminates(r)) throw new LeanUnsupported("a division whose quotient may not terminate (the generated code rounds it to 28 digits)");
       if (op === "/") return `(${asRat(l)} / ${asRat(r)})`;
       if (isRat(l.type) || isRat(r.type) || isRat(e.type)) return `(${asRat(l)} ${lean} ${asRat(r)})`;
       return `(${t(l)} ${lean} ${t(r)})`;
@@ -158,6 +162,7 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
       return `[${e.items.map(t).join(", ")}]`;
     case "construct": {
       const owner = c.ca.ir.valueObjects.find((v) => v.name === e.name) ?? c.ca.ir.aggregates.flatMap((a) => a.entities).find((x) => x.name === e.name);
+      normalizes(c, e.name);
       const given = new Map(e.fields.map((f) => [f.name, f]));
       const fields = (owner?.fields ?? []).map((f) => {
         const g = given.get(f.name);
@@ -167,10 +172,17 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
       return `({ ${fields.join(", ")} } : ${leanName(e.name)})`;
     }
     case "with":
+      if (base(e.target.type).k === "vo") normalizes(c, (base(e.target.type) as { name: string }).name);
       return `{ ${t(e.target)} with ${e.fields.map((f) => `${leanName(f.name)} := ${isRat(f.fieldType) && !isRat(f.value.type) ? asRat(f.value) : t(f.value)}`).join(", ")} }`;
     default:
       throw new LeanUnsupported(`${e.t} is not translated`);
   }
+}
+
+/** Building a value object that normalizes a field (strip, lower, upper) has no Lean counterpart here. */
+function normalizes(c: Ctx, name: string): void {
+  const vo = c.ca.ir.valueObjects.find((v) => v.name === name);
+  if (vo && Object.keys(vo.normalize).length) throw new LeanUnsupported(`building ${name} normalizes its fields`);
 }
 
 function builtin(e: Extract<TExpr, { t: "builtin" }>, c: Ctx, want: "prop" | "term"): string {
@@ -184,6 +196,7 @@ function builtin(e: Extract<TExpr, { t: "builtin" }>, c: Ctx, want: "prop" | "te
     case "is_empty":
       return `(${paren(t(a0))}.length = 0)`;
     case "length":
+      // String.length counts code points, as both generated targets do.
       return `((${paren(t(a0))}.length : Nat) : Int)`;
     case "contains":
       if (base(a0.type).k !== "list") throw new LeanUnsupported("contains on a string");
@@ -367,9 +380,9 @@ function contextFile(ca: ContextAnalysis, results: ProofResult[], module: string
           const t = fieldT(r.name, f);
           return [constraintProp(f.constraints, `self.${leanName(f.name)}`, t), validProp(ca, `self.${leanName(f.name)}`, t)].filter((x): x is string => !!x);
         }),
-        ...r.invariants.map((i) => `self.${leanName(`inv_${i.name}`)}`),
+        ...enforcedInvariants(r, ctx.aggregates.includes(r as AggregateIR)).map((i) => `self.${leanName(`inv_${i.name}`)}`),
       ];
-      lines.push(`/-- Every constraint and invariant of ${r.name} holds. -/`, `def ${leanName(r.name)}.Valid (self : ${leanName(r.name)}) : Prop :=`, `  ${parts.length ? parts.join(" ∧\n  ") : "True"}`, "");
+      lines.push(`/-- Every constraint of ${r.name} and every invariant the generated code checks on it holds. -/`, `def ${leanName(r.name)}.Valid (self : ${leanName(r.name)}) : Prop :=`, `  ${parts.length ? parts.join(" ∧\n  ") : "True"}`, "");
     }
     for (const ag of ctx.aggregates) aggregateDefs(ca, ag, lines);
   } catch (err) {

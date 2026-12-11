@@ -5,7 +5,7 @@
  * and order equal to the in-memory readers, the trigram GIN index used, optimistic locking.
  */
 import { describe, expect, test } from "bun:test";
-import { planQuery, validateModelText } from "@ddd/core";
+import { planQuery, tableOf, validateModelText, type ColumnIR } from "@ddd/core";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,7 +182,7 @@ describe("queries: what the generators emit", () => {
     expect(route).toContain("): Route<D, P> {");
     expect(route).toContain("const page = await query.execute(input as z.input<I>, principal);");
     expect(route).not.toContain("//#");
-    expect(file(ts(), "src/member_directory/generated/api/query-runtime.ts")).toContain("): Route<D> {");
+    expect(file(ts(), "src/member_directory/generated/api/query-runtime.ts")).toContain("): Route<D, P> {");
     const contract = file(out, "src/secure_board/generated/board/api/contract.ts");
     expect(contract).toContain('auth: { kind: "principal", roles: ["admin", "staff"] },\n      rateLimit: { name: "company_jobs", requests: 10, windowSeconds: 60, by: "principal" },');
     expect(contract).toContain('errors: { constraint_violation: 400, invalid_cursor: 400 },\n      auth: { kind: "public" },\n      rateLimit: { name: "open_jobs", requests: 30, windowSeconds: 60, by: "ip" },');
@@ -211,6 +211,40 @@ describe("queries: what the generators emit", () => {
     const pt = file(p, "tests/generated/test_board_company_jobs.py");
     expect(pt).toContain("def test_authorization_is_refused_before_anything_is_read() -> None:");
     expect(pt).toContain("def test_a_cursor_is_bound_to_the_principal_it_was_issued_to() -> None:");
+  });
+
+  test("a cursor reused with other parameters gets a value other than the scenario's, in both targets", () => {
+    const since = `      - name: members_joined_since
+        from: Member
+        params:
+          - { name: since, type: DateTime }
+        where:
+          - { field: joined_at, op: gte, param: since }
+        order_by:
+          - { field: joined_at, direction: asc }
+        page: { size: 1, max_size: 10 }
+        scenarios:
+          - name: joined_since_the_start
+            given:
+              aggregates: *members
+            when: { params: { since: "2000-01-01T00:00:00+00:00" }, limit: 1, pages: 5 }
+            then:
+              items: ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "00000000-0000-0000-0000-000000000003", "00000000-0000-0000-0000-000000000004", "00000000-0000-0000-0000-000000000005"]
+              next_cursor: absent
+
+      - name: list_members
+`;
+    const text = QUERIES.replace("      - name: list_members\n", since);
+    // The call that must be rejected, from `from` to `to` inside the test.
+    const rejected = (code: string, test: string, from: string, to: string) => {
+      const body = code.slice(code.indexOf(test));
+      const start = body.indexOf(from) + from.length;
+      return body.slice(start, body.indexOf(to, start));
+    };
+    const python = rejected(file(py(text), "tests/generated/test_directory_members_joined_since.py"), "def test_a_cursor_reused_with_other_parameters_is_rejected", "pytest.raises(InvalidCursor)", "assert");
+    expect(python).toContain('since=datetime.fromisoformat("2000-01-02T00:00:00+00:00")');
+    const typescript = rejected(file(ts(text), "tests/generated/directory-members-joined-since.test.ts"), "a cursor reused with other parameters is rejected", "expectRejects", "InvalidCursor");
+    expect(typescript).toContain('"2000-01-02T00:00:00+00:00"');
   });
 
   test("the reader port, the query service and the Postgres adapters", () => {
@@ -296,4 +330,62 @@ describe.skipIf(!PGLITE.dir)("generated PostgreSQL code runs on PGlite", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 600_000);
+});
+
+/** A value of a column for rows inserted by hand (the column's own type; enums take their first value). */
+function sampleCell(c: ColumnIR): unknown {
+  if (c.enumValues) return c.enumValues[0];
+  const sample: Record<string, unknown> = { uuid: "00000000-0000-0000-0000-000000000099", timestamptz: "2026-01-01T00:00:00Z", date: "2026-01-01", numeric: "1", bigint: 1, boolean: false, jsonb: "[]" };
+  return c.sql in sample ? sample[c.sql] : c.nullable ? null : "x";
+}
+
+async function pglite(ddl: string) {
+  const { PGlite } = await import(join(PGLITE.dir!, "node_modules/@electric-sql/pglite/dist/index.js"));
+  const { pg_trgm } = await import(join(PGLITE.dir!, "node_modules/@electric-sql/pglite/dist/contrib/pg_trgm.js"));
+  const db = new PGlite({ extensions: { pg_trgm } });
+  await db.exec(ddl);
+  return db as { query(text: string, args: unknown[]): Promise<{ rows: Record<string, unknown>[] }>; exec(text: string): Promise<unknown>; close(): Promise<void> };
+}
+
+describe.skipIf(!PGLITE.dir)("the shared SQL on PGlite", () => {
+  test("a key read under one DateStyle / TimeZone seeks to the same place under another (keys are ISO 8601 UTC text)", async () => {
+    const db = await pglite(file(py(), "sql/directory.sql"));
+    const ca = analyze(QUERIES).contexts.get("Directory")!;
+    const plan = ca.ir.queries.map((q) => planQuery(ca.ir, ca.fieldTypes, q)!).find((p) => p.keys.some((k) => k.column?.sql === "timestamptz"))!;
+    const table = plan.table;
+    // Days <= 12, so a key written as DD/MM and read as MM/DD lands on another valid date.
+    const joined = ["2026-03-05T10:00:00Z", "2026-03-04T10:00:00Z", "2026-03-02T10:00:00Z", "2026-02-03T11:00:00Z", "2026-02-01T10:00:00Z"];
+    const timeColumn = plan.keys.find((k) => k.column?.sql === "timestamptz")!.column!.name;
+    const value = (c: ColumnIR, i: number): unknown => (c.name === timeColumn ? joined[i] : c === table.identity ? `00000000-0000-0000-0000-00000000000${i + 1}` : sampleCell(c));
+    const insert = repositorySql(table).insert;
+    for (let i = 0; i < joined.length; i++) {
+      await db.query(insert.text, insert.args.map((a) => value(table.columns.find((c) => a.kind === "column" && c.name === a.column)!, i)));
+    }
+    const { first, next } = queryStatements(plan);
+    const bind = (s: { args: { kind: string; index?: number }[] }, keys: unknown[] = []) => s.args.map((a) => (a.kind === "limit" ? 3 : a.kind === "key" ? keys[a.index!] : null));
+    await db.exec("SET DateStyle = 'SQL, DMY'; SET TimeZone = 'Asia/Tokyo'");
+    const page1 = (await db.query(first!.text, bind(first!))).rows;
+    const keys = plan.keys.filter((k) => k.column).map((_, i) => page1[1]![`_k${i}`]);
+    await db.exec("SET DateStyle = 'ISO, MDY'; SET TimeZone = 'UTC'");
+    const page2 = (await db.query(next!.text, bind(next!, keys))).rows;
+    expect(page2.map((r) => r[table.identity.name])).toEqual(["00000000-0000-0000-0000-000000000003", "00000000-0000-0000-0000-000000000004", "00000000-0000-0000-0000-000000000005"]);
+    await db.close();
+  }, 120_000);
+
+  test("tenant-scoped rows are keyed per tenant: two tenants store the same identity, each reads its own", async () => {
+    const text = fixture("tenancy.ddd.yaml");
+    const a = analyze(text);
+    const db = await pglite(file(generatePython(a, text), "sql/hiring.sql"));
+    const ca = a.contexts.get("Hiring")!;
+    const table = tableOf(ca.ir, ca.fieldTypes, ca.ir.aggregates.find((g) => g.name === "Invitation")!, a.model.security);
+    const { insert, select } = repositorySql(table);
+    const id = "00000000-0000-0000-0000-000000000001";
+    const tenants = ["00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000b2"];
+    const row = (tenant: string) => insert.args.map((x) => (x.kind !== "column" ? null : x.column === table.tenant!.name ? tenant : x.column === table.identity.name ? id : sampleCell([table.tenant!, ...table.columns].find((c) => c.name === x.column)!)));
+    for (const t of tenants) expect((await db.query(insert.text, row(t))).rows).toEqual([{ version: 1 }]);
+    // The same identity again in the same tenant is a conflict (no row comes back).
+    expect((await db.query(insert.text, row(tenants[0]!))).rows).toEqual([]);
+    for (const t of tenants) expect((await db.query(select.text, [t, id])).rows.map((r) => r[table.tenant!.name])).toEqual([t]);
+    await db.close();
+  }, 120_000);
 });

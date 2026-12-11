@@ -6,8 +6,10 @@
 import { parseDocument } from "yaml";
 import { applyEdits, type EditOp } from "./edit.ts";
 import { parseModel } from "./parse.ts";
+import { PASCAL, pascal, SNAKE, toSnake } from "./names.ts";
 import { analyzeModel, parseEventRef, validateModelText } from "./validate.ts";
 import type { Diagnostic } from "./diagnostics.ts";
+import type { StepIR } from "./ir.ts";
 
 // ---------------------------------------------------------------------------
 // Board document
@@ -104,19 +106,21 @@ export interface StickyMeta {
   /** Default size. */
   w: number;
   h: number;
+  /** Sticky colour in exports (SVG, draw.io); the web canvas uses the same colours (styles.css). */
+  fill: string;
 }
 
 export const STICKY_KINDS: Record<StickyKind, StickyMeta> = {
-  event: { label: "ドメインイベント", help: "業務で起きた事実。過去形で書く（例: 招待が受諾された）", code: "pascal", w: 160, h: 100 },
-  command: { label: "コマンド", help: "誰かの意図・操作（例: 招待を受諾する）", code: "snake", w: 160, h: 100 },
-  actor: { label: "アクター", help: "コマンドを実行する人・役割", code: null, w: 120, h: 60 },
-  policy: { label: "ポリシー", help: "「〜が起きたら〜する」という自動の反応。イベント → ポリシー → コマンドとつなぐ", code: "snake", w: 160, h: 100 },
-  aggregate: { label: "集約", help: "コマンドを受けて整合性を守り、イベントを出すまとまり", code: "pascal", w: 200, h: 120 },
-  read_model: { label: "リードモデル", help: "判断に必要な情報・画面", code: null, w: 160, h: 100 },
-  external_system: { label: "外部システム", help: "自分たちの外にあるシステム", code: null, w: 160, h: 100 },
-  hotspot: { label: "ホットスポット", help: "疑問・対立・未確定の論点", code: null, w: 160, h: 100 },
-  rule: { label: "ルール", help: "守るべき条件（不変条件・状態ガードの候補）", code: null, w: 160, h: 90 },
-  note: { label: "メモ", help: "自由なメモ", code: null, w: 160, h: 100 },
+  event: { label: "ドメインイベント", help: "業務で起きた事実。過去形で書く（例: 招待が受諾された）", code: "pascal", w: 160, h: 100, fill: "#f7a24f" },
+  command: { label: "コマンド", help: "誰かの意図・操作（例: 招待を受諾する）", code: "snake", w: 160, h: 100, fill: "#7cc0f2" },
+  actor: { label: "アクター", help: "コマンドを実行する人・役割", code: null, w: 120, h: 60, fill: "#ffe27a" },
+  policy: { label: "ポリシー", help: "「〜が起きたら〜する」という自動の反応。イベント → ポリシー → コマンドとつなぐ", code: "snake", w: 160, h: 100, fill: "#cfb0ec" },
+  aggregate: { label: "集約", help: "コマンドを受けて整合性を守り、イベントを出すまとまり", code: "pascal", w: 200, h: 120, fill: "#fff1a8" },
+  read_model: { label: "リードモデル", help: "判断に必要な情報・画面", code: null, w: 160, h: 100, fill: "#a5dca6" },
+  external_system: { label: "外部システム", help: "自分たちの外にあるシステム", code: null, w: 160, h: 100, fill: "#f5b1cd" },
+  hotspot: { label: "ホットスポット", help: "疑問・対立・未確定の論点", code: null, w: 160, h: 100, fill: "#ff7a7a" },
+  rule: { label: "ルール", help: "守るべき条件（不変条件・状態ガードの候補）", code: null, w: 160, h: 90, fill: "#d7e1ea" },
+  note: { label: "メモ", help: "自由なメモ", code: null, w: 160, h: 100, fill: "#f6f6f2" },
 };
 
 export function emptyBoard(): Board {
@@ -130,11 +134,17 @@ export function normalizeBoard(raw: unknown): Board | undefined {
   const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : d);
   const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
   const kinds = Object.keys(STICKY_KINDS);
+  // Ids are cut to 64 characters everywhere (arrow ends too), and the first element with an id wins.
+  const id = (v: unknown) => str(v, 64);
+  const firstById = <T extends { id: string }>(list: T[]): T[] => {
+    const seen = new Set<string>();
+    return list.filter((x) => !seen.has(x.id) && !!seen.add(x.id));
+  };
   const items: BoardItem[] = Array.isArray(r.items)
-    ? r.items.flatMap((x: any) => {
+    ? firstById(r.items.flatMap((x: any) => {
         if (!x || typeof x.id !== "string" || !kinds.includes(x.kind)) return [];
         const meta = STICKY_KINDS[x.kind as StickyKind];
-        const item: BoardItem = { id: str(x.id, 64), kind: x.kind, text: str(x.text, 500), x: num(x.x, 0), y: num(x.y, 0), w: Math.max(40, num(x.w, meta.w)), h: Math.max(30, num(x.h, meta.h)) };
+        const item: BoardItem = { id: id(x.id), kind: x.kind, text: str(x.text, 500), x: num(x.x, 0), y: num(x.y, 0), w: Math.max(40, num(x.w, meta.w)), h: Math.max(30, num(x.h, meta.h)) };
         if (typeof x.codeName === "string" && x.codeName) item.codeName = str(x.codeName, 80);
         if (x.creates === true) item.creates = true;
         if (x.pivotal === true && x.kind === "event") item.pivotal = true;
@@ -152,28 +162,31 @@ export function normalizeBoard(raw: unknown): Board | undefined {
           if (comments.length) item.comments = comments;
         }
         return [item];
-      })
+      }))
     : [];
   const frames: BoardFrame[] = Array.isArray(r.frames)
-    ? r.frames.flatMap((f: any) => {
+    ? firstById(r.frames.flatMap((f: any) => {
         if (!f || typeof f.id !== "string") return [];
-        const frame: BoardFrame = { id: str(f.id, 64), title: str(f.title, 120), x: num(f.x, 0), y: num(f.y, 0), w: Math.max(120, num(f.w, 600)), h: Math.max(80, num(f.h, 400)) };
+        const frame: BoardFrame = { id: id(f.id), title: str(f.title, 120), x: num(f.x, 0), y: num(f.y, 0), w: Math.max(120, num(f.w, 600)), h: Math.max(80, num(f.h, 400)) };
         if (typeof f.codeName === "string" && f.codeName) frame.codeName = str(f.codeName, 80);
         if (f.subdomain === "core" || f.subdomain === "supporting" || f.subdomain === "generic") frame.subdomain = f.subdomain;
         return [frame];
-      })
+      }))
     : [];
   const ids = new Set(items.map((i) => i.id));
   const connectors: BoardConnector[] = Array.isArray(r.connectors)
-    ? r.connectors.flatMap((c: any) => {
-        if (!c || typeof c.id !== "string" || !ids.has(c.from) || !ids.has(c.to) || c.from === c.to) return [];
-        const conn: BoardConnector = { id: str(c.id, 64), from: c.from, to: c.to };
+    ? firstById(r.connectors.flatMap((c: any) => {
+        if (!c || typeof c.id !== "string" || typeof c.from !== "string" || typeof c.to !== "string") return [];
+        const from = id(c.from);
+        const to = id(c.to);
+        if (!ids.has(from) || !ids.has(to) || from === to) return [];
+        const conn: BoardConnector = { id: id(c.id), from, to };
         if (typeof c.label === "string" && c.label) conn.label = str(c.label, 120);
         return [conn];
-      })
+      }))
     : [];
   const lanes: BoardLane[] = Array.isArray(r.lanes)
-    ? r.lanes.flatMap((l: any) => (l && typeof l.id === "string" ? [{ id: str(l.id, 64), title: str(l.title, 120), y: num(l.y, 0), h: Math.max(60, num(l.h, 220)) }] : [])).slice(0, 50)
+    ? firstById(r.lanes.flatMap((l: any) => (l && typeof l.id === "string" ? [{ id: id(l.id), title: str(l.title, 120), y: num(l.y, 0), h: Math.max(60, num(l.h, 220)) }] : []))).slice(0, 50)
     : [];
   const board: Board = { version: 1, items, frames, connectors };
   if (lanes.length) board.lanes = lanes;
@@ -203,7 +216,22 @@ export function frameOf(board: Board, item: BoardItem): BoardFrame | undefined {
 
 /** Items whose center lies inside the frame (used to move them together with the frame). */
 export function itemsInFrame(board: Board, frame: BoardFrame): BoardItem[] {
-  return board.items.filter((i) => frameOf(board, i)?.id === frame.id);
+  // The cheap containment test first: only items inside this frame can have it as their smallest frame.
+  return board.items.filter((i) => {
+    const c = center(i);
+    return c.x >= frame.x && c.x <= frame.x + frame.w && c.y >= frame.y && c.y <= frame.y + frame.h && frameOf(board, i)?.id === frame.id;
+  });
+}
+
+type FrameLookup = (item: BoardItem) => BoardFrame | undefined;
+
+/** `frameOf` computed at most once per item, for functions that ask about many items (O(items × frames) in total). */
+function frameLookup(board: Board): FrameLookup {
+  const seen = new Map<BoardItem, BoardFrame | undefined>();
+  return (item) => {
+    if (!seen.has(item)) seen.set(item, frameOf(board, item));
+    return seen.get(item);
+  };
 }
 
 const dist = (a: BoardItem, b: BoardItem) => Math.hypot(center(a).x - center(b).x, center(a).y - center(b).y);
@@ -220,8 +248,12 @@ export interface Finding {
   itemIds: string[];
 }
 
-const PAST_TENSE_JA = /(た|だ|済み|済|完了|終了|失敗)$/;
-const PAST_TENSE_EN = /(ed|en|done|failed|sent|made|paid)$/i;
+const PAST_TENSE = /(た|だ|済み|済|完了|終了|失敗|ed|en|done|failed|sent|made|paid)$/i;
+
+/** Whether a sticky text reads as something that happened (the one rule every board check uses). */
+export function isPastTense(text: string): boolean {
+  return PAST_TENSE.test(text.trim());
+}
 
 function label(i: BoardItem): string {
   return i.text.trim() || `（${STICKY_KINDS[i.kind].label}・無題）`;
@@ -230,9 +262,19 @@ function label(i: BoardItem): string {
 export function analyzeBoard(board: Board): Finding[] {
   const out: Finding[] = [];
   const byId = new Map(board.items.map((i) => [i.id, i]));
-  const outgoing = (id: string) => board.connectors.filter((c) => c.from === id).map((c) => byId.get(c.to)!).filter(Boolean);
-  const incoming = (id: string) => board.connectors.filter((c) => c.to === id).map((c) => byId.get(c.from)!).filter(Boolean);
+  const outs = new Map<string, BoardItem[]>();
+  const ins = new Map<string, BoardItem[]>();
+  for (const c of board.connectors) {
+    const from = byId.get(c.from);
+    const to = byId.get(c.to);
+    if (!from || !to) continue;
+    (outs.get(c.from) ?? outs.set(c.from, []).get(c.from)!).push(to);
+    (ins.get(c.to) ?? ins.set(c.to, []).get(c.to)!).push(from);
+  }
+  const outgoing = (id: string) => outs.get(id) ?? [];
+  const incoming = (id: string) => ins.get(id) ?? [];
   const of = (k: StickyKind) => board.items.filter((i) => i.kind === k);
+  const frameOfItem = frameLookup(board);
 
   if (board.items.length === 0) {
     out.push({
@@ -247,7 +289,7 @@ export function analyzeBoard(board: Board): Finding[] {
 
   for (const e of of("event")) {
     const t = e.text.trim();
-    if (t && !PAST_TENSE_JA.test(t) && !PAST_TENSE_EN.test(t)) {
+    if (t && !isPastTense(t)) {
       out.push({ severity: "info", code: "event-not-past", message: `「${t}」は過去形になっていません`, hint: "イベントは起きた事実として書きます（〜した／〜された）", itemIds: [e.id] });
     }
     const sources = incoming(e.id).filter((x) => ["command", "policy", "external_system", "aggregate"].includes(x.kind));
@@ -278,13 +320,13 @@ export function analyzeBoard(board: Board): Finding[] {
     }
   }
 
-  const candidates = suggestAggregates(board);
+  const candidates = suggestAggregates(board, frameOfItem);
   for (const a of of("aggregate")) {
     const anchored = candidates.some((c) => c.aggregateItemId === a.id && c.commandIds.length);
     if (!anchored) {
       out.push({ severity: "warning", code: "aggregate-without-commands", message: `集約「${label(a)}」が受け取るコマンドがありません`, hint: "コマンドから集約へ矢印を引くか、集約の近くに置きます", itemIds: [a.id] });
     }
-    const rules = rulesOf(board, a);
+    const rules = rulesOf(board, a, frameOfItem);
     if (rules.length === 0) {
       out.push({
         severity: "info",
@@ -320,12 +362,17 @@ export function analyzeBoard(board: Board): Finding[] {
   if (board.frames.length === 0 && board.items.length >= 12) {
     out.push({ severity: "info", code: "no-contexts", message: "コンテキストの境界（フレーム）がまだありません", hint: "言葉の意味が変わる所・担当チームが変わる所・ポリシーでつながる所が境界の候補です", itemIds: [] });
   }
-  const outside = board.items.filter((i) => board.frames.length > 0 && !frameOf(board, i) && ["event", "command", "aggregate", "policy"].includes(i.kind));
+  const outside = board.items.filter((i) => board.frames.length > 0 && ["event", "command", "aggregate", "policy"].includes(i.kind) && !frameOfItem(i));
   if (outside.length) {
     out.push({ severity: "info", code: "outside-contexts", message: `${outside.length} 枚の付箋がどのコンテキストにも入っていません`, itemIds: outside.map((i) => i.id) });
   }
+  const insideOf = new Map<BoardFrame, BoardItem[]>();
+  for (const i of board.items) {
+    const f = frameOfItem(i);
+    if (f) (insideOf.get(f) ?? insideOf.set(f, []).get(f)!).push(i);
+  }
   for (const f of board.frames) {
-    const inside = itemsInFrame(board, f);
+    const inside = insideOf.get(f) ?? [];
     const aggs = inside.filter((i) => i.kind === "aggregate").length;
     const events = inside.filter((i) => i.kind === "event").length;
     if (aggs > 4 || events > 25) {
@@ -353,9 +400,9 @@ export function analyzeBoard(board: Board): Finding[] {
 }
 
 /** Rule stickies connected to, or sitting close to, an aggregate. */
-export function rulesOf(board: Board, aggregate: BoardItem): BoardItem[] {
+export function rulesOf(board: Board, aggregate: BoardItem, frameOfItem: FrameLookup = (i) => frameOf(board, i)): BoardItem[] {
   const connected = new Set(board.connectors.flatMap((c) => (c.from === aggregate.id ? [c.to] : c.to === aggregate.id ? [c.from] : [])));
-  return board.items.filter((i) => i.kind === "rule" && (connected.has(i.id) || (dist(i, aggregate) < 260 && frameOf(board, i)?.id === frameOf(board, aggregate)?.id)));
+  return board.items.filter((i) => i.kind === "rule" && (connected.has(i.id) || (dist(i, aggregate) < 260 && frameOfItem(i)?.id === frameOfItem(aggregate)?.id)));
 }
 
 // ---------------------------------------------------------------------------
@@ -379,7 +426,7 @@ export interface AggregateCandidate {
 }
 
 /** Groups commands and events that change the same thing. Proposals only. */
-export function suggestAggregates(board: Board): AggregateCandidate[] {
+export function suggestAggregates(board: Board, frameOfItem: FrameLookup = frameLookup(board)): AggregateCandidate[] {
   const relevant = board.items.filter((i) => i.kind === "command" || i.kind === "event" || i.kind === "aggregate");
   const ids = new Set(relevant.map((i) => i.id));
   const itemById = new Map(relevant.map((i) => [i.id, i]));
@@ -409,7 +456,7 @@ export function suggestAggregates(board: Board): AggregateCandidate[] {
     groups.push(group);
   }
 
-  const aggregates = board.items.filter((i) => i.kind === "aggregate").map((a) => ({ a, frameId: frameOf(board, a)?.id }));
+  const aggregates = board.items.filter((i) => i.kind === "aggregate").map((a) => ({ a, frameId: frameOfItem(a)?.id }));
   const out: AggregateCandidate[] = [];
   for (const g of groups) {
     const commands = g.filter((i) => i.kind === "command");
@@ -417,14 +464,14 @@ export function suggestAggregates(board: Board): AggregateCandidate[] {
     const aggs = g.filter((i) => i.kind === "aggregate");
     if (!commands.length && !events.length && aggs.length) {
       // An aggregate with nothing connected: still report it (no commands).
-      out.push({ id: `cand-${aggs[0]!.id}`, aggregateItemId: aggs[0]!.id, extraAggregateIds: aggs.slice(1).map((a) => a.id), commandIds: [], eventIds: [], reason: "つながっているコマンドがありません", frameId: frameOf(board, aggs[0]!)?.id, position: { x: aggs[0]!.x, y: aggs[0]!.y } });
+      out.push({ id: `cand-${aggs[0]!.id}`, aggregateItemId: aggs[0]!.id, extraAggregateIds: aggs.slice(1).map((a) => a.id), commandIds: [], eventIds: [], reason: "つながっているコマンドがありません", frameId: frameOfItem(aggs[0]!)?.id, position: { x: aggs[0]!.x, y: aggs[0]!.y } });
       continue;
     }
     if (!commands.length && !events.length) continue;
     const members = [...commands, ...events];
     const cx = members.reduce((n, i) => n + center(i).x, 0) / members.length;
     const cy = members.reduce((n, i) => n + center(i).y, 0) / members.length;
-    const frame = frameOf(board, members[0]!);
+    const frame = frameOfItem(members[0]!);
     let anchor = aggs[0];
     let reason = anchor ? `矢印で「${label(anchor)}」とつながっています` : "";
     if (!anchor) {
@@ -474,7 +521,7 @@ export function guessNoun(texts: string[]): string | undefined {
     if (noun) counts.set(noun, (counts.get(noun) ?? 0) + 1);
   }
   const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-  return best && best[1] >= 1 ? best[0] : undefined;
+  return best?.[0];
 }
 
 export interface ContextLink {
@@ -488,9 +535,10 @@ export interface ContextLink {
 export function contextMap(board: Board): ContextLink[] {
   const byId = new Map(board.items.map((i) => [i.id, i]));
   const links: ContextLink[] = [];
+  const frameOfItem = frameLookup(board);
   const add = (from: BoardItem, to: BoardItem, via: string[]) => {
-    const a = frameOf(board, from);
-    const b = frameOf(board, to);
+    const a = frameOfItem(from);
+    const b = frameOfItem(to);
     if (a && b && a.id !== b.id) links.push({ fromFrameId: a.id, toFrameId: b.id, via });
   };
   for (const c of board.connectors) {
@@ -535,8 +583,6 @@ export interface ReflectResult {
   summary: string[];
 }
 
-const PASCAL = /^[A-Z][A-Za-z0-9]*$/;
-const SNAKE = /^[a-z][a-z0-9_]*$/;
 
 function asciiWords(text: string): string[] | undefined {
   if (!/^[\x20-\x7e]+$/.test(text.trim())) return undefined;
@@ -577,24 +623,25 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
   /** One rule for every element: explicit name > code name on the board > default > derived from ASCII text. */
   const resolve = (id: string, text: string, style: "pascal" | "snake"): string =>
     names[id] || boardCodeName(board, id) || (id === "__default_context" ? "Core" : "") || suggestCodeName(text, style);
-  const nameOf = (id: string, kind: NameRequest["kind"], text: string, style: "pascal" | "snake", _fallback?: string): string => {
+  const nameOf = (id: string, kind: NameRequest["kind"], text: string, style: "pascal" | "snake"): string => {
     requests.push({ id, kind, text, suggested: suggestCodeName(text, style) || (id === "__default_context" ? "Core" : ""), style });
     return resolve(id, text, style);
   };
 
   // Group aggregates by frame (or a default context).
   const aggregates = board.items.filter((i) => i.kind === "aggregate");
-  const candidates = suggestAggregates(board);
+  const frameOfItem = frameLookup(board);
+  const candidates = suggestAggregates(board, frameOfItem);
   const byId = new Map(board.items.map((i) => [i.id, i]));
-  const frames = board.frames.length ? board.frames : [];
-  const contextKey = (i: BoardItem) => frameOf(board, i)?.id ?? "__default_context";
+  const frames = board.frames;
+  const contextKey = (i: BoardItem) => frameOfItem(i)?.id ?? "__default_context";
   const plan: Plan = { contexts: [] };
   const contextFor = (key: string) => {
     let c = plan.contexts.find((x) => x.frameId === key);
     if (!c) {
       const frame = frames.find((f) => f.id === key);
       const title = frame?.title ?? "Core";
-      c = { frameId: key, title, name: nameOf(key, "context", title, "pascal", frame?.codeName ?? (key === "__default_context" ? "Core" : undefined)), aggregates: [] };
+      c = { frameId: key, title, name: nameOf(key, "context", title, "pascal"), aggregates: [] };
       plan.contexts.push(c);
     }
     return c;
@@ -604,18 +651,18 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     const ctx = contextFor(contextKey(a));
     const cand = candidates.find((c) => c.aggregateItemId === a.id);
     const commands = (cand?.commandIds ?? []).map((id) => byId.get(id)!).filter(Boolean);
-    const agg = { item: a, name: nameOf(a.id, "aggregate", a.text, "pascal", a.codeName), rules: rulesOf(board, a), commands: [] as Plan["contexts"][number]["aggregates"][number]["commands"] };
+    const agg = { item: a, name: nameOf(a.id, "aggregate", a.text, "pascal"), rules: rulesOf(board, a, frameOfItem), commands: [] as Plan["contexts"][number]["aggregates"][number]["commands"] };
     for (const cmd of commands) {
       const events = board.connectors
         .filter((c) => c.from === cmd.id)
         .map((c) => byId.get(c.to)!)
         .filter((i) => i?.kind === "event")
-        .map((e) => ({ item: e, name: nameOf(e.id, "event", e.text, "pascal", e.codeName) }));
+        .map((e) => ({ item: e, name: nameOf(e.id, "event", e.text, "pascal") }));
       const actor = board.connectors
         .filter((c) => c.to === cmd.id)
         .map((c) => byId.get(c.from))
         .find((i) => i?.kind === "actor")?.text;
-      agg.commands.push({ item: cmd, name: nameOf(cmd.id, "command", cmd.text, "snake", cmd.codeName), events, actor });
+      agg.commands.push({ item: cmd, name: nameOf(cmd.id, "command", cmd.text, "snake"), events, actor });
     }
     ctx.aggregates.push(agg);
   }
@@ -633,10 +680,10 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     }
     const pairs = events.flatMap((e) => commands.map((c) => ({ e, c })));
     pairs.forEach(({ e, c }, i) => {
-      const eventName = nameOf(e.id, "event", e.text, "pascal", e.codeName);
+      const eventName = nameOf(e.id, "event", e.text, "pascal");
       const commandName = resolve(c.id, c.text, "snake");
       // Default: <command>_on_<event>, e.g. send_welcome_mail_on_invitation_accepted.
-      const fallback = SNAKE.test(commandName) && PASCAL.test(eventName) ? `${commandName}_on_${snakeOf(eventName)}` : "";
+      const fallback = SNAKE.test(commandName) && PASCAL.test(eventName) ? `${commandName}_on_${toSnake(eventName)}` : "";
       const base = names[p.id] || boardCodeName(board, p.id) || suggestCodeName(p.text, "snake") || fallback;
       if (i === 0) requests.push({ id: p.id, kind: "policy", text: p.text, suggested: suggestCodeName(p.text, "snake") || fallback, style: "snake" });
       policyChains.push({ item: p, name: i === 0 ? base : base && `${base}_${i + 1}`, event: e, eventName, command: c });
@@ -664,21 +711,16 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
   // Build the model content for each context.
   const parsed = parseModel(currentYaml);
   if (!parsed.model) return { ok: false, names: allNames, missing: [], skipped, diagnostics: parsed.diagnostics, error: "現在のモデルを読み込めません（YAMLの構文エラーを直してから反映します）", summary };
-  const model = parsed.model;
-  // Only the untouched template may be replaced; anything the team already wrote is kept.
-  const isEmpty = model.contexts.every(
-    (c) =>
-      c.aggregates.length === 0 &&
-      c.useCases.length === 0 &&
-      c.errors.length === 0 &&
-      c.enums.length === 0 &&
-      c.valueObjects.length === 0 &&
-      c.extensionPoints.length === 0 &&
-      c.glossary.length === 0,
-  );
-
   const ops: EditOp[] = [];
   const doc = parseDocument(currentYaml);
+  // Only the untouched template may be replaced: contexts that have nothing but a name, and no relationships.
+  // Anything the team already wrote (a description, a subdomain, a relationship, any element) is kept.
+  const blank = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
+  const raw = doc.toJS() as { contexts?: unknown; relationships?: unknown };
+  const isEmpty =
+    Array.isArray(raw.contexts) &&
+    raw.contexts.every((c) => typeof c === "object" && c !== null && Object.entries(c).every(([k, v]) => k === "name" || blank(v))) &&
+    blank(raw.relationships);
   if (isEmpty) {
     // Replace the template contexts entirely (keeps schema_version / project / generation and comments above).
     doc.setIn(["contexts"], doc.createNode([]));
@@ -693,6 +735,8 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     events: new Map<string, Map<string, { fields: string[]; aggregate: string }>>(),
     /** command sticky id → the use case that will run it */
     useCases: new Map<string, { context: string; name: string; input: { name: string; required: boolean }[] }>(),
+    /** event sticky id → context of the aggregate that emits it (where the sticky sits does not matter) */
+    eventContexts: new Map<string, string>(),
   };
   let newContexts = 0;
 
@@ -729,17 +773,25 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
         for (const e of cmd.events) {
           if (e.item.text.trim() && !/^[\x20-\x7e]+$/.test(e.item.text)) glossary.push({ term: e.item.text.trim(), definition: `イベント ${e.name}` });
         }
-        const ctxProduced = produced.events.get(ctxName) ?? new Map<string, { fields: string[]; aggregate: string }>();
-        for (const em of emits) ctxProduced.set(em.name, { fields: em.fields, aggregate: aggName });
-        produced.events.set(ctxName, ctxProduced);
+        for (const e of cmd.events) produced.eventContexts.set(e.item.id, ctxName);
         const existingOp = existingAgg && [...existingAgg.operations, ...existingAgg.factories].find((o) => o.name === opName);
         const requiredFields = existingAgg?.fields.filter((f) => f.required && f.name !== existingAgg.identity) ?? [];
         if (!existingOp && cmd.item.creates && requiredFields.length) {
           skipped.push({ id: cmd.item.id, text: cmd.item.text, reason: `既存の集約 ${aggName} には必須フィールド（${requiredFields.map((f) => f.name).join(", ")}）があるため、ファクトリは手で書きます` });
           continue;
         }
+        // An existing operation is never changed, so it emits only what it already emits.
+        const emitted = existingOp ? emits.filter((em) => existingOp.emits.some((x) => x.name === em.name)) : emits;
+        for (const e of cmd.events) {
+          if (existingOp && !emitted.some((em) => em.name === e.name) && emits.some((em) => em.name === e.name)) {
+            skipped.push({ id: e.item.id, text: e.item.text, reason: `既存の操作 ${opName} はイベント ${e.name} を発生させません。発生させるなら手で書きます` });
+          }
+        }
+        const ctxProduced = produced.events.get(ctxName) ?? new Map<string, { fields: string[]; aggregate: string }>();
+        for (const em of emitted) ctxProduced.set(em.name, { fields: em.fields, aggregate: aggName });
+        produced.events.set(ctxName, ctxProduced);
         if (existingOp) {
-          const invoker = existingCtx!.useCases.find((u) => u.name === opName) ?? existingCtx!.useCases.find((u) => JSON.stringify(u.steps).includes(`"${opName}"`));
+          const invoker = existingCtx!.useCases.find((u) => u.name === opName) ?? existingCtx!.useCases.find((u) => operationsRunBy(u.steps).some((r) => r.aggregate === aggName && r.operation === opName));
           const invoked = !!invoker;
           const needsArgs = existingOp.parameters.some((p) => p.required);
           if (invoker) produced.useCases.set(cmd.item.id, { context: ctxName, name: invoker.name, input: invoker.input.map((f) => ({ name: f.name, required: f.required })) });
@@ -760,24 +812,21 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
           produced.useCases.set(cmd.item.id, { context: ctxName, name: opName, input: existingUseCase.input.map((f) => ({ name: f.name, required: f.required })) });
           continue;
         }
-        const command = opName
-          .split("_")
-          .map((w) => w[0]!.toUpperCase() + w.slice(1))
-          .join("");
-        const idField = `${aggName.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()}_id`;
-        const variable = aggName.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+        const command = pascal(opName);
+        const variable = toSnake(aggName);
+        const idField = `${variable}_id`;
         const steps: Record<string, unknown>[] = cmd.item.creates
           ? [
               { create: { aggregate: aggName, factory: opName, as: variable, args: { id: "ids.new" } } },
               { save: variable },
-              ...emits.map((e) => ({ publish_after_commit: e.name })),
+              ...emitted.map((e) => ({ publish_after_commit: e.name })),
               { return: `${variable}.id` },
             ]
           : [
               { load: { aggregate: aggName, by: idField, as: variable, not_found: `${aggName}NotFound` } },
               { invoke: { target: variable, operation: opName } },
               { save: variable },
-              ...emits.map((e) => ({ publish_after_commit: e.name })),
+              ...emitted.map((e) => ({ publish_after_commit: e.name })),
             ];
         if (!cmd.item.creates) needNotFound.add(aggName);
         produced.useCases.set(cmd.item.id, { context: ctxName, name: opName, input: cmd.item.creates ? [] : [{ name: idField, required: true }] });
@@ -795,6 +844,9 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
       }
       const ruleNotes = a.rules.map((r) => `TODO ルール: ${r.text.trim()}`).filter((x) => x.length > 11);
       if (existingAgg) {
+        for (const r of a.rules) {
+          if (r.text.trim()) skipped.push({ id: r.id, text: r.text, reason: `既存の集約 ${aggName} のルールです。モデルで Invariant か State guard として手で書きます` });
+        }
         const aggIndex = existingCtx!.aggregates.indexOf(existingAgg);
         const base = [...ctxPath(ctxIndex!), "aggregates", aggIndex];
         for (const o of operations) ops.push({ op: "add", path: [...base, "operations"], value: clean(o) });
@@ -817,7 +869,7 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     for (const agg of needNotFound) {
       const errName = `${agg}NotFound`;
       if (!existingCtx?.errors.some((e) => e.name === errName)) {
-        errors.push({ name: errName, code: `${agg.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()}_not_found`, message: `${agg} が見つかりません` });
+        errors.push({ name: errName, code: `${toSnake(agg)}_not_found`, message: `${agg} が見つかりません` });
       }
     }
     const ctxFrame = board.frames.find((f) => f.id === c.frameId);
@@ -858,7 +910,10 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
       skip(`コマンド「${label(chain.command)}」の Use case が反映されないため、ポリシーは手で書きます`);
       continue;
     }
-    const eventCtx = plan.contexts.find((c) => c.frameId === contextKey(chain.event))?.name ?? resolve(contextKey(chain.event), frames.find((f) => f.id === contextKey(chain.event))?.title ?? "Core", "pascal");
+    const eventCtx =
+      produced.eventContexts.get(chain.event.id) ??
+      plan.contexts.find((c) => c.frameId === contextKey(chain.event))?.name ??
+      resolve(contextKey(chain.event), frames.find((f) => f.id === contextKey(chain.event))?.title ?? "Core", "pascal");
     const known = currentEvents.get(eventCtx)?.events.get(chain.eventName);
     const event = produced.events.get(eventCtx)?.get(chain.eventName) ?? (known ? { fields: known.fields.map((f) => f.name), aggregate: known.sources[0]!.aggregate } : undefined);
     if (!event) {
@@ -869,7 +924,7 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     const args: Record<string, string> = {};
     const unmapped = uc.input.filter((f) => {
       if (event.fields.includes(f.name)) args[f.name] = `event.${f.name}`;
-      else if (f.name === `${snakeOf(event.aggregate)}_id` && event.fields.includes("id")) args[f.name] = "event.id";
+      else if (f.name === `${toSnake(event.aggregate)}_id` && event.fields.includes("id")) args[f.name] = "event.id";
       return f.required && !(f.name in args);
     });
     if (unmapped.length) {
@@ -932,8 +987,27 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
   };
 }
 
-function snakeOf(pascalName: string): string {
-  return pascalName.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+/** The aggregate operations and factories a use case's steps run (inside `if` branches too). */
+export function operationsRunBy(steps: readonly StepIR[]): { aggregate: string; operation: string }[] {
+  const out: { aggregate: string; operation: string }[] = [];
+  const aggregateOf = new Map<string, string>();
+  const visit = (list: readonly StepIR[]) => {
+    for (const s of list) {
+      if (s.kind === "load") aggregateOf.set(s.as, s.aggregate);
+      else if (s.kind === "create") {
+        aggregateOf.set(s.as, s.aggregate);
+        out.push({ aggregate: s.aggregate, operation: s.factory });
+      } else if (s.kind === "invoke") {
+        const aggregate = aggregateOf.get(s.target);
+        if (aggregate) out.push({ aggregate, operation: s.operation });
+      } else if (s.kind === "if") {
+        visit(s.then);
+        visit(s.else);
+      }
+    }
+  };
+  visit(steps);
+  return out;
 }
 
 function boardCodeName(board: Board, id: string): string | undefined {

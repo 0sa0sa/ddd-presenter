@@ -3,7 +3,10 @@
  * the steps (big picture → process → design → boundaries), what to check at each step,
  * timeline problems, duplicates, dot votes, and a static SVG of the board for sharing.
  */
-import { frameOf, STICKY_KINDS, SUBDOMAIN_LABEL, type Board, type BoardItem, type StickyKind } from "./discovery.ts";
+import { analyzeBoard, frameOf, STICKY_KINDS, SUBDOMAIN_LABEL, type Board, type BoardItem, type StickyKind } from "./discovery.ts";
+import type { ModelIR } from "./ir.ts";
+import { compareBoardWithModel } from "./sync.ts";
+import { xmlText as esc } from "./text-escape.ts";
 
 export interface WorkshopCheck {
   label: string;
@@ -22,10 +25,17 @@ export interface WorkshopPhase {
   /** Sticky kinds used in this step (the palette highlights them). */
   kinds: StickyKind[];
   minutes: number;
-  checks: (board: Board) => WorkshopCheck[];
+  /** `model` is the project's model when the caller has it (the reflection step then checks what is really in it). */
+  checks: (board: Board, model?: ModelIR) => WorkshopCheck[];
 }
 
 const of = (b: Board, kind: StickyKind) => b.items.filter((i) => i.kind === kind && i.text.trim());
+
+/** Stickies with text that a board hint (`analyzeBoard` finding code) points at: each rule is written once, there. */
+const flagged = (b: Board, code: string): BoardItem[] => {
+  const ids = new Set(analyzeBoard(b).flatMap((f) => (f.code === code ? f.itemIds : [])));
+  return b.items.filter((i) => ids.has(i.id) && i.text.trim());
+};
 const center = (i: BoardItem) => i.x + i.w / 2;
 
 export const WORKSHOP_PHASES: WorkshopPhase[] = [
@@ -38,7 +48,7 @@ export const WORKSHOP_PHASES: WorkshopPhase[] = [
     minutes: 15,
     checks: (b) => {
       const events = of(b, "event");
-      const notPast = events.filter((e) => !/(た|だ|ed|en)\s*$/i.test(e.text.trim()));
+      const notPast = flagged(b, "event-not-past");
       return [
         { label: "出来事が10枚以上ある", done: events.length >= 10, itemIds: [] },
         { label: "出来事が過去形で書かれている", done: events.length > 0 && notPast.length === 0, itemIds: notPast.map((e) => e.id) },
@@ -70,9 +80,8 @@ export const WORKSHOP_PHASES: WorkshopPhase[] = [
     kinds: ["command", "actor", "policy", "read_model", "external_system"],
     minutes: 30,
     checks: (b) => {
-      const incoming = (id: string) => b.connectors.filter((c) => c.to === id).map((c) => b.items.find((i) => i.id === c.from)?.kind);
-      const uncaused = of(b, "event").filter((e) => !incoming(e.id).some((k) => k === "command" || k === "policy" || k === "external_system" || k === "aggregate"));
-      const nobody = of(b, "command").filter((c) => !incoming(c.id).some((k) => k === "actor" || k === "policy"));
+      const uncaused = flagged(b, "event-without-cause");
+      const nobody = flagged(b, "command-without-trigger");
       return [
         { label: "どの出来事にも、起こしたもの（コマンド・ポリシー・外部システム）がある", done: of(b, "event").length > 0 && uncaused.length === 0, itemIds: uncaused.map((e) => e.id) },
         { label: "どのコマンドにも、実行する人かポリシーがある", done: of(b, "command").length > 0 && nobody.length === 0, itemIds: nobody.map((c) => c.id) },
@@ -121,10 +130,12 @@ export const WORKSHOP_PHASES: WorkshopPhase[] = [
     prompts: ["右パネルの「モデルに反映…」で差分を確認して反映します", "ルール付箋は、モデルで Invariant か State guard として書きます", "解決していない論点は、ドメインエキスパートへの質問として残します"],
     kinds: [],
     minutes: 15,
-    checks: (b) => {
-      const convertible = b.items.filter((i) => STICKY_KINDS[i.kind].code && i.text.trim());
-      const unnamed = convertible.filter((i) => !i.codeName);
-      return [{ label: "集約・コマンド・イベントがモデルに反映されている", done: convertible.length > 0 && unnamed.length === 0, itemIds: unnamed.map((i) => i.id) }];
+    checks: (b, model) => {
+      const convertible = b.items.filter((i) => (i.kind === "aggregate" || i.kind === "command" || i.kind === "event" || i.kind === "policy") && i.text.trim());
+      // With the model at hand a sticky counts once the model has its element; without it, once it has a code name.
+      const linked = model ? new Set(compareBoardWithModel(b, model).linked) : undefined;
+      const open = convertible.filter((i) => (linked ? !linked.has(i.id) : !i.codeName));
+      return [{ label: "集約・コマンド・イベント・ポリシーがモデルに反映されている", done: convertible.length > 0 && open.length === 0, itemIds: open.map((i) => i.id) }];
     },
   },
 ];
@@ -200,22 +211,6 @@ export function voteRanking(board: Board): { item: BoardItem; count: number }[] 
 // Static SVG (for sharing the result of a workshop)
 // ---------------------------------------------------------------------------
 
-/** Sticky colours for the exported image (kept in sync with the canvas palette). */
-export const STICKY_FILL: Record<StickyKind, string> = {
-  event: "#f7a24f",
-  command: "#7cc0f2",
-  actor: "#ffe27a",
-  policy: "#cfb0ec",
-  aggregate: "#fff1a8",
-  read_model: "#a5dca6",
-  external_system: "#f5b1cd",
-  hotspot: "#ff7a7a",
-  rule: "#d7e1ea",
-  note: "#f6f6f2",
-};
-
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
 /** Wraps text to fit a sticky (CJK text breaks anywhere; latin at spaces). */
 function wrap(text: string, maxChars: number, maxLines: number): string[] {
   const lines: string[] = [];
@@ -270,7 +265,7 @@ export function boardToSvg(board: Board, title = ""): string {
   for (const i of board.items) {
     const faded = i.kind === "hotspot" && i.resolved ? ` opacity="0.55"` : "";
     out.push(`<g${faded}>`);
-    out.push(`<rect x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}" rx="4" fill="${STICKY_FILL[i.kind]}" stroke="${i.pivotal ? "#c0392b" : "#00000022"}" stroke-width="${i.pivotal ? 3 : 1}"/>`);
+    out.push(`<rect x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}" rx="4" fill="${STICKY_KINDS[i.kind].fill}" stroke="${i.pivotal ? "#c0392b" : "#00000022"}" stroke-width="${i.pivotal ? 3 : 1}"/>`);
     out.push(`<text x="${i.x + 8}" y="${i.y + 16}" font-size="10" fill="#0008">${esc(STICKY_KINDS[i.kind].label)}${i.resolved ? " ✓ 解決" : ""}</text>`);
     const lines = wrap(i.text || "", Math.max(4, Math.floor((i.w - 16) / 14)), Math.max(1, Math.floor((i.h - 30) / 17)));
     lines.forEach((line, k) => out.push(`<text x="${i.x + 8}" y="${i.y + 34 + k * 17}" font-size="14" fill="#111">${esc(line)}</text>`));

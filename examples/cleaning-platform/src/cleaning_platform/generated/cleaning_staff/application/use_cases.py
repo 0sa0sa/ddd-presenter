@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from uuid import UUID
 
 from cleaning_platform.generated._runtime import DomainEvent
 from cleaning_platform.generated.cleaning_staff.application.ports import (
-    CleaningStaffInvitationRepository,
     Clock,
     EventPublisher,
     Extensions,
@@ -73,23 +73,21 @@ class IssueInvitationUseCase:
     def __init__(
         self,
         *,
-        cleaning_staff_invitation_repository: CleaningStaffInvitationRepository,
+        unit_of_work: Callable[[], UnitOfWork],
         clock: Clock,
         ids: IdGenerator,
         extensions: Extensions,
         event_publisher: EventPublisher,
-        unit_of_work: UnitOfWork,
     ) -> None:
-        self._cleaning_staff_invitation_repository = cleaning_staff_invitation_repository
+        self._unit_of_work = unit_of_work
         self._clock = clock
         self._ids = ids
         self._extensions = extensions
         self._event_publisher = event_publisher
-        self._unit_of_work = unit_of_work
 
     def execute(self, command: IssueInvitation, principal: Principal | None) -> UUID:
-        """Runs the steps in one transaction. Events marked publish_after_commit are published only
-        after a successful commit.
+        """Runs the steps in one unit of work and commits once at the end. Events marked
+        publish_after_commit are published only after a successful commit.
 
         `principal` is checked first: Unauthenticated without one or without an active tenant,
         NotAuthorized without a required role or permission in that tenant (before anything is
@@ -101,18 +99,19 @@ class IssueInvitationUseCase:
             permissions=("invitation.issue",),
         )
         after_commit: list[DomainEvent] = []
-        try:
-            result = self._run(command, tenant, after_commit)
-            self._unit_of_work.commit()
-        except BaseException:
-            self._unit_of_work.rollback()
-            raise
+        with self._unit_of_work() as uow:
+            result = self._run(uow, command, tenant, after_commit)
+            uow.commit()
         if after_commit:
             self._event_publisher.publish(tuple(after_commit))
         return result
 
     def _run(
-        self, command: IssueInvitation, tenant: TenantId, after_commit: list[DomainEvent]
+        self,
+        uow: UnitOfWork,
+        command: IssueInvitation,
+        tenant: TenantId,
+        after_commit: list[DomainEvent],
     ) -> UUID:
         emitted: list[DomainEvent] = []
         # 1. if is_blocked_email(email)
@@ -130,7 +129,7 @@ class IssueInvitationUseCase:
         invitation = transition_3.aggregate
         emitted.extend(transition_3.events)
         # 4. save invitation
-        self._cleaning_staff_invitation_repository.save(tenant, invitation)
+        uow.cleaning_staff_invitation_repository.save(tenant, invitation)
         # 5. publish InvitationIssued after commit
         after_commit.extend(event for event in emitted if isinstance(event, InvitationIssued))
         # 6. return
@@ -159,19 +158,17 @@ class AcceptInvitationUseCase:
     def __init__(
         self,
         *,
-        cleaning_staff_invitation_repository: CleaningStaffInvitationRepository,
+        unit_of_work: Callable[[], UnitOfWork],
         clock: Clock,
         event_publisher: EventPublisher,
-        unit_of_work: UnitOfWork,
     ) -> None:
-        self._cleaning_staff_invitation_repository = cleaning_staff_invitation_repository
+        self._unit_of_work = unit_of_work
         self._clock = clock
         self._event_publisher = event_publisher
-        self._unit_of_work = unit_of_work
 
     def execute(self, command: AcceptInvitation, principal: Principal | None) -> None:
-        """Runs the steps in one transaction. Events marked publish_after_commit are published only
-        after a successful commit.
+        """Runs the steps in one unit of work and commits once at the end. Events marked
+        publish_after_commit are published only after a successful commit.
 
         `principal` is checked first: Unauthenticated without one or without an active tenant,
         NotAuthorized without a required role or permission in that tenant (before anything is
@@ -183,17 +180,15 @@ class AcceptInvitationUseCase:
             permissions=("invitation.accept",),
         )
         after_commit: list[DomainEvent] = []
-        try:
-            self._run(command, principal, tenant, after_commit)
-            self._unit_of_work.commit()
-        except BaseException:
-            self._unit_of_work.rollback()
-            raise
+        with self._unit_of_work() as uow:
+            self._run(uow, command, principal, tenant, after_commit)
+            uow.commit()
         if after_commit:
             self._event_publisher.publish(tuple(after_commit))
 
     def _run(
         self,
+        uow: UnitOfWork,
         command: AcceptInvitation,
         principal: Principal,
         tenant: TenantId,
@@ -201,7 +196,7 @@ class AcceptInvitationUseCase:
     ) -> None:
         emitted: list[DomainEvent] = []
         # 1. load CleaningStaffInvitation
-        invitation = self._cleaning_staff_invitation_repository.get(tenant, command.invitation_id)
+        invitation = uow.cleaning_staff_invitation_repository.get(tenant, command.invitation_id)
         if invitation is None:
             raise InvitationNotFound(id=command.invitation_id)
         # authorize: allow_if
@@ -214,7 +209,7 @@ class AcceptInvitationUseCase:
         invitation = transition_2.aggregate
         emitted.extend(transition_2.events)
         # 3. save invitation
-        self._cleaning_staff_invitation_repository.save(tenant, invitation)
+        uow.cleaning_staff_invitation_repository.save(tenant, invitation)
         # 4. publish InvitationAccepted after commit
         after_commit.extend(event for event in emitted if isinstance(event, InvitationAccepted))
 
@@ -243,17 +238,15 @@ class RevokeInvitationUseCase:
     def __init__(
         self,
         *,
-        cleaning_staff_invitation_repository: CleaningStaffInvitationRepository,
+        unit_of_work: Callable[[], UnitOfWork],
         event_publisher: EventPublisher,
-        unit_of_work: UnitOfWork,
     ) -> None:
-        self._cleaning_staff_invitation_repository = cleaning_staff_invitation_repository
-        self._event_publisher = event_publisher
         self._unit_of_work = unit_of_work
+        self._event_publisher = event_publisher
 
     def execute(self, command: RevokeInvitation, principal: Principal | None) -> bool:
-        """Runs the steps in one transaction. Events marked publish_after_commit are published only
-        after a successful commit.
+        """Runs the steps in one unit of work and commits once at the end. Events marked
+        publish_after_commit are published only after a successful commit.
 
         `principal` is checked first: Unauthenticated without one or without an active tenant,
         NotAuthorized without a required role or permission in that tenant (before anything is
@@ -265,22 +258,23 @@ class RevokeInvitationUseCase:
             permissions=("invitation.revoke",),
         )
         after_commit: list[DomainEvent] = []
-        try:
-            result = self._run(command, tenant, after_commit)
-            self._unit_of_work.commit()
-        except BaseException:
-            self._unit_of_work.rollback()
-            raise
+        with self._unit_of_work() as uow:
+            result = self._run(uow, command, tenant, after_commit)
+            uow.commit()
         if after_commit:
             self._event_publisher.publish(tuple(after_commit))
         return result
 
     def _run(
-        self, command: RevokeInvitation, tenant: TenantId, after_commit: list[DomainEvent]
+        self,
+        uow: UnitOfWork,
+        command: RevokeInvitation,
+        tenant: TenantId,
+        after_commit: list[DomainEvent],
     ) -> bool:
         emitted: list[DomainEvent] = []
         # 1. load CleaningStaffInvitation
-        invitation = self._cleaning_staff_invitation_repository.get(tenant, command.invitation_id)
+        invitation = uow.cleaning_staff_invitation_repository.get(tenant, command.invitation_id)
         if invitation is None:
             raise InvitationNotFound(id=command.invitation_id)
         # 2. if invitation.is_open
@@ -290,7 +284,7 @@ class RevokeInvitationUseCase:
             invitation = transition_3.aggregate
             emitted.extend(transition_3.events)
             # 4. save invitation
-            self._cleaning_staff_invitation_repository.save(tenant, invitation)
+            uow.cleaning_staff_invitation_repository.save(tenant, invitation)
             # 5. publish InvitationRevoked after commit
             after_commit.extend(event for event in emitted if isinstance(event, InvitationRevoked))
             # 6. return
@@ -314,17 +308,13 @@ class InspectInvitationUseCase:
         2. return invitation.status
     """
 
-    def __init__(
-        self,
-        *,
-        cleaning_staff_invitation_repository: CleaningStaffInvitationRepository,
-        audit: CrossTenantAudit,
-    ) -> None:
-        self._cleaning_staff_invitation_repository = cleaning_staff_invitation_repository
+    def __init__(self, *, unit_of_work: Callable[[], UnitOfWork], audit: CrossTenantAudit) -> None:
+        self._unit_of_work = unit_of_work
         self._audit = audit
 
     def execute(self, command: InspectInvitation, principal: Principal | None) -> InvitationStatus:
-        """Runs the steps without a transaction boundary.
+        """Runs the steps in a unit of work without a transaction boundary: each save is committed
+        on its own.
 
         `principal` is checked first: Unauthenticated without one, NotAuthorized without a required
         platform role or permission (before anything is loaded). Then the access to
@@ -344,13 +334,18 @@ class InspectInvitationUseCase:
             )
         )
         after_commit: list[DomainEvent] = []
-        return self._run(command, command.tenant_id, after_commit)
+        with self._unit_of_work() as uow:
+            return self._run(uow, command, command.tenant_id, after_commit)
 
     def _run(
-        self, command: InspectInvitation, tenant: TenantId, after_commit: list[DomainEvent]
+        self,
+        uow: UnitOfWork,
+        command: InspectInvitation,
+        tenant: TenantId,
+        after_commit: list[DomainEvent],
     ) -> InvitationStatus:
         # 1. load CleaningStaffInvitation
-        invitation = self._cleaning_staff_invitation_repository.get(tenant, command.invitation_id)
+        invitation = uow.cleaning_staff_invitation_repository.get(tenant, command.invitation_id)
         if invitation is None:
             raise InvitationNotFound(id=command.invitation_id)
         # 2. return

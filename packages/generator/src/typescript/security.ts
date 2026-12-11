@@ -3,7 +3,7 @@
  * `generated/security.ts` module (roles, the Principal schema, NotAuthorized / Unauthenticated, the authorization
  * helpers every protected use case calls first) and each context's read access (`application/read-access.ts`).
  */
-import { aggregateScope, allPermissions, claimType, formatPath, requiresPrincipal, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
+import { aggregateScope, allPermissions, claimType, formatPath, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
 import { requirementLiteral } from "./application.ts";
 
 
@@ -14,6 +14,7 @@ import { emitExpr, type ExprContext } from "./expr.ts";
 import type { TsLayout, TsPaths } from "./layout.ts";
 import { prop } from "./names.ts";
 import { tsType } from "./types.ts";
+import { protectedAggregates, requirementText } from "../shared.ts";
 
 /** Whether the HTTP API gets the generated bearer JWT authenticator (and depends on jose). */
 export function usesJwt(model: ModelIR): boolean {
@@ -328,9 +329,16 @@ function rbacChecks(c: Code, sec: NonNullable<ModelIR["security"]>, imp: TsImpor
   if (tenancy) {
     c.line();
     c.doc(
-      "An aggregate of one tenant was about to be stored for another (a repository's `save` refuses it). It means a programming error, not a caller's mistake, so it is not mapped to an HTTP status (500).",
+      "An aggregate of one tenant was about to be stored for another (a repository's `save` refuses it). It means a programming error, not a caller's mistake, so it is not a DomainError: the HTTP API answers 500 and reports it to `onError`.",
     );
-    errorClass(c, "TenantMismatch", "tenant_mismatch", "The data belongs to another tenant");
+    c.block("export class TenantMismatch extends Error", () => {
+      c.line('readonly code = "tenant_mismatch";');
+      c.line();
+      c.block('constructor(message = "The data belongs to another tenant", options?: ErrorOptions)', () => {
+        c.line("super(message, options);");
+        c.line('this.name = "TenantMismatch";');
+      });
+    });
   }
   c.line();
   c.doc("The errors of authorization, for an error registry next to a context's `ALL_ERRORS`.");
@@ -470,19 +478,6 @@ function errorClass(c: Code, name: string, code: string, message: string): void 
   });
 }
 
-/** "one of the roles admin, staff" / "the role admin" / "any authenticated principal". */
-export function rolesText(roles: string[]): string {
-  if (!roles.length) return "any authenticated principal";
-  return roles.length === 1 ? `the role ${roles[0]}` : `one of the roles ${roles.join(", ")}`;
-}
-
-/** rolesText, with the permissions that also admit (map-form roles): "the role admin or the permission invitation.read". */
-export function requirementText(roles: string[], permissions: string[]): string {
-  if (!permissions.length) return rolesText(roles);
-  const p = permissions.length === 1 ? `the permission ${permissions[0]}` : `one of the permissions ${permissions.join(", ")}`;
-  return roles.length ? `${rolesText(roles)} or ${p}` : p;
-}
-
 /** `["admin", "staff"]`: the roles argument of `authorize(...)`. */
 export function rolesLiteral(roles: string[]): string {
   return `[${roles.map(tsString).join(", ")}]`;
@@ -491,11 +486,6 @@ export function rolesLiteral(roles: string[]): string {
 /** `readCleaningStaffInvitation`: the read access function of an aggregate that needs a principal. */
 export function readAccessName(ag: AggregateIR): string {
   return `read${ag.name}`;
-}
-
-/** Aggregates whose read access needs a principal (they get a function in read-access.ts). */
-export function protectedAggregates(L: TsLayout): AggregateIR[] {
-  return L.model.security ? L.ca.ir.aggregates.filter(requiresPrincipal) : [];
 }
 
 /**

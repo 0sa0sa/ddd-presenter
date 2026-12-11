@@ -36,9 +36,9 @@ export function describeCondition(e: TExpr, names: Names = {}): string {
         };
         if (drop(e.left, e.right)) return describeCondition(e.right, names);
         if (drop(e.right, e.left)) return describeCondition(e.left, names);
-        return `${describeCondition(e.left, names)}、かつ${describeCondition(e.right, names)}`;
+        return words(`${describeCondition(e.left, names)}、かつ`, describeCondition(e.right, names));
       }
-      if (e.op === "or") return `${describeCondition(e.left, names)}、または${describeCondition(e.right, names)}`;
+      if (e.op === "or") return words(`${describeCondition(e.left, names)}、または`, describeCondition(e.right, names));
       const l = value(e.left, names);
       const r = value(e.right, names);
       if (e.right.t === "lit" && e.right.kind === "null" && (e.op === "==" || e.op === "!=")) return words(l, `が${e.op === "!=" ? "ある" : "ない"}`);

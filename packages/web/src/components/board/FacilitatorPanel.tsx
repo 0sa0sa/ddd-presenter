@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, describeError } from "../../api.ts";
 import { acceptGhosts, newId, onBoard } from "../../lib/boardOps.ts";
 import { facilitatorStorageKey, ghostsToAdd, historyFor, loadConversation, saveConversation } from "../../lib/facilitator.ts";
+import { askConfirm } from "../Modal.tsx";
 
 const storage = (): Storage | undefined => {
   try {
@@ -112,8 +113,8 @@ export function FacilitatorPanel({
     }
   };
 
-  const restart = () => {
-    if (messages.length && !window.confirm("会話を消して、最初から進行してもらいますか？（ボードの付箋は消えません）")) return;
+  const restart = async () => {
+    if (messages.length && !(await askConfirm("会話を消して、最初から進行してもらいますか？（ボードの付箋は消えません）"))) return;
     pending?.abort();
     update(key, () => []);
     setError(undefined);
