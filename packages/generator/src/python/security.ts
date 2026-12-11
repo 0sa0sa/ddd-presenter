@@ -27,9 +27,7 @@ import {
 import type { PyFile } from "./domain.ts";
 import { assemble, header, ModuleImports, type Layout } from "./layout.ts";
 import { Code, docstringLines, emitExpr, MAX_LINE, pyString, pyType, toSnake } from "./support.ts";
-
-import AUTHENTICATION_PY from "./templates/authentication.py.txt" with { type: "text" };
-import RATE_LIMIT_PY from "./templates/rate_limit.py.txt" with { type: "text" };
+import { authenticationPy, rateLimitPy } from "./runtime.ts";
 import { protectedAggregates, requirementText } from "../shared.ts";
 
 export function securityModule(model: ModelIR): string {
@@ -258,13 +256,13 @@ function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregate
     { path: modulePath(model, mod), content: assemble(model, doc, imp, c.toString()) },
     {
       path: modulePath(model, rateLimitModule(model)),
-      content: `${header(model)}\n\n${docstringLines("Rate limiting for any web framework: token buckets, a pluggable store and the IETF RateLimit header fields (stdlib only).", "").join("\n")}\n\n${RATE_LIMIT_PY.replace("__TENANT_KEY__", model.security?.tenancy ? ', "tenant"' : "").trimEnd()}\n`,
+      content: `${header(model)}\n\n${docstringLines("Rate limiting for any web framework: token buckets, a pluggable store and the IETF RateLimit header fields (stdlib only).", "").join("\n")}\n\n${rateLimitPy(!!model.security?.tenancy).trimEnd()}\n`,
     },
   ];
   if (auth?.scheme === "bearer_jwt") {
     files.push({
       path: modulePath(model, authenticationModule(model)),
-      content: `${header(model)}\n\n${docstringLines("Bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725) with PyJWT, for any web framework.", "").join("\n")}\n\n${AUTHENTICATION_PY.replace(/__PKG__/g, model.generation.package).trimEnd()}\n`,
+      content: `${header(model)}\n\n${docstringLines("Bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725) with PyJWT, for any web framework.", "").join("\n")}\n\n${authenticationPy(model.generation.package).trimEnd()}\n`,
     });
   }
   return files;

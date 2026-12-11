@@ -33,7 +33,7 @@ class RateLimit:
     name: str
     requests: int
     window_seconds: int
-    by: Literal["principal", "ip", "global"__TENANT_KEY__]
+    by: Literal["principal", "ip", "global", "tenant"]
 
 
 @dataclass(frozen=True)

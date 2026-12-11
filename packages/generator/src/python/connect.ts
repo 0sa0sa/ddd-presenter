@@ -9,7 +9,7 @@ import { assemble, header, ModuleImports } from "./layout.ts";
 import type { PyFile } from "./domain.ts";
 import { Code, docstringLines, pyString } from "./support.ts";
 import { rateLimitModule, securityModule } from "./security.ts";
-import CONNECT_RUNTIME_PY from "./templates/connect_runtime.py.txt" with { type: "text" };
+import { CONNECT_RUNTIME_PY } from "./runtime.ts";
 
 const WIDTH = 100;
 
