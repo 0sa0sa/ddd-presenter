@@ -210,7 +210,8 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       const after = (uri: string) => (m: any) => client.notifications.indexOf(m) >= from && m.method === "textDocument/publishDiagnostics" && m.params.uri === uri;
       const badFlow = FLOW.replace("fail EmailBlocked", "fail EmailBlocked extra");
       client.notify("textDocument/didChange", { textDocument: { uri: flowUri, version: 10 }, contentChanges: [{ text: badFlow }] });
-      const flowDiags = await client.waitFor(after(flowUri));
+      // Opening the .domain also republishes the (still clean) .flow; wait for the publish that carries this change.
+      const flowDiags = await client.waitFor((m) => after(flowUri)(m) && m.params.diagnostics.length > 0);
       expect(flowDiags.params.diagnostics.map((d: any) => [d.code, d.range.start.line])).toEqual([["syntax", positionOf(badFlow, "extra", 0).line]]);
       const domainDiags = await client.waitFor(after(domainUri));
       expect(domainDiags.params.diagnostics.map((d: any) => [d.code, d.range.start.line])).toEqual([["unknown-error", positionOf(badDomain, "InvitationAlreadyClosd", 0).line]]);
