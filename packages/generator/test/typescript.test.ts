@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { boardToModel, checkExpression, complete, deriveViolations, hover, makeEnv, proposeLocally, sampleBoard, T, validateModelText, type ContextAnalysis, type ContextIR, type ModelIR, type Type } from "@ddd/core";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { computePlan, generate, generatePython, generateTypeScript, renderManifest, sha256 } from "../src/index.ts";
 import { TsImports, tsString } from "../src/typescript/code.ts";
 import { formatExpression, formatSource, strWidth } from "../src/typescript/format.ts";
@@ -11,6 +9,7 @@ import { emitExpr, type ExprContext } from "../src/typescript/expr.ts";
 import { templateSections, TS_API_DEPENDENCIES, TS_DEPENDENCIES, TS_PROPERTY_DEPENDENCIES, TS_SECURITY_DEPENDENCIES } from "../src/typescript/index.ts";
 import { TsLayout } from "../src/typescript/layout.ts";
 import { withCounterexamples } from "./counterexamples.ts";
+import { installDependencies, run, writeProject as writeFiles } from "./ts-project.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
 const EXAMPLE = join(ROOT, "examples/cleaning-platform-ts");
@@ -862,30 +861,8 @@ describe("TypeScript target: authentication, authorization and rate limiting", (
 // Generated TypeScript actually runs
 // ---------------------------------------------------------------------------
 
-/**
- * Installs zod, decimal.js, typescript, vitest and the type packages once into a cache directory keyed by the
- * dependency versions; every generated project links its node_modules there.
- */
-function installDependencies(deps: Record<string, string> = { ...TS_DEPENDENCIES }, prefix = "ddd-ts-deps"): { dir?: string; reason?: string } {
-  const dir = join(tmpdir(), `${prefix}-${createHash("sha256").update(JSON.stringify(deps)).digest("hex").slice(0, 12)}`);
-  const ready = join(dir, "node_modules/.ddd-ready");
-  if (existsSync(ready)) return { dir };
-  mkdirSync(dir, { recursive: true });
-  const { zod, "decimal.js": decimal, ...dev } = deps;
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "ddd-ts-deps", private: true, type: "module", dependencies: { zod, "decimal.js": decimal }, devDependencies: dev }, null, 2));
-  try {
-    const r = Bun.spawnSync(["bun", "install"], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 180_000 });
-    if (r.exitCode !== 0 || !existsSync(join(dir, "node_modules/.bin/tsc"))) {
-      return { reason: `bun install failed (exit ${r.exitCode}): ${r.stderr.toString().trim().split("\n").slice(-3).join(" ")}` };
-    }
-  } catch (e) {
-    return { reason: `bun install could not run: ${(e as Error).message}` };
-  }
-  writeFileSync(ready, "");
-  return { dir };
-}
-
-const DEPS = process.env.DDD_SKIP_TS_RUN ? { reason: "DDD_SKIP_TS_RUN is set" } : installDependencies({ ...TS_DEPENDENCIES, ...TS_API_DEPENDENCIES, ...TS_SECURITY_DEPENDENCIES, ...TS_PROPERTY_DEPENDENCIES });
+/** zod, decimal.js, typescript, vitest, the type packages, the API and property-test dependencies. */
+const DEPS = installDependencies({ ...TS_DEPENDENCIES, ...TS_API_DEPENDENCIES, ...TS_SECURITY_DEPENDENCIES, ...TS_PROPERTY_DEPENDENCIES }, "ddd-ts-deps");
 if (!DEPS.dir) console.warn(`skipping "generated TypeScript actually runs": ${DEPS.reason} (needs network once to install zod, decimal.js, typescript, vitest, react and @tanstack/react-query)`);
 
 /**
@@ -923,14 +900,7 @@ export default tseslint.config(
 `;
 
 function writeProject(text: string, deps = DEPS.dir!): string {
-  const dir = mkdtempSync(join(tmpdir(), "ddd-ts-gen-"));
-  const out = generateTypeScript(analyze(text), text);
-  for (const f of out.files) {
-    mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-    writeFileSync(join(dir, f.path), f.content);
-  }
-  symlinkSync(join(deps, "node_modules"), join(dir, "node_modules"));
-  return dir;
+  return writeFiles(generateTypeScript(analyze(text), text).files, deps);
 }
 
 /** `prettier --check` over the generated TypeScript (the scaffolded .prettierrc.json sets printWidth 100). */
@@ -938,10 +908,6 @@ function prettierCheck(dir: string) {
   return run([join(LINT.dir!, "node_modules/.bin/prettier"), "--check", "src/**/*.ts", "tests/**/*.ts"], dir);
 }
 
-const run = (cmd: string[], cwd: string) => {
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-};
 
 describe.skipIf(!DEPS.dir)("generated TypeScript actually runs", () => {
   test("the example model: tsc --strict and vitest", () => {

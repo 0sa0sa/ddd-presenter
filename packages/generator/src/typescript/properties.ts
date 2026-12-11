@@ -110,8 +110,19 @@ export function propertyTestFile(L: TsLayout): TsFile | undefined {
     aggregateProperties(L, body, ag, imp);
   }
   const text = body.toString();
+  const c = propertyHelpers(text);
+  c.line();
+  c.doc("Whether `error` is an instance of one of `declared` (the errors the model declares for the call).");
+  c.block("function isDeclared(error: unknown, declared: readonly (abstract new (...args: never[]) => Error)[]): boolean", () => {
+    c.line("return declared.some((E) => error instanceof E);");
+  });
+  c.line(text.replace(/\n$/, ""));
+  return testFile(L, module, `Property tests of the ${L.ca.ir.name} aggregates (fast-check): random factories and operations throw only the domain errors the model declares.`, imp, c.toString());
+}
+
+/** The constants and functions the arbitraries in `text` use (only those: the project compiles with noUnusedLocals). */
+export function propertyHelpers(text: string): Code {
   const uses = (name: string) => new RegExp(`(^|[^\\w.])${name}\\b`).test(text);
-  // Only the helpers the tests use (the project compiles with noUnusedLocals).
   const c = new Code();
   const consts: string[] = [];
   if (uses("text")) {
@@ -141,16 +152,21 @@ export function propertyTestFile(L: TsLayout): TsFile | undefined {
     c.line();
     c.block("function present<T>(x: T | undefined): x is T", () => c.line("return x !== undefined;"));
   }
-  c.line();
-  c.doc("Whether `error` is an instance of one of `declared` (the errors the model declares for the call).");
-  c.block("function isDeclared(error: unknown, declared: readonly (abstract new (...args: never[]) => Error)[]): boolean", () => {
-    c.line("return declared.some((E) => error instanceof E);");
-  });
-  c.line(text.replace(/\n$/, ""));
-  return testFile(L, module, `Property tests of the ${L.ca.ir.name} aggregates (fast-check): random factories and operations throw only the domain errors the model declares.`, imp, c.toString());
+  return c;
 }
 
-function aggregateProperties(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void {
+/**
+ * The random calls of an aggregate's property tests: `steps`, one fast-check record per factory and operation
+ * (`kind` and `args`), and `cases`, the statements making each call on `aggregate` (`break;` ends a case).
+ */
+export interface AggregateCalls {
+  steps: string[];
+  cases: { name: string; lines: string[] }[];
+  /** `name: [Errors…],` per factory and operation: the domain errors its plan can raise. */
+  declared: string[];
+}
+
+export function aggregateCalls(L: TsLayout, ag: AggregateIR, imp: TsImports): AggregateCalls {
   imp.value(L.mod("aggregates"), ag.name);
   const lits = aggregateLiterals(L.ca, ag);
   const steps: string[] = [];
@@ -178,6 +194,11 @@ function aggregateProperties(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImpor
     else lines.push(`${assign}${callee}(${entries.length ? `{ ${entries[0]} }` : ""}${tail}`, "break;");
     cases.push({ name: x.name, lines });
   }
+  return { steps, cases, declared };
+}
+
+function aggregateProperties(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void {
+  const { steps, cases, declared } = aggregateCalls(L, ag, imp);
   c.block(`describe(${tsString(`${ag.name} properties`)}, () =>`, () => {
     c.doc("The domain errors each factory and operation may throw (its guards, the invariants it can break, constraints).");
     c.open("const declared = {", () => declared.forEach((d) => c.line(d)), "};");

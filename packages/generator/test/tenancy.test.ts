@@ -8,14 +8,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import { validateModelText } from "@ddd/core";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { generatePython, generateTypeScript, type GenerationOutput } from "../src/index.ts";
 import { psycopgText, queryStatements, repositorySql } from "../src/sql.ts";
 import { TS_API_DEPENDENCIES, TS_DEPENDENCIES, TS_SECURITY_DEPENDENCIES } from "../src/typescript/index.ts";
 import { planQuery, tableOf } from "@ddd/core";
+import { installDependencies, run, writeProject as writeFiles } from "./ts-project.ts";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", name), "utf8");
 const TENANCY = fixture("tenancy.ddd.yaml");
@@ -194,30 +194,11 @@ describe("models without tenancy and with list-form roles are unchanged", () => 
 // The generated code runs
 // ---------------------------------------------------------------------------
 
-/** Dependencies installed once into a cache directory keyed by their versions. */
-function install(deps: Record<string, string>, prefix: string): { dir?: string; reason?: string } {
-  if (process.env.DDD_SKIP_TS_RUN) return { reason: "DDD_SKIP_TS_RUN is set" };
-  const dir = join(tmpdir(), `${prefix}-${createHash("sha256").update(JSON.stringify(deps)).digest("hex").slice(0, 12)}`);
-  const ready = join(dir, "node_modules/.ddd-ready");
-  if (existsSync(ready)) return { dir };
-  mkdirSync(dir, { recursive: true });
-  const { zod, "decimal.js": decimal, ...dev } = deps;
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: prefix, private: true, type: "module", dependencies: { zod, "decimal.js": decimal }, devDependencies: dev }, null, 2));
-  try {
-    const r = Bun.spawnSync(["bun", "install"], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 240_000 });
-    if (r.exitCode !== 0) return { reason: `bun install failed (exit ${r.exitCode}): ${r.stderr.toString().trim().split("\n").slice(-3).join(" ")}` };
-  } catch (e) {
-    return { reason: `bun install could not run: ${(e as Error).message}` };
-  }
-  writeFileSync(ready, "");
-  return { dir };
-}
-
-const DEPS = install({ ...TS_DEPENDENCIES, ...TS_API_DEPENDENCIES, ...TS_SECURITY_DEPENDENCIES, "@electric-sql/pglite": "^0.5.8" }, "ddd-ts-tenancy");
+const DEPS = installDependencies({ ...TS_DEPENDENCIES, ...TS_API_DEPENDENCIES, ...TS_SECURITY_DEPENDENCIES, "@electric-sql/pglite": "^0.5.8" }, "ddd-ts-tenancy");
 if (!DEPS.dir) console.warn(`skipping the TypeScript runs of the tenancy fixture: ${DEPS.reason}`);
 const LINT = !DEPS.dir || process.env.DDD_SKIP_TS_LINT
   ? { reason: DEPS.reason ?? "DDD_SKIP_TS_LINT is set" }
-  : install(
+  : installDependencies(
       {
         zod: TS_DEPENDENCIES.zod,
         "decimal.js": TS_DEPENDENCIES["decimal.js"],
@@ -233,19 +214,8 @@ const LINT = !DEPS.dir || process.env.DDD_SKIP_TS_LINT
       "ddd-ts-tenancy-lint",
     );
 
-const run = (cmd: string[], cwd: string, env: Record<string, string> = {}) => {
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", ...env } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-};
-
 function writeProject(out: GenerationOutput, modules: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "ddd-tenancy-"));
-  for (const f of out.files) {
-    mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-    writeFileSync(join(dir, f.path), f.content);
-  }
-  symlinkSync(join(modules, "node_modules"), join(dir, "node_modules"));
-  return dir;
+  return writeFiles(out.files, modules, "ddd-tenancy-");
 }
 
 const ESLINT_CONFIG = `import tseslint from "typescript-eslint";
