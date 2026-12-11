@@ -1,4 +1,4 @@
-import { tenantIdType, type Analysis, type PolicyInfo, type PolicyIR, type Type, type UseCaseIR } from "@ddd/core";
+import { tenantIdType, type Analysis, type PolicyInfo, type Type } from "@ddd/core";
 import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, emitExpr, Imports, pascal, pyString, pyValue, toSnake, type ValueContext } from "./support.ts";

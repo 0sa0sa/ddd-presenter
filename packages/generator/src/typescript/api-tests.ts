@@ -15,7 +15,7 @@ import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { kebab, prop, toSnake } from "./names.ts";
 import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
 
-import { expectEqual, record, typedValue } from "./values.ts";
+import { expectEqual, typedValue } from "./values.ts";
 import { inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
 import type { QueryPlan } from "../query-plan.ts";
 import { queryKey, queryPath } from "./api.ts";

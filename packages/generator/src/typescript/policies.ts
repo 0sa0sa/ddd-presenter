@@ -1,4 +1,4 @@
-import type { Analysis, PolicyInfo, PolicyIR, Type, UseCaseIR } from "@ddd/core";
+import type { Analysis, PolicyInfo, Type } from "@ddd/core";
 
 import { assemble, Code, SCAFFOLD_HEADER, TsImports, tsString } from "./code.ts";
 import { entry, eventType, file, type TsFile } from "./domain.ts";

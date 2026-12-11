@@ -26,8 +26,8 @@ import { prop } from "./names.ts";
 import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
-import { describeThen, paramTypes, scenarioDoc, useCaseAuthorization } from "../shared.ts";
-import { otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
+import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
+import { aggregateScenarioPlan, otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.ts — in-memory adapters for the ports of one context
@@ -227,50 +227,36 @@ export function aggregateTestFile(L: TsLayout, ag: AggregateIR): TsFile | undefi
 }
 
 function aggregateScenario(L: TsLayout, c: Code, ag: AggregateIR, sc: AggregateScenarioIR, imp: TsImports): void {
-  const w = sc.when;
-  const then = sc.then;
-  const whenText = w.kind === "construct" ? `construct ${ag.name}` : w.kind === "operation" ? `${ag.name}.${w.operation}(...)` : `${ag.name}.${w.factory}(...)`;
-  c.doc(scenarioDoc(sc, [...(sc.given ? ["Given: an existing aggregate"] : []), `When: ${whenText}`, `Then: ${describeThen(then).join("; ")}`]));
+  const plan = aggregateScenarioPlan(L, ag, sc);
+  const w = plan.call;
+  c.doc(plan.doc);
   c.block(`test(${tsString(sc.name)}, () =>`, () => {
-    if (sc.given) c.line(`const aggregate = ${build(L, ag.name, "aggregate", sc.given.aggregate, imp)};`);
+    if (plan.given) c.line(`const aggregate = ${build(L, ag.name, "aggregate", plan.given, imp)};`);
     let call: string;
     if (w.kind === "construct") call = build(L, ag.name, "aggregate", w.fields, imp);
     else {
-      const member = w.kind === "operation" ? ag.operations.find((o) => o.name === w.operation)! : ag.factories.find((f) => f.name === w.factory)!;
-      const types = paramTypes(L, ag, member.parameters);
-      const set = member.parameters.filter((p) => p.name in w.args);
-      // A factory of a tenant-scoped aggregate takes the tenant it creates the aggregate in.
-      const tenantArg = w.kind === "factory" && L.tenantScoped(ag) ? [`tenantId: ${tenantLiteral(L, imp, defaultTenant(L))}`] : [];
-      const entries = [...tenantArg, ...set.map((p) => `${prop(p.name)}: ${typedValue(w.args[p.name], types.get(p.name)!, imp, L)}`)];
-      const args = entries.length ? `{ ${entries.join(", ")} }` : "";
+      const tenantArg = w.tenant !== undefined ? [`tenantId: ${tenantLiteral(L, imp, w.tenant)}`] : [];
+      const entries = [...tenantArg, ...w.args.map((a) => `${prop(a.name)}: ${typedValue(a.value, a.type, imp, L)}`)];
       if (w.kind === "factory") imp.value(L.mod("aggregates"), ag.name);
-      call = w.kind === "operation" ? `aggregate.${prop(w.operation)}(${args})` : `${ag.name}.${prop(w.factory)}(${args})`;
+      call = `${w.kind === "operation" ? "aggregate" : ag.name}.${prop(w.member)}(${entries.length ? `{ ${entries.join(", ")} }` : ""})`;
     }
-    if (then.raises) {
-      importError(L, imp, then.raises);
+    if (plan.raises) {
+      importError(L, imp, plan.raises);
       imp.value(L.contextTesting, "expectThrows");
-      c.line(`expectThrows(() => ${call}, ${then.raises});`);
+      c.line(`expectThrows(() => ${call}, ${plan.raises});`);
       return;
     }
-    if (w.kind === "construct") {
-      const state = then.state && !Array.isArray(then.state) ? then.state : undefined;
-      if (!state || !Object.keys(state).length) {
-        c.line(`expect(${call}).toBeInstanceOf(${ag.name});`);
-        return;
-      }
-      c.line(`const result = ${call};`);
-      recordAsserts(L, c, "result", ag.name, state, imp);
+    // Nothing to compare: the test checks that the call returns the aggregate.
+    const state = plan.state && Object.keys(plan.state).length ? plan.state : undefined;
+    if (w.kind === "construct" ? !state : !state && !sc.then.emits) {
+      c.line(`expect(${call}${w.kind === "construct" ? "" : ".aggregate"}).toBeInstanceOf(${ag.name});`);
+      if (w.kind !== "construct") imp.value(L.mod("aggregates"), ag.name);
       return;
     }
-    const state = then.state && !Array.isArray(then.state) ? then.state : undefined;
-    if (!then.emits && (!state || !Object.keys(state).length)) {
-      c.line(`expect(${call}.aggregate).toBeInstanceOf(${ag.name});`);
-      imp.value(L.mod("aggregates"), ag.name);
-      return;
-    }
-    c.line(`const transition = ${call};`);
-    if (state) recordAsserts(L, c, "transition.aggregate", ag.name, state, imp);
-    eventAsserts(L, c, "transition.events", then, imp);
+    const target = w.kind === "construct" ? "result" : "transition";
+    c.line(`const ${target} = ${call};`);
+    if (state) recordAsserts(L, c, w.kind === "construct" ? "result" : "transition.aggregate", ag.name, state, imp);
+    if (w.kind !== "construct") eventAsserts(L, c, "transition.events", sc.then, imp);
   }, ");");
 }
 

@@ -17,7 +17,7 @@ import { Code, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
 import { camel, ident, pascal, prop, toSnake } from "./names.ts";
-import { activeKeys, itemColumns, queryStatements, repositorySql, type SqlArg, type SqlStatement } from "../sql.ts";
+import { activeKeys, itemColumns, queryStatements, repositorySql, type SqlArg } from "../sql.ts";
 import { defaultTenant, otherTenant, principalLiteral, tenantLiteral, testFile, withTenant } from "./tests.ts";
 
 import { PRINT_WIDTH, strWidth } from "./format.ts";
@@ -82,10 +82,6 @@ function encodedLiteral(v: unknown, c: ColumnIR): string {
 // ---------------------------------------------------------------------------
 // application/queries.ts
 // ---------------------------------------------------------------------------
-
-function paramType(plan: QueryPlan, name: string): Type {
-  return plan.params.find((p) => p.field.name === name)!.type;
-}
 
 export function applicationQueriesFile(L: TsLayout): TsFile {
   const mod = L.queries;

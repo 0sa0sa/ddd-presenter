@@ -1,4 +1,4 @@
-import { operationPlan, principalAuthorize, recordPlan, typeToString, type AggregateIR, type Constraints, type EntityIR, type FieldIR, type InvariantIR, type PlannedEvent, type Type, type ValueObjectIR } from "@ddd/core";
+import { operationPlan, principalAuthorize, recordPlan, typeToString, type AggregateIR, type Constraints, type EntityIR, type FieldIR, type InvariantIR, type PlannedEvent, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
 import { namedDeps, paramTypes, topoSort } from "../shared.ts";
