@@ -4,11 +4,13 @@
  * JSON-like scenario values and resolved principals.
  */
 import {
+  DEFAULT_TENANT_IDS,
   isTenantScoped,
   makePrincipal,
   otherRoles,
   OTHER_TENANT_IDS,
   scenarioPrincipal,
+  TENANT_FIELD,
   useCaseScope,
   usesPermissions,
   type QueryPlan,
@@ -231,6 +233,14 @@ export function otherTenantCase(L: ContextView, uc: UseCaseIR): OtherTenantCase 
   const scenario = uc.scenarios.find((s) => !s.then.raises && s.given.aggregates.some((a) => a.type === first.aggregate) && !s.given.principal?.anonymous && s.given.principal?.tenant === undefined);
   if (!scenario) return undefined;
   return { scenario, aggregate: first.aggregate, error: first.notFound ?? "AggregateNotFound", principal: { ...scenarioPrincipal(sec, uc, scenario), tenant: OTHER_TENANT_IDS[sec.tenancy.type] } };
+}
+
+/** The tenant a use case scenario's data lives in: the target tenant of a cross-tenant use case, else the default. */
+export function scenarioTenant(L: ContextView, uc: UseCaseIR, sc: UseCaseScenarioIR): string | undefined {
+  const tenancy = L.model.security?.tenancy;
+  if (!tenancy) return undefined;
+  const target = sc.when.input[TENANT_FIELD];
+  return uc.authorize?.crossTenant && target !== undefined && target !== null ? String(target) : DEFAULT_TENANT_IDS[tenancy.type];
 }
 
 // ---------------------------------------------------------------------------

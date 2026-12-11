@@ -12,13 +12,14 @@ import type { TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { kebab, prop, toSnake } from "./names.ts";
-import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, scenarioTenant, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
+import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
 
 import { expectEqual, record, typedValue } from "./values.ts";
 import { inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
 import type { QueryPlan } from "@ddd/core";
 import { queryKey, queryPath } from "./api.ts";
 import { contextQueryPlans, protectedQuery } from "../shared.ts";
+import { scenarioTenant } from "../test-plan.ts";
 
 const ORIGIN = "http://localhost";
 

@@ -22,7 +22,7 @@ import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { pyInMemoryReaders } from "./queries.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
 import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
-import { otherTenantCase, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
+import { otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.py — in-memory adapters for the generated ports
@@ -352,13 +352,6 @@ export function tenantPy(L: Layout, imp: Imports, tenant: string): string {
   return `TenantId(${pyString(tenant)})`;
 }
 
-/** The tenant a use case scenario's data lives in: the target tenant of a cross-tenant use case, else the default. */
-function scenarioTenantPy(L: Layout, uc: UseCaseIR, sc: UseCaseScenarioIR): string | undefined {
-  if (!L.model.security?.tenancy) return undefined;
-  const target = sc.when.input[TENANT_FIELD];
-  return uc.authorize?.crossTenant && target !== undefined && target !== null ? String(target) : defaultTenantPy(L);
-}
-
 /** `X(tenant_id=…, …)` for a tenant-scoped aggregate (in `tenant`, the default test tenant unless given). */
 export function constructAggregate(L: Layout, name: string, rec: Record<string, unknown>, vctx: ValueContext, imp: Imports, tenant?: string): string {
   const ag = L.aggregate(name);
@@ -500,7 +493,7 @@ function useCaseScenario(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioI
     c.docstring(scenarioDoc(sc, [`Given: ${givenText.join("; ") || "nothing"}`, `When: ${uc.name}`, `Then: ${describeThen(then).join("; ")}`]));
     const repos = new Set([...g.aggregates.map((a) => a.type), ...(Array.isArray(then.state) ? then.state.map((s) => s.aggregate) : [])]);
     inMemoryParticipants(L, c, imp, [...repos].sort(), deps.idempotency, deps.unitOfWork);
-    const tenant = scenarioTenantPy(L, uc, sc);
+    const tenant = scenarioTenant(L, uc, sc);
     for (const a of g.aggregates) {
       imp.from(L.mod("aggregates"), a.type);
       c.line(`${repoAttr(a.type)}.seed(${constructAggregate(L, a.type, a.fields, vctx, imp, tenant)})`);

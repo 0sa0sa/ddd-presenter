@@ -24,7 +24,7 @@ import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
 import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
-import { otherTenantCase, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
+import { otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.ts — in-memory adapters for the ports of one context
@@ -200,13 +200,6 @@ export function defaultTenant(L: TsLayout): string {
 /** Another tenant (cross-tenant isolation tests). */
 export function otherTenant(L: TsLayout): string {
   return OTHER_TENANT_IDS[L.model.security!.tenancy!.type];
-}
-
-/** The tenant a use case scenario's data lives in: the target tenant of a cross-tenant use case, else the default. */
-export function scenarioTenant(L: TsLayout, uc: UseCaseIR, sc: UseCaseScenarioIR): string | undefined {
-  if (!L.model.security?.tenancy) return undefined;
-  const target = sc.when.input[TENANT_FIELD];
-  return uc.authorize?.crossTenant && target !== undefined && target !== null ? String(target) : defaultTenant(L);
 }
 
 /** `tenantId("…")`: a typed tenant id literal. */
