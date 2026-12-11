@@ -1,0 +1,63 @@
+schema_version: 1
+project: digits
+generation:
+  package: digits
+contexts:
+  - name: G
+    value_objects:
+      - name: Price
+        fields:
+          - { name: amount, type: Decimal, constraints: { max_digits: 4 } }
+    errors:
+      - { name: OutOfRange, code: out_of_range, message: out of range }
+    aggregates:
+      - name: Meter
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: reading, type: Decimal, constraints: { max_digits: 4 } }
+        state_guards:
+          - name: within
+            parameters: [{ name: x, type: Integer }, { name: hi, type: Integer }]
+            expression: x >= -hi and x <= hi
+            error: OutOfRange
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, reading: 0 }
+        operations:
+          - name: set
+            parameters: [{ name: x, type: Integer }]
+            changes: { reading: x }
+          - name: set_small
+            parameters: [{ name: x, type: Integer }]
+            require: ["within(x, 9999)"]
+            changes: { reading: x }
+          - name: quote
+            parameters: [{ name: x, type: Integer }]
+            emits:
+              - name: Quoted
+                fields: [{ name: price, value: "Price(amount=x)" }]
+      - name: Ledger
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: total, type: Decimal, constraints: { max_digits: 6, decimal_places: 2 } }
+        state_guards:
+          - name: within
+            parameters: [{ name: x, type: Integer }, { name: hi, type: Integer }]
+            expression: x >= 0 and x <= hi
+            error: OutOfRange
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, total: 0 }
+        operations:
+          - name: set_whole
+            parameters: [{ name: x, type: Integer }]
+            require: ["within(x, 99999)"]
+            changes: { total: x }
+          - name: set_fits
+            parameters: [{ name: x, type: Integer }]
+            require: ["within(x, 9999)"]
+            changes: { total: x }

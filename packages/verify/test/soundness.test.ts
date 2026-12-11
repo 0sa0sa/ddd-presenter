@@ -57,6 +57,28 @@ describe("proven means the generated code never raises the error", () => {
     expect(outcome(sound, "Label", "tag_it", "value")!.outcome).toBe("counterexample");
   });
 
+  test("max_digits counts digits as both targets do: 12345 breaks max_digits: 4, in the state and in a value object built for an event", async () => {
+    const rep = await verify(model("digits"));
+    for (const [op, field] of [["set", "reading"], ["quote", "amount"]] as const) {
+      const r = outcome(rep, "Meter", op, field)!;
+      expect(r.outcome).toBe("counterexample");
+      expect(Math.abs(r.example!.args.x as number)).toBeGreaterThan(9999);
+    }
+    expect(outcome(rep, "Meter", "set_small", "reading")!.outcome).toBe("proven");
+    // Python also refuses a whole part longer than max_digits - decimal_places (99999 with max_digits: 6, decimal_places: 2).
+    expect(outcome(rep, "Ledger", "set_whole", "total")!.outcome).toBe("counterexample");
+    expect(outcome(rep, "Ledger", "set_fits", "total")!.outcome).toBe("proven");
+  }, 60_000);
+
+  test("a pattern is part of the field's constraint: any string or a literal that does not match breaks it", async () => {
+    const rep = await verify(model("pattern"));
+    expect(outcome(rep, "Sku", "rename", "code")!.outcome).toBe("counterexample");
+    expect(outcome(rep, "Sku", "reset", "code")!.outcome).toBe("counterexample");
+    // Values that matched the same pattern before still do.
+    expect(outcome(rep, "Sku", "swap", "code")!.outcome).toBe("proven");
+    expect(outcome(rep, "Sku", "create", "code")!.outcome).toBe("proven");
+  }, 60_000);
+
   test("length() of a string counts code points, as max_length does in both targets", async () => {
     const rep = await verify(model("len"));
     expect(outcome(rep, "Nick", "create", "short")!.outcome).toBe("proven");
