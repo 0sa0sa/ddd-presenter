@@ -1,0 +1,30 @@
+schema_version: 1
+project: pattern
+generation:
+  package: pattern
+contexts:
+  - name: P
+    errors:
+      - { name: TooLong, code: too_long, message: too long }
+    aggregates:
+      - name: Sku
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: code, type: String, constraints: { max_length: 5, pattern: "^[A-Z]+$" } }
+          - { name: spare, type: String, constraints: { max_length: 5, pattern: "^[A-Z]+$" } }
+        state_guards:
+          - { name: short, parameters: [{ name: s, type: String }], expression: length(s) <= 5, error: TooLong }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, code: '"ABC"', spare: '"XY"' }
+        operations:
+          - name: rename
+            parameters: [{ name: s, type: String }]
+            require: ["short(s)"]
+            changes: { code: s }
+          - name: swap
+            changes: { code: spare, spare: code }
+          - name: reset
+            changes: { code: '"abc"' }

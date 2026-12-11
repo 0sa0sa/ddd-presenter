@@ -4,7 +4,8 @@
  * fails if the code ever refuses a call with that check. A refusal is matched to its check by the error: the class
  * and `details.rule` of an invariant, `details.model` and the issue path of a field constraint, the message of a
  * division by zero. A proof bounded to lists of N elements is only held to calls whose state and arguments have no
- * longer list.
+ * longer list. The property tests' numbers stay within ±1000; here an Integer or a Decimal without bounds also reaches
+ * many digits (max_digits, decimal_places of large values, far bounds), digit boundaries (9999, 10000) included.
  */
 import { describe, expect, test } from "bun:test";
 import { validateModelText, type ContextAnalysis, type ModelIR, type ProofResult } from "@ddd/core";
@@ -25,6 +26,8 @@ const MODELS: [string, string][] = [
   ["order (a value object built for an event, after the state's invariants)", read("packages/verify/test/fixtures/order.ddd.yaml")],
   ["sound (list parameters, 28-digit quotients, division by zero, upper())", read("packages/verify/test/fixtures/sound.ddd.yaml")],
   ["len (length() counts code points)", read("packages/verify/test/fixtures/len.ddd.yaml")],
+  ["digits (max_digits, with and without decimal_places)", read("packages/verify/test/fixtures/digits.ddd.yaml")],
+  ["pattern (a pattern on parameters, literals and copied values)", read("packages/verify/test/fixtures/pattern.ddd.yaml")],
   ["ordering (entities, lists, Decimal arithmetic, guards)", read("packages/generator/test/fixtures/ordering.ddd.yaml")],
   ["kitchen-sink (lists, entities, decimals, dates, max_digits)", read("packages/generator/test/fixtures/kitchen-sink.ddd.yaml")],
   ["the example model", read("examples/cleaning-platform/model.ddd.yaml")],
@@ -61,6 +64,31 @@ function longestList(x: unknown, seen = new Set<unknown>()): number {
 
 function within(bound: number | undefined, ...xs: unknown[]): boolean {
   return bound === undefined || xs.every((x) => longestList(x) <= bound);
+}
+
+/** ±10^k and the value one unit of the last place nearer 0, for k up to \`digits\` (in units of the last of \`places\` places). */
+function digitEdges(digits: number, places: number): bigint[] {
+  return Array.from({ length: digits + 1 }, (_, k) => 10n ** BigInt(k + places)).flatMap((n) => [n, n - 1n, -n, 1n - n]);
+}
+
+/** An Integer in [lo, hi]; an end at the property tests' ±1000 reaches ±10^9 instead. */
+function wideInteger(lo: number, hi: number): fc.Arbitrary<number> {
+  const [a, b] = [lo === -1000 ? -1e9 : lo, hi === 1000 ? 1e9 : hi];
+  const edges = digitEdges(9, 0).map(Number).filter((n) => n >= a && n <= b);
+  return fc.oneof(fc.integer({ min: lo, max: hi }), fc.integer({ min: a, max: b }), ...(edges.length ? [fc.constantFrom(...edges)] : []));
+}
+
+/** A Decimal's text with \`places\` places, lo..hi in units of the last place; an end at ±1000 reaches ±10^15 instead. */
+function wideDecimal(lo: number, hi: number, places: number): fc.Arbitrary<string> {
+  const unit = 10 ** places;
+  const a = lo === -1000 * unit ? -(10n ** BigInt(15 + places)) : BigInt(lo);
+  const b = hi === 1000 * unit ? 10n ** BigInt(15 + places) : BigInt(hi);
+  const edges = digitEdges(15, places).filter((n) => n >= a && n <= b);
+  const text = (n: bigint) => {
+    const s = (n < 0n ? -n : n).toString().padStart(places + 1, "0");
+    return (n < 0n ? "-" : "") + (places ? s.slice(0, -places) + "." + s.slice(-places) : s);
+  };
+  return fc.oneof(fc.integer({ min: lo, max: hi }).map((n) => BigInt(n)), fc.bigInt({ min: a, max: b }), ...(edges.length ? [fc.constantFrom(...edges)] : [])).map(text);
 }
 
 /** Whether \`error\` is the refusal of the check \`p\` stands for. */
@@ -117,11 +145,18 @@ function differentialFile(model: ModelIR, ca: ContextAnalysis, proven: ProofResu
       c.line("for (const p of proven) test(p.id, () => fc.assert(refusals(p), { numRuns: 200 }));");
     }, ");");
   }
-  const body = c.toString();
+  const body = widen(c.toString());
   if (!body.trim()) return undefined;
   const all = new Code();
   all.line(HELPERS.replace(/\n$/, ""));
   return testFile(L, module, "Differential test of the proofs: no call is refused by a check Z3 proved.", imp, propertyHelpers(body).toString() + all.toString() + body);
+}
+
+/** The property tests' number arbitraries (`fc.integer` within ±1000 by default) as `wideInteger` and `wideDecimal`. */
+function widen(code: string): string {
+  return code
+    .replace(/fc\.integer\(\{ min: (-?\d+), max: (-?\d+) \}\)\.map\(\(n\) => \(n \/ \d+\)\.toFixed\((\d+)\)\)/g, "wideDecimal($1, $2, $3)")
+    .replace(/fc\.integer\(\{ min: (-?\d+), max: (-?\d+) \}\)/g, "wideInteger($1, $2)");
 }
 
 /** The generated project of `source` with one differential test file per context; `edit` changes generated files first. */

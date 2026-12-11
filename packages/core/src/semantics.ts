@@ -22,7 +22,14 @@ export const SEMANTICS = {
     quotientRounding: "half-even",
     /** `round(x, places)`: half away from zero. */
     round: "half-up",
+    /**
+     * `max_digits`, as Pydantic counts (see `maxDigitsRule`): the digits without trailing zeros, zero being one digit;
+     * with `decimal_places` too, the whole part has at most `max_digits - decimal_places` digits.
+     */
+    maxDigits: "pydantic",
   },
+  /** `pattern`: the value contains a match (Zod's `regex`, Pydantic's `pattern`); not anchored unless it says so. */
+  pattern: "search",
   /** The error a division by zero raises (the runtimes' `divide`). */
   divisionByZero: "ConstraintViolation",
   /**
@@ -40,8 +47,8 @@ const LENGTH_JA: Record<(typeof SEMANTICS)["stringLength"], string> = { "code-po
 export const PROOF_ASSUMPTIONS = [
   "操作の前の Aggregate は、すべての Invariant とフィールドの制約を満たし、状態のフィールドはたどり着ける値のどれかである（どの手順でそこに来たかは問わない）。",
   "引数と状態の中の値オブジェクト・エンティティは、それ自身の制約と construct の Invariant を満たす（transition だけの Invariant は生成するコードが確かめないので、成り立つとはしない）。",
-  `Integer は上限のない整数として扱う。Decimal の足し算・引き算・掛け算は正確とし（結果が ${SEMANTICS.decimal.precision} 桁に収まるとする）、割り切れない割り算は生成するコードと同じく ${SEMANTICS.decimal.precision} 桁に丸めた値のどれかとする。割る数が 0 なら ${SEMANTICS.divisionByZero}。decimal_places は守る。日時は時刻の数値として扱う。`,
-  `文字列は「同じか違うか」と長さだけを見る（pattern・前後の空白の除去・大文字小文字の変換の中身は見ない）。大文字・小文字への変換は長さが変わりうる（ß → SS）。length()・min_length・max_length は${LENGTH_JA[SEMANTICS.stringLength]}で数える（両方の生成コードと同じ）。`,
+  `Integer は上限のない整数として扱う。Decimal の足し算・引き算・掛け算は正確とし（結果が ${SEMANTICS.decimal.precision} 桁に収まるとする）、割り切れない割り算は生成するコードと同じく ${SEMANTICS.decimal.precision} 桁に丸めた値のどれかとする。割る数が 0 なら ${SEMANTICS.divisionByZero}。decimal_places と max_digits は守る（max_digits は Pydantic の数え方：末尾の 0 は数えず、0 は 1 桁、decimal_places もあれば整数部は max_digits − decimal_places 桁まで）。日時は時刻の数値として扱う。`,
+  `文字列は「同じか違うか」と長さだけを見る（前後の空白の除去・大文字小文字の変換の中身は見ない）。pattern は、同じ文字列なら同じ結果とし、中身を照合するのは文字列リテラルだけ（TypeScript の正規表現で照合する）。大文字・小文字への変換は長さが変わりうる（ß → SS）。length()・min_length・max_length は${LENGTH_JA[SEMANTICS.stringLength]}で数える（両方の生成コードと同じ）。`,
   "リストを含む性質は、要素の数に上限を置いて調べる（上限は結果ごとに示す。引数や入れ子のリストも含めて、いちばん少ない枠の数）。上限のない証明ではない。",
   "Use case（読み込み・保存・ほかの Aggregate）・Extension point・時計は対象外。Aggregate の Factory と Operation だけを調べる。",
 ];
@@ -54,6 +61,24 @@ export function stringLength(s: string): number {
 /** The most code points one code point can become after `steps` run in turn. */
 export function normalizeGrowth(steps: readonly NormalizeStep[]): number {
   return steps.reduce((n, s) => n * SEMANTICS.normalizeGrowth[s], 1);
+}
+
+/**
+ * `max_digits: n` (with the field's `decimal_places`, if any) as the values it accepts: a value `x` passes exactly when
+ * `x = 0` only if `zero`, and for one of the `cases`, `x * 10^places` is a whole number and `|x| < 10^wholeDigits`.
+ * A value with `places` decimal places and `w` whole digits (none when `|x| < 1`) has `w + places` digits; Pydantic
+ * counts 0 as one digit. With `decimal_places: p`, Pydantic also refuses more than `n - p` whole digits
+ * (`decimal_whole_digits`), and `places` runs only to `p` (the field refuses more places anyway); without, to `n`.
+ */
+export function maxDigitsRule(maxDigits: number, decimalPlaces?: number): { zero: boolean; cases: { places: number; wholeDigits: number }[] } {
+  const wholeLimit = decimalPlaces === undefined ? Infinity : Math.max(maxDigits - decimalPlaces, 0);
+  const cases = Array.from({ length: Math.min(maxDigits, decimalPlaces ?? Infinity) + 1 }, (_, places) => ({ places, wholeDigits: Math.min(maxDigits - places, wholeLimit) }));
+  return { zero: maxDigits >= 1 && wholeLimit >= 1, cases };
+}
+
+/** Whether `s` passes `pattern` (`SEMANTICS.pattern`), as the TypeScript target tests it. */
+export function matchesPattern(pattern: string, s: string): boolean {
+  return new RegExp(pattern).test(s);
 }
 
 /**

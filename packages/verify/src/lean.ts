@@ -13,6 +13,7 @@ import {
   enforcedInvariants,
   exprChildren,
   formatPath,
+  maxDigitsRule,
   operationPlan,
   resolveType,
   SEMANTICS,
@@ -50,6 +51,9 @@ const PRELUDE = `/-- Rounding half up (away from zero at .5), as decimal.js ROUN
 def roundHalfUp (x : Rat) (places : Nat) : Rat :=
   let s : Rat := (10 : Rat) ^ places
   if x ≥ 0 then (((x * s + 1 / 2).floor : Int) : Rat) / s else -((((-x) * s + 1 / 2).floor : Int) : Rat) / s
+
+/-- Whether a string matches a pattern constraint. Opaque: a proof can only carry it from a value that matched. -/
+opaque Matches (pattern : String) (s : String) : Prop
 `;
 
 interface Ctx {
@@ -255,23 +259,37 @@ function constraintProp(c: Constraints, value: string, t: Type): string | undefi
     const inner = constraintProp(c, "x", t.inner);
     return inner ? `(∀ x, ${value} = some x → ${inner})` : undefined;
   }
-  const parts: string[] = [];
-  const b = base(t);
-  if (b.k === "primitive" && b.name === "String") {
-    if (c.min_length !== undefined) parts.push(`${value}.length ≥ ${c.min_length}`);
-    if (c.max_length !== undefined) parts.push(`${value}.length ≤ ${c.max_length}`);
-  }
-  if (b.k === "primitive" && (b.name === "Integer" || b.name === "Decimal")) {
-    const lit = (n: number) => (b.name === "Decimal" ? ratLiteral(n) : `(${n} : Int)`);
-    if (c.min !== undefined) parts.push(`${value} ≥ ${lit(c.min)}`);
-    if (c.max !== undefined) parts.push(`${value} ≤ ${lit(c.max)}`);
-    if (b.name === "Decimal" && c.decimal_places !== undefined) parts.push(`(${value} * (10 : Rat) ^ ${c.decimal_places}).den = 1`);
-  }
-  if (b.k === "list") {
-    if (c.min_items !== undefined) parts.push(`${value}.length ≥ ${c.min_items}`);
-    if (c.max_items !== undefined) parts.push(`${value}.length ≤ ${c.max_items}`);
-  }
+  const parts = (Object.keys(c) as (keyof Constraints)[]).filter((k) => c[k] !== undefined).map((k) => constraintKind(k, c, value, base(t)));
   return parts.length ? parts.map((x) => `(${x})`).join(" ∧ ") : undefined;
+}
+
+/** One kind of constraint (exhaustive, as the Z3 encoding's: a new kind does not compile until it is stated here). */
+function constraintKind(k: keyof Constraints, c: Constraints, value: string, b: Type): string {
+  const isDecimal = b.k === "primitive" && b.name === "Decimal";
+  const lit = (n: number) => (isDecimal ? ratLiteral(n) : `(${n} : Int)`);
+  const pow = (n: number) => `(10 : Rat) ^ ${n}`;
+  switch (k) {
+    case "min_length":
+    case "min_items":
+      return `${value}.length ≥ ${c[k]}`;
+    case "max_length":
+    case "max_items":
+      return `${value}.length ≤ ${c[k]}`;
+    case "pattern":
+      return `Matches ${JSON.stringify(c.pattern)} ${value}`;
+    case "min":
+      return `${value} ≥ ${lit(c.min!)}`;
+    case "max":
+      return `${value} ≤ ${lit(c.max!)}`;
+    case "decimal_places":
+      return `(${value} * ${pow(c.decimal_places!)}).den = 1`;
+    case "max_digits": {
+      const rule = maxDigitsRule(c.max_digits!, c.decimal_places);
+      const cases = rule.cases.map((r) => `((${value} * ${pow(r.places)}).den = 1 ∧ -${pow(r.wholeDigits)} < ${value} ∧ ${value} < ${pow(r.wholeDigits)})`);
+      const fits = cases.length ? cases.join(" ∨ ") : "False";
+      return rule.zero ? fits : `${value} ≠ 0 ∧ (${fits})`;
+    }
+  }
 }
 
 /** `x.Valid` for a value of type `t` (value objects, entities, lists and options of them), or undefined. */

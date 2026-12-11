@@ -1,18 +1,21 @@
 {
-  "version": "0.1.1",
+  "version": "0.1.2",
   "reports": {
-    "examples/cleaning-platform": "0677924f9bae47dc63a48fba71330d1f9fb4146c2b24c681d14ff09305ecc4cf",
-    "fixtures/context-map.ddd.yaml": "d1e45b907813260fe3476e99e067f7b14faee9d57dffab7e49dfe0ecd2418fa2",
-    "fixtures/division.ddd.yaml": "22af52bdeb737a0f9888a79c2272e5d47b97c48da5861f9efc82f77d9ac053b1",
-    "fixtures/identities.ddd.yaml": "64cd931f61749f5b2de53a80cee73a52dfdba3b3fbdc49fa67cc1cdc36497270",
-    "fixtures/kitchen-sink.ddd.yaml": "39fb82ad2a26df93e6394dbae8d7bebedeb30c3f98c2b362e2c2f97aa71d8ace",
-    "fixtures/long-rules.ddd.yaml": "3461b325df0291059e9d1c4e29e467f5ef9b1a468fa2cd02e27c6f02b6376ba6",
-    "fixtures/queries.ddd.yaml": "71ef28b67c3bd2c93fadabe9ae51cf3801716d0cf7a6fb10b327571ef81ad40d",
-    "fixtures/secure-queries.ddd.yaml": "03059446474b09f66337536dffe945ba21402fa6b4017e9d69cb0660874e1ea2",
-    "fixtures/security.ddd.yaml": "f236b3645ced1133457b6ebeb0f13d09a50240880ea670c49592b1ec35626036",
-    "fixtures/tenancy.ddd.yaml": "5bd9fded2aff1b47ba8cc5657b0a769b1c50c9e717f334a5ad7d006166c343e6",
-    "verify-fixtures/len.ddd.yaml": "a1a3627396d6af737da3fe35a44a139f67b0cdb93d3249672879ec0cfc360d14",
-    "verify-fixtures/order.ddd.yaml": "bc2c9a9213c9a07485efd9fc5bd80277435b386fa378eda7f389a77b4efa09de",
-    "verify-fixtures/sound.ddd.yaml": "39d4cb6b2c8f074409912b84e5e6d437863c19e22d60a587d460b529e72d851d"
+    "examples/cleaning-platform": "67eca6973691c581bc39cb8c366b4583d860cd5e82cb5f9f0cb7cdd4cdcb4e69",
+    "fixtures/context-map.ddd.yaml": "8ef39a5663df1544af9f55d142b48620abc55a5ebb89a7e495d6d1da259bbb28",
+    "fixtures/division.ddd.yaml": "ee7af529537749227a30eb57957431794644fdee6e535a2cc2d7234bdc8cd8fe",
+    "fixtures/identities.ddd.yaml": "2647a9686546a5482c1fffd55018ef1ba189b160a4c6748015eac60d25a0e0c6",
+    "fixtures/kitchen-sink.ddd.yaml": "8736730ed66c2f94b705ca4bdfba98d766e6816bec0f5315d7e013255ca4d291",
+    "fixtures/long-rules.ddd.yaml": "355d10b30141f8626152ebc8469f4e3995e0f40c72f25d6b1165cfeb0d140609",
+    "fixtures/queries.ddd.yaml": "3b6b7fac5f305a376ccb6fa857faafb0e3c7a14f95131649c79ecf5947ca5618",
+    "fixtures/secure-queries.ddd.yaml": "b9e906efdaec32012cf965d4fa335bce43c93220e33f9c2caa3443b993613a3d",
+    "fixtures/security.ddd.yaml": "428051e4c5a0f11ee9504e565110fe925fee467592d2fbae61a54b0ec949c621",
+    "fixtures/tenancy.ddd.yaml": "8ec44b65ebf98435c1a5986e3057ea74fca617f5d11801d56e8dd8674ef685ad",
+    "verify-fixtures/digits.ddd.yaml": "869adab03dcf84544b15e21d737b5a91392359ded0383e932f8f8631c1526428",
+    "verify-fixtures/len.ddd.yaml": "c06ea458a412c91338dfacf23dc7e26e1cf8ad41f1961218274091b709cf85db",
+    "verify-fixtures/limits.ddd.yaml": "12a0441a21676a99ed298578da5f7084f9d81d81ded5dd2921d332370fcc9c46",
+    "verify-fixtures/order.ddd.yaml": "3590227bf6885e7b1750db0b1575075000eac67901c004f2e5ee2279e2117e89",
+    "verify-fixtures/pattern.ddd.yaml": "8e8b0f8facfb5e2721d732cddad2a5cf9d1ddf6dc1a1416cd7086fd9a4194eb4",
+    "verify-fixtures/sound.ddd.yaml": "67d2435f18ba736bb00df14b2920a54de7b7b33af417ae74e324c83647f82bdf"
   }
 }

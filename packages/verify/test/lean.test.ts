@@ -159,4 +159,16 @@ describe.skipIf(!LEAN)("Lean checks the theorems", () => {
     const file = readFileSync(join(dir, "Proofs/Sales.lean"), "utf8");
     expect(file).toContain("List.length_filter_le");
   }, 300_000);
+
+  test("max_digits and pattern are stated as the code checks them, and a valid state carries them", async () => {
+    const a = validateModelText(readFileSync(new URL("./fixtures/limits.ddd.yaml", import.meta.url), "utf8")).analysis!;
+    const p = leanProject(a, await verifyModel(a, { traceDepth: 0 }));
+    expect(p.theorems.map((t) => t.name)).toEqual(["Box.touch_keeps_code", "Box.touch_keeps_amount"]);
+    expect(p.theorems[0]!.statement).toContain('Matches "^[A-Z]+$" (self.op_touch).code');
+    // max_digits: 6 with decimal_places: 2 leaves four whole digits.
+    expect(p.theorems[1]!.statement).toContain("(self.op_touch).amount < (10 : Rat) ^ 4");
+    const prover = async (prompt: string) => (prompt.includes("`Box.touch_keeps_code`") ? "exact ⟨h.1, h.2.1⟩" : "exact h.2.2");
+    const out = await proveProject(p, mkdtempSync(join(tmpdir(), "ddd-lean-")), { lean: [LEAN!], prover, attempts: 1 });
+    expect(out.map((o) => o.status)).toEqual(["proven", "proven"]);
+  }, 300_000);
 });
