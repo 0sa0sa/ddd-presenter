@@ -125,11 +125,6 @@ export function generationFeatures(model: ModelIR, target: GenerationTarget = mo
   return { target, httpApi, pythonConnect, jwt: bearer && (target === "python" || !!httpApi) };
 }
 
-/** `generationFeatures(model, target).httpApi` as a boolean; remove once flows.ts reads `generationFeatures`. */
-export function generatesHttpApi(model: ModelIR, target: GenerationTarget = model.generation.target): boolean {
-  return !!generationFeatures(model, target).httpApi;
-}
-
 /** `rate 60/min by tenant` */
 export function rateBadge(limit: RateLimitIR): string {
   const unit = { second: "s", minute: "min", hour: "h", day: "day" }[limit.per];

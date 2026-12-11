@@ -7,7 +7,7 @@
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, ContextIR, ModelIR, StepIR, UseCaseIR } from "./ir.ts";
 import type { QueryIR } from "./ir.ts";
-import { generatesHttpApi } from "./architecture.ts";
+import { generationFeatures } from "./architecture.ts";
 import { conditionWords, plainName } from "./conditions.ts";
 import { isTenantScoped } from "./security.ts";
 import { parseEventRef, type Analysis } from "./validate.ts";
@@ -106,8 +106,9 @@ export function flowDiagrams(model: ModelIR, analysis?: Analysis): FlowDiagrams 
 
 /** The entry point a request reaches first: the generated HTTP / Connect API, or none (the use case is called in-process). */
 function entryOf(model: ModelIR): SeqParticipant | undefined {
-  if (generatesHttpApi(model)) return { id: "api", label: "HTTP API", kind: "server", sub: model.generation.typescript.api?.connect ? "HTTPS JSON / Connect" : "HTTPS JSON" };
-  if (model.generation.target === "python" && model.generation.python?.connect) return { id: "api", label: "Connect API", kind: "server", sub: "Connect" };
+  const { httpApi, pythonConnect } = generationFeatures(model);
+  if (httpApi) return { id: "api", label: "HTTP API", kind: "server", sub: httpApi.connect ? "HTTPS JSON / Connect" : "HTTPS JSON" };
+  if (pythonConnect) return { id: "api", label: "Connect API", kind: "server", sub: "Connect" };
   return undefined;
 }
 
