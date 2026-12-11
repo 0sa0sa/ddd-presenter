@@ -426,10 +426,15 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 | 問い | 今 | 選択肢 |
 |---|---|---|
-| Python にも REST 層を作るか（ARCH-6） | **既定で決めた（変えられる）**: Python は Connect だけ。wave 3 で両ターゲットが `ServicePlan` から認証・rate limit・エラーの状態を読む。ただし Python の Connect は IP や全体の rate limit を認証のあとに数え、TS と順が違う（§3.5 の残り）（[ADR 0033](adr/0033-service-plan.md)） | Python に REST 層を足す（`ServicePlan` から作れる。M）／今のまま |
+| Python にも REST 層を作るか（ARCH-6） | **既定で決めた（変えられる）**: Python は Connect だけ。wave 3 で両ターゲットが `ServicePlan` から認証・rate limit・エラーの状態を読み、rate limit を数える順も同じ（[ADR 0033](adr/0033-service-plan.md)） | Python に REST 層を足す（`ServicePlan` から作れる。M）／今のまま |
 | メールのクレームの検証を DSL に書けるようにするか（GP-11） | Python は `email_verified` が true でないメールを捨てる | クレームに `verified_by` を書けるようにする／固定の動作のまま |
 | テナント内の存在の漏れ（GP-11） | 読み込み後の `allow_if` の拒否は 403、存在しなければ 404 | 読み込み後の拒否を NotFound にする／今のまま |
 | `check_on` の `on none`（VER-19） | docs/10 は書けると言い、検査器は空の `check_on` を拒む | 文書と分割形式の出力から消す／検査器で受け付ける |
+| Integer の範囲 | **既定で決めた（変えられる）**: 両ターゲットとも安全な整数 ±(2^53−1)（`SEMANTICS.integer`）。TS は Zod の `int()`、Python はランタイムの `Integer` 型で範囲外を断る。Z3 と Lean も同じ範囲を仮定する（生成器 0.3.2、`@ddd/verify` 0.1.3） | TS で `bigint` を使い、上限をなくす（Python の `int` はもともと上限がない。証明から範囲の仮定を外す） |
+| 認証に失敗した要求と IP のバケット | **既定で決めた（変えられる）**: Python も TS と同じく、認証の失敗を IP のバケットに数えない。IP と全体の rate limit は認証の前に、principal とテナントの rate limit は認証のあとに数える（生成器 0.3.3） | 認証の失敗を IP のバケットに数える盾を両ターゲットに足す |
+| `@ddd/core` の非推奨の再 export | **既定で決めた（変えられる）**: `@ddd/board`・`@ddd/review` に移した名前を、`@ddd/core` から非推奨の再 export として 1 リリース残す | すぐ消す／もっと長く残す |
+| Web のバンドルの大きさ | **既定で決めた（変えられる）**: パッケージの分割で、全体は 1.5 kB 増え、遅延読み込みのページはそれぞれ 66〜254 kB 減った。この交換を受け入れる | `@ddd/*` を 1 つのチャンクにまとめる（全体は戻るが、各ページが要らないコードも読む） |
+| `max_digits` と `decimal_places` が等しいときの 0 | **既定で決めた（変えられる）**: TS と証明はどの 0 も断る（整数部に 1 桁も使えないため）。Pydantic は `0.0` を受ける。この 1 点だけ両ターゲットが食い違う | Python のランタイムでも 0 を断る／TS と証明で 0 を受ける |
 
 ## 5. 移行計画
 
