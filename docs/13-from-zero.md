@@ -195,8 +195,8 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 - `core/test/docs.test.ts` を reference のすべての DSL のコードブロックに広げる。
 - 実行時の動作が docs に依存しないようにする。今は `server/src/ai.ts` が docs/10 をシステムプロンプトとして import している。
 
-**wave 3（手順 30）**: docs/09 を ADR の索引にし、29 節を `docs/adr/0001〜0029` に 1 節 1 ファイルで移した（本文は変えず、「状態」に後の変更を足した）。wave 3 の決定と既定は ADR 0030〜0037。`docs/reference/generated-code.md` を新しく書き、README を短くした。`core/test/docs.test.ts` が、README と docs のすべての相対リンクの行き先と、reference のすべてのコードブロック（生成した例からの抜き出しで、バイト単位で一致する）を確かめる。
-**残り**: docs/10・11 を `docs/reference/` に移すこと（`server/src/ai.ts` が docs/10 のパスを import しているので、先にそれを外す）、01〜08 の `docs/product/` への移動、`cli` と `server-ops` のリファレンス。
+**wave 3（手順 30）**: docs/09 を ADR の索引にし、29 節を `docs/adr/0001〜0029` に 1 節 1 ファイルで移した（本文は変えず、「状態」に後の変更を足した）。wave 3 の決定と既定は ADR 0030〜0037。`docs/reference/` に `generated-code.md`・`cli.md`・`server-ops.md` を新しく書き、README を短くした。`core/test/docs.test.ts` が、README と docs のすべての相対リンクの行き先と、reference のすべてのコードブロック（生成した例からの抜き出しで、バイト単位で一致する）を確かめる。
+**残り**: docs/10・11 を `docs/reference/` に移すこと（`server/src/ai.ts` が docs/10 のパスを import してシステムプロンプトにしているので、先にそれを外す）。01〜08 の `docs/product/` への移動。
 
 ## 3. 領域ごと
 
@@ -219,9 +219,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: `validateModelText` が `locate` を返す（Web の打鍵ごとの二重解析をなくす）。`project` の制御文字を拒む（GP-1 の core 側）。YAML の名前の変更の前後で検査する LSP・Web 側（CORE-9）。
 
-**wave 3**: 解析が検査済みの式を IR の要素に載せ（`typed`）、利用側はすべてそこから読む。`ContextAnalysis.exprs` は要素から作るビューとして 1 リリースだけ残す。`exprs.get(` の利用は 0（CORE-17、ARCH-3。手順 17）。`AuthorizeIR` を `public | internal | principal` の判別共用体に、シナリオの principal と `then` も判別共用体に。読めない `when.operation` は `""` でなくシナリオごと落とす（CORE-18 の一部）。Use case・シナリオ・アクセスの検査を `steps.ts`・`scenarios.ts`・`access.ts` のパスに分けた（CORE-26 の一部）。どれも golden（796 ファイル）と診断のコーパスが変わらないことで確かめた。
+**wave 3**: 解析が検査済みの式を IR の要素に載せ（`typed`）、利用側はすべてそこから読む。`ContextAnalysis.exprs` は要素から作るビューとして 1 リリースだけ残す。`exprs.get(` の利用は 0（CORE-17、ARCH-3。手順 17）。`AuthorizeIR` を `public | internal | principal` の判別共用体に、シナリオの principal と `then` も判別共用体に。読めない `when.operation` は `""` でなくシナリオごと落とす（CORE-18 の一部）。Use case・シナリオ・アクセスの検査を `steps.ts`・`scenarios.ts`・`access.ts` のパスに分けた（CORE-26）。パーサーはテナンシーの型を書いたまま持ち、テナントの id の型は解析が導く（`tenantIdType`）。`roles` は `tenantRoles` の 1 か所、`generation.typescript` は TS ターゲットだけが必須、`check_on` は空でない組（CORE-18。手順 21）。どれも golden（796 ファイル）と診断のコーパスが変わらないことで確かめた。
 
-**残り**: CORE-18・26 の残り（手順 21 の一部。別の担当が作業中）。`unknown-key` 以外の形のエラーは今も意味の検査を止める（要素が落ちて「unknown type」が連鎖するため）。イベントの宣言。
+**残り**: `unknown-key` 以外の形のエラーは今も意味の検査を止める（要素が落ちて「unknown type」が連鎖するため）。イベントを宣言として 1 回だけ作ること（§2.2）。派生のビュー `ContextAnalysis.exprs` を次のリリースで消すこと。
 
 ### 3.2 複数ファイル形式と言語サービス
 
@@ -242,9 +242,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: `FieldIR.number` と `connect-plan.ts`（今の `service-plan.ts`）の `f.number ?? i + 1`（ARCH-1 の本体）。Web の分割ダイアログを `applySplitToYaml` に、CLI を `collectModelSources` に。
 
-**wave 3**: `symbols.ts` が宣言と参照の索引を作り、`symbol-service.ts` がそれをソースの位置に置く。名前の変更・定義・ホバー・参照を両形式で同じ関数にし、同名の宣言があっても選んだ方だけを変える（SPLIT-2、15、CORE-9。手順 18、[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。`.proto`・`.domain`・`.flow` の構文解析器は構文エラーのあとも続け、読めた宣言を残す。1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断と状態機械の検査が消えない（SPLIT-12。手順 19）。
+**wave 3**: `symbols.ts` が宣言と参照の索引を作り、`symbol-service.ts` がそれをソースの位置に置く。名前の変更・定義・ホバー・参照を両形式で同じ関数にし、同名の宣言があっても選んだ方だけを変える（SPLIT-2、15、CORE-9。手順 18、[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。`.proto`・`.domain`・`.flow` の構文解析器は構文エラーのあとも続け、読めた宣言を残す。1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断と状態機械の検査が消えない（SPLIT-12。手順 19）。フィールド・Enum の値・Use case とそのコマンドも参照をたどって名前を変え、短い書き方（`new { id }`、`fields: [status]`）も両方向で保つ。複数ファイル形式の補完も索引の宣言を出し、別に書いた `splitSymbols` は消した（手順 18）。
 
-**残り**: フィールド・Enum の値・Use case の名前の変更（手順 18 で外した。別の担当が作業中）。`reserved` の範囲。ARCH-8。
+**残り**: `reserved` の範囲。書いた `.proto` を `generated/proto` にそのまま写すこと（ARCH-8。§4.1 の (c)）。
 
 ### 3.3 ディスカバリーボード
 
@@ -265,9 +265,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: サーバーの `ai.ts` を `readProposalAnswer` に。`/assist/propose` の応答に `scope`、Web は差分の上に出す。ワークショップの判定にモデルを渡す（DISC-18）。パレットを `STICKY_KINDS` から。
 
-**wave 3**: ボードは `BoardOp[]` を `POST /boards/:id/ops` に送って保存する。サーバーが今のボードに当て、投票とコメントの作者をセッションのユーザーで刻む。409 とボードのマージ（`boardMerge.ts`）、ボード全体の `PUT`、`board-authorship.ts` はなくなった（手順 24、[ADR 0030](adr/0030-board-saves-as-operations.md)）。保存の形（ボードの JSON）は変えていない。`boardToModel` は `planFromBoard` と `planToEdits` の合成になり、112 のボードとモデルの組で出力が同じ（DISC-15。手順 25）。インラインの Use case の提案も `useCaseSkeleton` から作る。
+**wave 3**: ボードは `BoardOp[]` を `POST /boards/:id/ops` に送って保存する。サーバーが今のボードに当て、投票とコメントの作者をセッションのユーザーで刻む。409 とボードのマージ（`boardMerge.ts`）、ボード全体の `PUT`、`board-authorship.ts` はなくなった（手順 24、[ADR 0030](adr/0030-board-saves-as-operations.md)）。保存の形（ボードの JSON）は変えていない。`boardToModel` は `planFromBoard` と `planToEdits` の合成になり、112 のボードとモデルの組で出力が同じ（DISC-15。手順 25）。インラインの Use case の提案も `useCaseSkeleton` から作る。ボード・ワークショップ・draw.io・同期・assist・facilitator は `@ddd/board` に移った（手順 22）。
 
-**残り**: `boardToSvg` の移動。`@ddd/board` への分割（手順 22）。
+**残り**: `boardToSvg` は `@ddd/board` の中でも `workshop.ts` にあり、描画のモジュール（`board-render.ts`）に分けていない。
 
 ### 3.4 形式検証
 
@@ -288,9 +288,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: TS の長さが直ったので、エンコーダの過大近似と Lean の `length()` の除外を戻す。両生成で Decimal の 0 割りを ConstraintViolation に。検査器で、エンティティと VO の `construct` を含まない `check_on` をエラーに。サーバーから `verifyModel` に締め切りを渡す。
 
-**wave 3**: `operationPlan` と `SEMANTICS` を core に置き、両生成・両プロパティテスト・Z3・Lean・証明の前提の文がそれを読む。`declaredErrors` はなくなった（ARCH-5、VER-18。手順 20、[ADR 0032](adr/0032-operation-plan-and-semantics.md)）。証明済みの結果ごとに生成 TS へ fast-check をかける差分テスト（`differential.test.ts`、7 モデルで 22 件。VER-17）。証明の結果を `version_artifacts` に保存し、モデルの本文のハッシュでも引く（手順 23、[ADR 0034](adr/0034-stored-proofs.md)）。証明の報告に `@ddd/verify` の版を刻み、報告が変わったのに版が同じならテストが落ちる。Lean と `--prove` は実験的（[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
+**wave 3**: `operationPlan` と `SEMANTICS` を core に置き、両生成・両プロパティテスト・Z3・Lean・証明の前提の文がそれを読む。`declaredErrors` はなくなった（ARCH-5、VER-18。手順 20、[ADR 0032](adr/0032-operation-plan-and-semantics.md)）。証明済みの結果ごとに生成 TS へ fast-check をかける差分テスト（`differential.test.ts`、7 モデルで 22 件。VER-17）。証明の結果を `version_artifacts` に保存し、モデルの本文のハッシュでも引く（手順 23、[ADR 0034](adr/0034-stored-proofs.md)）。証明の報告に `@ddd/verify` の版を刻み、報告が変わったのに版が同じならテストが落ちる。Lean と `--prove` は実験的（[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。Z3 と Lean が `max_digits`（Pydantic と同じ数え方。`SEMANTICS` の `maxDigitsRule`）と `pattern` を符号化する。どちらも制約の種類を網羅して分岐するので、新しい種類は書くまでコンパイルできない（`@ddd/verify` 0.1.2）。Integer は両生成と証明で ±(2^53−1)（`SEMANTICS.integer`。0.1.3、§4.6）。差分テストの数は ±10^9・±10^15 と桁の境目まで届く。
 
-**残り**: Z3 が `max_digits` を見ない経路の健全性の修正（別の担当が作業中）。Lean のサンドボックスと定理ごとのファイル（VER-8 の 2・3）。式の強弱の判定。
+**残り**: Lean のサンドボックスと定理ごとのファイル（VER-8 の 2・3）。式の強弱の判定。
 
 ### 3.5 Python 生成
 
@@ -313,9 +313,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: 両生成器で同じ補助関数を共有モジュールへ（GP-19、TS-10 の第 1 段）。Python の `TenantMismatch` を `Exception` に。
 
-**wave 3**: Python のランタイムを repo の本物の `.py`（`packages/generator/src/python/templates/`）にし、出力はバイト単位で同じ。`bun run check` が ruff と mypy `--strict` をかける（GP-16。手順 29）。テストとクエリのテストの計画をデータにして両ターゲットで共有した（`test-plan.ts`、`docs.ts`。GP-19、TS-10。手順 16）。Python の Connect が TS と同じく、public の rpc を認証せず、資格情報やテナントのない principal の rpc を本文の前に断る（手順 28、[ADR 0033](adr/0033-service-plan.md)。生成器 0.3.1）。
+**wave 3**: Python のランタイムを repo の本物の `.py`（`packages/generator/src/python/templates/`）にし、出力はバイト単位で同じ。`bun run check` が ruff と mypy `--strict` をかける（GP-16。手順 29）。テストとクエリのテストの計画をデータにして両ターゲットで共有した（`test-plan.ts`、`docs.ts`。GP-19、TS-10。手順 16）。Python の Connect が TS と同じく、public の rpc を認証せず、資格情報やテナントのない principal の rpc を本文の前に断る（手順 28、[ADR 0033](adr/0033-service-plan.md)。生成器 0.3.1）。IP と全体の rate limit は認証の前に、principal とテナントの rate limit は認証のあとに数える（`ServicePlan` の順。生成器 0.3.3）。Connect の解読器は壊れた入力をすべて `ConnectInputError` にする。Integer は `±(2^53−1)` の範囲を検査するランタイムの `Integer` 型（生成器 0.3.2、§4.6）。
 
-**残り**: Python の Connect で、IP と全体の rate limit を認証の前に数える（`ServicePlan` の順。今は認証のあとに 1 回まとめて当てる）。GP-17。GP-11 の残り（DSL の `verified_by`、テナント内で 403 と 404 が存在を漏らす件。§4.6）。Python の REST 層は既定で作らない（§4.6）。
+**残り**: GP-17。GP-11 の残り（DSL の `verified_by`、テナント内で 403 と 404 が存在を漏らす件。§4.6）。Python の REST 層は既定で作らない（§4.6）。
 
 ### 3.6 TypeScript 生成
 
@@ -333,9 +333,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: テスト 3 件の更新（`queries.test.ts:185`、`connect.test.ts:35`・`:62`）。`GENERATOR_NAME`/`VERSION` を `output.ts` へ。メモリ内のテナントのリポジトリを `(tenant, id)` で引く。共有の補助モジュール。
 
-**wave 3**: `generationFeatures(model, target)` が HTTP API・JWT を決め、`ServicePlan` が手続きの認証・rate limit・エラーの状態を持つ。TS の出力はバイト単位で同じ（手順 15・28）。テストの計画を Python と共有（TS-10。手順 16）。TS-9 は `format.ts` のままを既定にした（§4.3）。
+**wave 3**: `generationFeatures(model, target)` が HTTP API・JWT を決め、`ServicePlan` が手続きの認証・rate limit・エラーの状態を持つ。TS の出力はバイト単位で同じ（手順 15・28）。テストの計画を Python と共有（TS-10。手順 16）。TS-9 は `format.ts` のままを既定にした（§4.3）。ランタイムの `max_digits` を Pydantic と同じ数え方にした（`fitsMaxDigits`。生成器 0.3.2）。`planQuery` と `QueryPlan` は core から生成器（`query-plan.ts`）に移った（手順 22）。
 
-**残り**: TS-9 を Prettier に替えるかどうか（持ち主の判断）。
+**残り**: TS-9 を Prettier に替えるかどうか（持ち主の判断）。両ターゲットでほぼ同じだが少し違う出力器の共有（手順 16 の残り）。
 
 ### 3.7 サーバーと CLI
 
@@ -354,7 +354,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: エラーの本文の `code`（16 の値）。`GET /api/projects/:id/files?version=n`（生成するパスだけ）。`/assist/propose` の `scope`。`verifyModel` へ締め切りを渡す。CSP から Google Fonts を外す。
 
-**wave 3**: `jobs.ts`（鍵つきの single-flight、並行数と待ちの上限、締め切り。AI の呼び出しの制限もここ）と `version_artifacts`（`generates` と `proof`）。`model_versions.generates` 列はこの表に移った（手順 23）。`/layout` と `layouts` 表を消し、マイグレーションで位置をアーキテクチャのレイアウトの `domain` 段に移した（手順 27）。ボード全体の `PUT` を消した（手順 24）。CLI のヘルプが `--lean`/`--prove` を実験的と書く（手順 31）。
+**wave 3**: `jobs.ts`（鍵つきの single-flight、並行数と待ちの上限、締め切り。AI の呼び出しの制限もここ）と `version_artifacts`（`generates` と `proof`）。`model_versions.generates` 列はこの表に移った（手順 23）。`/layout` と `layouts` 表を消し、マイグレーションで位置をアーキテクチャのレイアウトの `domain` 段に移した（手順 27）。ボード全体の `PUT` を消した（手順 24）。CLI のヘルプが `--lean`/`--prove` を実験的と書く（手順 31）。`bun run check` が `scripts/consumers.ts --check` で、共有のモジュールを使うパッケージの群を確かめる（手順 22）。
 
 **残り**: インライン予測用の小さいプロンプト（SC-24。受け入れ率を実際の利用者で測る必要がある）。Claude Code に OS・シェル・作業ディレクトリが渡る件（SC-1 で消せなかった。消すスイッチは OAuth のサインインも止める）。
 
@@ -375,9 +375,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: ログインの入力で `@`・`+`・100 文字。証明の 429 `busy` と `timeout` の表示。他人の投票を変えた保存の 403。エラーコードを `ApiError` に載せる（WEB-14。1 つのコードが複数の文言を持つため `MESSAGE_JA` は残した）。アーキテクチャ図が `files` を使う。401 のあと別のユーザーがサインインしたら保留中のストアを捨てる。
 
-**wave 3**: 「図」タブをなくし、ドメイン図をアーキテクチャ タブの「ドメイン」段にした。位置はアーキテクチャのレイアウトの 1 つの保存先（ARCH-9。手順 27、[ADR 0031](adr/0031-domain-diagram-as-architecture-level.md)）。ボードは操作で保存し、マージのダイアログが消えた（手順 24）。保存中の編集は保存されたボードの上にやり直す（`DocSync.rebase`）。「新しいボードとして読み込む」のあと、一覧より新しいボードを取り直してから「メイン」に戻る。
+**wave 3**: 「図」タブをなくし、ドメイン図をアーキテクチャ タブの「ドメイン」段にした。位置はアーキテクチャのレイアウトの 1 つの保存先（ARCH-9。手順 27、[ADR 0031](adr/0031-domain-diagram-as-architecture-level.md)）。ボードは操作で保存し、マージのダイアログが消えた（手順 24）。保存中の編集は保存されたボードの上にやり直す（`DocSync.rebase`）。「新しいボードとして読み込む」のあと、一覧より新しいボードを取り直してから「メイン」に戻る。Inspector は Use case の手順を `.flow` の印字器で表示し（D7。手順 14）、Use case・フィールド・Enum の値の名前を参照ごと変えられる（手順 18）。ボードとレビューは `@ddd/board`・`@ddd/review` から読み、遅延読み込みのページは 66〜254 kB 小さくなった（§4.6）。
 
-**残り**: Inspector の手順を `.flow` の印字器で表示する（D7。別の担当が作業中）。ファイルの対応表（§4.1）。
+**残り**: ファイルの対応表（§4.1 で複数ファイル形式を選んだときだけ）。
 
 ## 4. 決めてほしいこと
 
