@@ -331,7 +331,7 @@ def _timestamp_parts(value: str) -> _Instant:
 
 
 def _timestamp_text(seconds: int, nanos: int) -> str:
-    base = datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    base = datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None).isoformat()
     if nanos == 0:
         return f"{base}Z"
     digits = str(nanos).rjust(9, "0").rstrip("0")
@@ -381,10 +381,26 @@ def encode_message(
     return bytes(out)
 
 
+# google.protobuf.Timestamp: 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z.
+_MIN_SECONDS = -62135596800
+_MAX_SECONDS = 253402300799
+# The nesting limit of the protobuf runtimes.
+_MAX_DEPTH = 100
+_WIRE_TYPE: dict[str, int] = {
+    "int64": 0,
+    "bool": 0,
+    "enum": 0,
+    "string": 2,
+    "timestamp": 2,
+    "message": 2,
+}
+
+
 class _Reader:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, depth: int) -> None:
         self.data = data
         self.pos = 0
+        self.depth = depth
 
     @property
     def done(self) -> bool:
@@ -392,33 +408,37 @@ class _Reader:
 
     def varint(self) -> int:
         result = 0
-        for shift in range(0, 70, 7):
+        for shift in range(0, 64, 7):
             if self.pos >= len(self.data):
                 raise ConnectInputError("Truncated message")
             b = self.data[self.pos]
             self.pos += 1
+            if shift == 63 and b > 1:
+                break
             result |= (b & 0x7F) << shift
             if not b & 0x80:
                 return result
         raise ConnectInputError("Invalid varint")
 
-    def chunk(self) -> bytes:
-        length = self.varint()
+    def take(self, length: int) -> bytes:
         if self.pos + length > len(self.data):
             raise ConnectInputError("Truncated message")
         out = self.data[self.pos : self.pos + length]
         self.pos += length
         return out
 
+    def chunk(self) -> bytes:
+        return self.take(self.varint())
+
     def skip(self, wire_type: int) -> None:
         if wire_type == 0:
             self.varint()
         elif wire_type == 1:
-            self.pos += 8
+            self.take(8)
         elif wire_type == 2:
             self.chunk()
         elif wire_type == 5:
-            self.pos += 4
+            self.take(4)
         else:
             raise ConnectInputError(f"Unsupported wire type {wire_type}")
 
@@ -429,7 +449,10 @@ def _signed64(n: int) -> int:
 
 def _decode_scalar(messages: Messages, type_: Type, r: _Reader) -> object:
     if type_.t == "string":
-        return r.chunk().decode()
+        try:
+            return r.chunk().decode()
+        except UnicodeDecodeError as error:
+            raise ConnectInputError("Invalid UTF-8 in a string field") from error
     if type_.t == "int64":
         return str(_signed64(r.varint()))
     if type_.t == "bool":
@@ -438,17 +461,36 @@ def _decode_scalar(messages: Messages, type_: Type, r: _Reader) -> object:
         n = r.varint()
         return type_.values[n - 1][0] if 1 <= n <= len(type_.values) else n
     if type_.t == "timestamp":
-        t = decode_message(messages, _TIMESTAMP_FIELDS, r.chunk())
-        return _timestamp_text(int(str(t.get("seconds", "0"))), int(str(t.get("nanos", "0"))))
+        t = _decode(messages, _TIMESTAMP_FIELDS, r.chunk(), r.depth + 1)
+        seconds, nanos = int(str(t.get("seconds", "0"))), int(str(t.get("nanos", "0")))
+        if not (_MIN_SECONDS <= seconds <= _MAX_SECONDS and 0 <= nanos <= 999_999_999):
+            raise ConnectInputError("Timestamp out of range")
+        return _timestamp_text(seconds, nanos)
     if type_.t == "message":
-        return decode_message(messages, _fields(messages, type_.name), r.chunk())
+        return _decode(messages, _fields(messages, type_.name), r.chunk(), r.depth + 1)
     raise ConnectInputError("Nested repeated fields are not supported")
 
 
+def _expect_wire_type(type_: Type, wire_type: int) -> None:
+    if _WIRE_TYPE.get(type_.t) != wire_type:
+        raise ConnectInputError(f"Wire type {wire_type} does not match the field")
+
+
 def decode_message(messages: Messages, fields: Iterable[Field], data: bytes) -> dict[str, object]:
-    """A message in the protobuf wire format as protobuf JSON values (unknown fields skipped)."""
+    """A message in the protobuf wire format as protobuf JSON values (unknown fields skipped).
+
+    Raises ConnectInputError for any bytes that are not the message.
+    """
+    return _decode(messages, fields, data, 0)
+
+
+def _decode(
+    messages: Messages, fields: Iterable[Field], data: bytes, depth: int
+) -> dict[str, object]:
+    if depth > _MAX_DEPTH:
+        raise ConnectInputError("The message is nested too deeply")
     by_number = {field.no: field for field in fields}
-    r = _Reader(data)
+    r = _Reader(data, depth)
     out: dict[str, object] = {}
     while not r.done:
         key = r.varint()
@@ -462,13 +504,15 @@ def decode_message(messages: Messages, fields: Iterable[Field], data: bytes) -> 
             existing = out.get(field.json)
             items: list[object] = existing if isinstance(existing, list) else []
             if wire_type == 2 and item.t in _PACKABLE:
-                packed = _Reader(r.chunk())
+                packed = _Reader(r.chunk(), depth)
                 while not packed.done:
                     items.append(_decode_scalar(messages, item, packed))
             else:
+                _expect_wire_type(item, wire_type)
                 items.append(_decode_scalar(messages, item, r))
             out[field.json] = items
         else:
+            _expect_wire_type(field.type, wire_type)
             out[field.json] = _decode_scalar(messages, field.type, r)
     return out
 
