@@ -13,19 +13,17 @@ import type { GotoRequest } from "../components/YamlEditor.tsx";
 import { buildOutline, flatten } from "../lib/outline.ts";
 import { renameAddsError } from "../lib/renameCheck.ts";
 import { BoardTabs } from "../components/board/BoardTabs.tsx";
-import { projectSession, type Positions } from "../lib/projectSession.ts";
+import { projectSession } from "../lib/projectSession.ts";
 import type { SaveOutcome } from "../lib/sync.ts";
 import { useSync } from "../lib/useSync.ts";
 import { TutorialCoach } from "../components/TutorialCoach.tsx";
 import { tutorialStore } from "../lib/tutorial.ts";
 import { Modal } from "../components/Modal.tsx";
-
-const NO_POSITIONS: Positions = {};
+import type { DiagramLevel } from "../components/ArchitectureView.tsx";
 
 // Each tab's heavy view (CodeMirror, React Flow, the generators' preview) loads when the tab is first opened.
 const ArchitectureView = lazy(() => import("../components/ArchitectureView.tsx").then((m) => ({ default: m.ArchitectureView })));
 const BoardView = lazy(() => import("../components/board/BoardView.tsx").then((m) => ({ default: m.BoardView })));
-const DiagramView = lazy(() => import("../components/DiagramView.tsx").then((m) => ({ default: m.DiagramView })));
 const HistoryView = lazy(() => import("../components/HistoryView.tsx").then((m) => ({ default: m.HistoryView })));
 const PreviewView = lazy(() => import("../components/PreviewView.tsx").then((m) => ({ default: m.PreviewView })));
 const ProposeDialog = lazy(() => import("../components/ProposeDialog.tsx").then((m) => ({ default: m.ProposeDialog })));
@@ -38,7 +36,6 @@ const loadingView = <div className="view muted">読み込み中…</div>;
 const TABS = [
   { id: "discovery", label: "ディスカバリー", layout: "board", fill: true },
   { id: "model", label: "モデル (YAML)", layout: "inspector", fill: true },
-  { id: "diagram", label: "図", layout: "inspector", fill: true, usesAnalysis: true },
   { id: "architecture", label: "アーキテクチャ", layout: "board", fill: true, usesAnalysis: true },
   { id: "rules", label: "ルール", layout: "inspector", usesAnalysis: true },
   { id: "scenarios", label: "シナリオ", layout: "inspector", usesAnalysis: true },
@@ -52,16 +49,25 @@ type Tab = TabSpec["id"];
 export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: string; tab?: string; onLogout: () => void }) {
   const session = useMemo(() => projectSession(id), [id]);
   const modelSync = useSync(session.model);
-  const layoutSync = useSync(session.layout);
   const [defaultTab, setDefaultTab] = useState<Tab>("model");
-  const spec: TabSpec = TABS.find((t) => t.id === tabParam) ?? TABS.find((t) => t.id === defaultTab)!;
+  // The former 図 tab is the architecture tab's domain level.
+  const spec: TabSpec = TABS.find((t) => t.id === (tabParam === "diagram" ? "architecture" : tabParam)) ?? TABS.find((t) => t.id === defaultTab)!;
   const tab: Tab = spec.id;
+  const [archLevel, setArchLevel] = useState<DiagramLevel>(() => (tabParam === "diagram" ? "domain" : rememberedLevel(id)));
+  const chooseArchLevel = useCallback(
+    (level: DiagramLevel) => {
+      setArchLevel(level);
+      rememberLevel(id, level);
+    },
+    [id],
+  );
+  // The domain level selects outline elements, so it has the inspector.
+  const layout = tab === "architecture" && archLevel === "domain" ? "inspector" : spec.layout;
   const [project, setProject] = useState<{ name: string; workspace_id: string }>();
   const [role, setRole] = useState<Role>("viewer");
   const base = modelSync.base;
   const saved = useMemo(() => base && { version: base.version, yaml: base.value }, [base]);
   const text = modelSync.local ?? "";
-  const positions = layoutSync.local ?? NO_POSITIONS;
   const [selectedId, setSelectedId] = useState<string>();
   const [goto, setGoto] = useState<GotoRequest>();
   const [message, setMessage] = useState("");
@@ -155,10 +161,6 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
     const parsed = validateModelText(firstYaml).model;
     if (parsed && parsed.contexts.every((c) => c.aggregates.length === 0 && c.useCases.length === 0)) setDefaultTab("discovery");
   }, [firstYaml]);
-
-  useEffect(() => {
-    if (layoutSync.error) setStatus(`図の配置を保存できませんでした: ${layoutSync.error.message}`);
-  }, [layoutSync.error]);
 
   // Validation runs in the browser with the same core library as the CLI and server.
   const deferred = useDeferredValue(text);
@@ -259,8 +261,6 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
     };
   }, [save, dirty]);
 
-  const onMove = useCallback((nodeId: string, p: { x: number; y: number }) => session.layout.edit((prev) => ({ ...prev, [nodeId]: p })), [session]);
-
   if (loadError) {
     return (
       <>
@@ -283,7 +283,7 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
       </>
     );
   }
-  if (!saved || !project || (!layoutSync.base && !layoutSync.loadError)) return <div className="page muted">読み込み中…</div>;
+  if (!saved || !project) return <div className="page muted">読み込み中…</div>;
 
   return (
     <>
@@ -316,7 +316,7 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
           YAMLをエクスポート
         </a>
       </TopBar>
-      <div className={`workbench${spec.layout === "full" ? " no-inspector" : ""}${spec.layout === "board" ? " is-board" : ""}`}>
+      <div className={`workbench${layout === "full" ? " no-inspector" : ""}${layout === "board" ? " is-board" : ""}`}>
         <Outline nodes={outline} selected={selectedId} onSelect={(n) => {
           setSelectedId(n.id);
           if (tab === "model") gotoPath(n.path);
@@ -473,17 +473,19 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
                   )}
                 </div>
               )}
-              {tab === "diagram" && model && (
-                <DiagramView model={model} analysis={result.analysis} diagnostics={diagnostics} positions={positions} canEdit={canEdit} selectedId={selectedId} onSelect={setSelectedId} onMove={onMove} />
-              )}
               {tab === "architecture" && model && (
                 <ArchitectureView
                   projectId={id}
                   model={model}
                   analysis={result.analysis}
+                  diagnostics={diagnostics}
                   text={text}
                   canEdit={canEdit}
                   savedVersion={saved.version}
+                  level={archLevel}
+                  onLevel={chooseArchLevel}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
                   onApply={applyYaml}
                   onGoto={gotoPath}
                   onOpenFile={(path) => {
@@ -554,7 +556,7 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
             )}
           </footer>
         </section>
-        {spec.layout === "inspector" && (
+        {layout === "inspector" && (
           <Inspector node={selected} model={model} analysis={result.analysis} rules={rules} diagnostics={diagnostics} canEdit={canEdit} onEdit={onEdit} onGoto={gotoPath} onSelectId={setSelectedId} onPropose={(context, aggregate, kind) => setPropose({ context, aggregate, kind })} />
         )}
       </div>
@@ -630,4 +632,23 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
       )}
     </>
   );
+}
+
+const levelKey = (projectId: string) => `ddd.arch.level.${projectId}`;
+
+/** The architecture level last shown for a project in this tab of the browser. */
+function rememberedLevel(projectId: string): DiagramLevel {
+  try {
+    return (sessionStorage.getItem(levelKey(projectId)) as DiagramLevel | null) ?? "system";
+  } catch {
+    return "system";
+  }
+}
+
+function rememberLevel(projectId: string, level: DiagramLevel): void {
+  try {
+    sessionStorage.setItem(levelKey(projectId), level);
+  } catch {
+    // Private mode: the level is not remembered.
+  }
 }

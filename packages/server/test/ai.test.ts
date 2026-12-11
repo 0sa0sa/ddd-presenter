@@ -4,7 +4,8 @@ import { validateModelText } from "@ddd/core";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { configFromEnv } from "../src/config.ts";
-import { AiBusyError, assistantsFrom, assistantWith, apiCompleter, claudeCodeCompleter, codexCompleter, limiter, type ModelAssistant, type Runner } from "../src/ai.ts";
+import { assistantsFrom, assistantWith, apiCompleter, claudeCodeCompleter, codexCompleter, type ModelAssistant, type Runner } from "../src/ai.ts";
+import { BusyError, limiter } from "../src/jobs.ts";
 import { writeFileSync } from "node:fs";
 import { createApp } from "../src/app.ts";
 import { openDatabase } from "../src/db.ts";
@@ -338,7 +339,7 @@ describe("AI facilitator: permissions, malformed input and failures", () => {
     fake.facilitateError = new Error("claude exited with 1: secret detail");
     const failed = await s.json("POST", path, { board });
     expect(failed).toEqual({ status: 200, body: { turn: null, message: "AI の応答を取得できませんでした" } });
-    fake.facilitateError = new AiBusyError();
+    fake.facilitateError = new BusyError();
     expect((await s.json("POST", path, { board })).status).toBe(429);
   });
 

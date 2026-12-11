@@ -114,8 +114,6 @@ function fakeServer(init: { model?: string; board?: Board } = {}) {
       return { version: v, board: value };
     },
     boards: async () => ({ boards: [...boards.keys()].map((id) => ({ id, name: id, version: 1, stickies: 0, updated_at: null, updated_by: null })) }),
-    layout: async () => ({ positions: {} }),
-    saveLayout: async () => ({}),
     architectureLayout: async () => ({ levels: {} }),
     saveArchitectureLayout: async (_id, _level, positions, base) => ({ version: base + 1, positions }),
   };
@@ -549,5 +547,33 @@ describe("another user signs in on the same page", () => {
     } finally {
       setCurrentUser(undefined);
     }
+  });
+});
+
+describe("domain diagram layout", () => {
+  test("is the architecture layout's domain level: loaded from it, saved to it, and on a 409 nodes placed by someone else are kept", async () => {
+    const server = fakeServer();
+    const stored = { version: 2, positions: { "Ordering/Order": { x: 1, y: 1 } } as Record<string, { x: number; y: number }> };
+    const saves: string[] = [];
+    server.api.architectureLayout = async () => ({ levels: { domain: stored, system: { version: 1, positions: { other: { x: 9, y: 9 } } } } });
+    server.api.saveArchitectureLayout = async (_id, level, positions, base) => {
+      saves.push(`${level} base=${base}`);
+      if (base !== stored.version) throw new ApiError(409, "The layout was changed by someone else", { current_version: stored.version, positions: stored.positions });
+      Object.assign(stored, { version: stored.version + 1, positions });
+      return { version: stored.version, positions };
+    };
+    const clock = new Clock();
+    const session = new ProjectSession("p", { user: "alice", api: server.api, timers: clock, storage: new MemoryStorage() });
+    const domain = session.archLayout("domain");
+    domain.subscribe(() => undefined);
+    await clock.advance(0);
+    expect(domain.get().local).toEqual({ "Ordering/Order": { x: 1, y: 1 } });
+    Object.assign(stored, { version: 3, positions: { ...stored.positions, "Ordering/Line": { x: 7, y: 7 } } });
+    domain.edit((p) => ({ ...p, "Ordering/Order": { x: 100, y: 50 } }));
+    await clock.advance(400);
+    await clock.advance(0);
+    expect(saves).toEqual(["domain base=2", "domain base=3"]);
+    expect(stored.positions).toEqual({ "Ordering/Order": { x: 100, y: 50 }, "Ordering/Line": { x: 7, y: 7 } });
+    expect(domain.get()).toMatchObject({ dirty: false, base: { version: 4 } });
   });
 });

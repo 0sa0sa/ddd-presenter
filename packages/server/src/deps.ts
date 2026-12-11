@@ -4,6 +4,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { type ModelAssistant, PROVIDER_LABEL, type ProviderId } from "./ai.ts";
 import type { AppOptions } from "./app.ts";
+import { modelHash, versionArtifacts } from "./artifacts.ts";
 import { newId, now, type Role, ROLE_RANK } from "./db.ts";
 import { fail, MAX_BOARD_CONNECTORS, MAX_BOARD_FRAMES, MAX_BOARD_ITEMS, MAX_MODEL_BYTES, type Env } from "./http.ts";
 import { TokenBucket } from "./security.ts";
@@ -63,17 +64,12 @@ export function createDeps(db: Database, options: AppOptions) {
     return row!.yaml;
   };
 
+  const artifacts = versionArtifacts(db);
+
   /** `valid`: the version passed validation, so it may generate (confirmed the first time it is generated). */
   const insertVersion = (projectId: string, version: number, yaml: string, message: string, authorId: string, valid: boolean) => {
-    db.query("INSERT INTO model_versions (project_id, version, yaml, message, author_id, created_at, generates) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
-      projectId,
-      version,
-      yaml,
-      message,
-      authorId,
-      now(),
-      valid ? null : 0,
-    );
+    db.query("INSERT INTO model_versions (project_id, version, yaml, message, author_id, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(projectId, version, yaml, message, authorId, now());
+    if (!valid) artifacts.put(projectId, version, "generates", modelHash(yaml), { ok: false, json: null });
   };
 
   /** Validation that never throws: a crash in the validator becomes an error diagnostic. */
@@ -171,6 +167,7 @@ export function createDeps(db: Database, options: AppOptions) {
     loadProject,
     latestVersion,
     versionYaml,
+    artifacts,
     insertVersion,
     validate,
     checkModelSize,

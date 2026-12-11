@@ -12,7 +12,7 @@ import { clearDraft, readDraft, writeDraft, type ModelDraft } from "./drafts.ts"
 import { DocSync, type Timers } from "./sync.ts";
 
 export type Positions = Record<string, { x: number; y: number }>;
-export type Api = Pick<typeof realApi, "model" | "saveModel" | "board" | "saveBoard" | "boards" | "layout" | "saveLayout" | "architectureLayout" | "saveArchitectureLayout">;
+export type Api = Pick<typeof realApi, "model" | "saveModel" | "board" | "saveBoard" | "boards" | "architectureLayout" | "saveArchitectureLayout">;
 
 export interface BoardMergeNote {
   conflicts: MergeConflict[];
@@ -37,8 +37,6 @@ const visible = () => typeof document === "undefined" || document.visibilityStat
 
 export class ProjectSession {
   readonly model: ModelSync;
-  /** Positions on the model diagram (the server keeps no version for them: last write wins). */
-  readonly layout: LayoutSync;
   private readonly boards = new Map<string, BoardSync>();
   private readonly arch = new Map<string, LayoutSync>();
   private archLevels?: Promise<Awaited<ReturnType<Api["architectureLayout"]>>["levels"]>;
@@ -67,15 +65,6 @@ export class ProjectSession {
       },
       save: (yaml, base, message) => api.saveModel(id, yaml, base, message ?? ""),
       theirs: (body) => String(body.yaml),
-      timers,
-    });
-    this.layout = new DocSync<Positions>({
-      load: async () => ({ version: 0, value: (await api.layout(id)).positions }),
-      save: async (positions, base) => {
-        await api.saveLayout(id, positions);
-        return { version: base + 1 };
-      },
-      autosave: 400,
       timers,
     });
     this.flushDraft = this.keepDrafts(options.storage ?? (typeof localStorage === "undefined" ? undefined : localStorage));
@@ -139,7 +128,7 @@ export class ProjectSession {
   close(): void {
     this.flushDraft();
     this.stopDrafts();
-    for (const s of [this.model, this.layout, ...this.boards.values(), ...this.arch.values()]) s.close();
+    for (const s of [this.model, ...this.boards.values(), ...this.arch.values()]) s.close();
   }
 
   board(boardId: string): BoardSync {
@@ -169,7 +158,7 @@ export class ProjectSession {
     return s;
   }
 
-  /** Positions on one level of the architecture diagram; someone else's positions are kept for nodes we did not place. */
+  /** Positions on one level of the architecture diagram (`domain` is the domain diagram); someone else's positions are kept for nodes we did not place. */
   archLayout(level: string): LayoutSync {
     let s = this.arch.get(level);
     if (!s) {

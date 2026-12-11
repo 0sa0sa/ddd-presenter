@@ -18,6 +18,7 @@ import {
   type ArchLevel,
   type ArchRelation,
   type ArchView,
+  type Architecture,
   type Diagnostic,
   type ModelIR,
   type Path,
@@ -53,6 +54,7 @@ import { copyText, downloadBlob, downloadSvgAsPng, safeFileName } from "../lib/d
 import { projectSession } from "../lib/projectSession.ts";
 import { Modal as Dialog } from "./Modal.tsx";
 import { useSync } from "../lib/useSync.ts";
+import { DiagramView } from "./DiagramView.tsx";
 
 const KIND_JA: Record<ArchKind, string> = {
   person: "利用者",
@@ -122,45 +124,110 @@ const levelLabel = (level: ArchLevel) => (level === "system" ? "システム全�
 type Selection = { type: "node"; id: string } | { type: "edge"; id: string } | undefined;
 type Dialog = "context" | "settings" | "external" | "relationship" | undefined;
 
-export function ArchitectureView({
+/** The levels of the architecture tab: the C4-style levels, and `domain`, the whole model's aggregates, value objects and events. */
+export type DiagramLevel = ArchLevel | "domain";
+
+interface Props {
+  projectId: string;
+  model: ModelIR;
+  analysis?: Analysis;
+  diagnostics: Diagnostic[];
+  text: string;
+  canEdit: boolean;
+  savedVersion: number;
+  level: DiagramLevel;
+  onLevel: (level: DiagramLevel) => void;
+  /** The element selected in the outline and shown in the inspector (domain level). */
+  selectedId?: string;
+  onSelect: (id: string) => void;
+  onApply: (text: string, message: string) => void;
+  onGoto: (path: Path) => void;
+  onOpenFile: (path: string) => void;
+  onStatus: (message: string) => void;
+}
+
+export function ArchitectureView(props: Props) {
+  const { model, analysis } = props;
+  const arch = useMemo(() => deriveArchitecture(model, analysis, { lang: "ja" }), [model, analysis]);
+  return props.level === "domain" ? <DomainLevel {...props} arch={arch} /> : <C4Level {...props} level={props.level} arch={arch} />;
+}
+
+function LevelPicker({ arch, level, onLevel }: { arch: Architecture; level: DiagramLevel; onLevel: (level: DiagramLevel) => void }) {
+  return (
+    <div className="segmented" role="group" aria-label="表示するレベル">
+      <button aria-pressed={level === "system"} onClick={() => onLevel("system")}>
+        システム全体
+      </button>
+      <button aria-pressed={level === "containers"} onClick={() => onLevel("containers")}>
+        コンテナ
+      </button>
+      <select aria-label="コンテキストの中身" value={level.startsWith("context:") ? level : ""} onChange={(e) => e.target.value && onLevel(e.target.value as ArchLevel)}>
+        <option value="">コンテキストの中身…</option>
+        {arch.contexts.map((v) => (
+          <option key={v.level} value={v.level}>
+            {v.level.slice("context:".length)}
+          </option>
+        ))}
+      </select>
+      <button aria-pressed={level === "domain"} onClick={() => onLevel("domain")} title="集約・値オブジェクト・イベントとそのつながり（モデル全体）">
+        ドメイン
+      </button>
+    </div>
+  );
+}
+
+/** The domain diagram: positions are this level's layout, selection is the outline's (the inspector shows it). */
+function DomainLevel({ projectId, model, analysis, diagnostics, canEdit, selectedId, onSelect, onLevel, onStatus, arch }: Props & { arch: Architecture }) {
+  const layoutSync = projectSession(projectId).archLayout("domain");
+  const layout = useSync(layoutSync);
+  const placed = layout.local ?? NO_POINTS;
+  useEffect(() => {
+    if (layout.loadError) onStatus(`図の配置を読み込めませんでした: ${layout.loadError}`);
+    else if (layout.error) onStatus(`図の配置を保存できませんでした: ${layout.error.message}`);
+  }, [layout.loadError, layout.error, onStatus]);
+  const onMove = useCallback((id: string, p: Point) => layoutSync.edit((prev) => ({ ...prev, [id]: { x: Math.round(p.x), y: Math.round(p.y) } })), [layoutSync]);
+  return (
+    <div className="board">
+      <div className="board-toolbar" role="toolbar" aria-label="アーキテクチャ図の操作">
+        <LevelPicker arch={arch} level="domain" onLevel={onLevel} />
+        {canEdit && (
+          <>
+            <span className="toolbar-sep" aria-hidden />
+            <button className="quiet" disabled={!Object.keys(placed).length} onClick={() => layoutSync.edit({})} title="このレベルの手動配置を消して自動配置に戻します">
+              自動配置
+            </button>
+          </>
+        )}
+      </div>
+      <div className="arch-canvas">
+        {layout.base || layout.loadError ? (
+          <DiagramView model={model} analysis={analysis} diagnostics={diagnostics} positions={placed} canEdit={canEdit} selectedId={selectedId} onSelect={onSelect} onMove={onMove} />
+        ) : (
+          <p className="muted" style={{ padding: 16 }}>
+            読み込み中…
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function C4Level({
   projectId,
   model,
   analysis,
   text,
   canEdit,
   savedVersion,
+  level,
+  onLevel,
   onApply,
   onGoto,
   onOpenFile,
   onStatus,
-}: {
-  projectId: string;
-  model: ModelIR;
-  analysis?: Analysis;
-  text: string;
-  canEdit: boolean;
-  savedVersion: number;
-  onApply: (text: string, message: string) => void;
-  onGoto: (path: Path) => void;
-  onOpenFile: (path: string) => void;
-  onStatus: (message: string) => void;
-}) {
-  const arch = useMemo(() => deriveArchitecture(model, analysis, { lang: "ja" }), [model, analysis]);
-  const [level, setLevel] = useState<ArchLevel>(() => {
-    try {
-      return (sessionStorage.getItem(`ddd.arch.level.${projectId}`) as ArchLevel | null) ?? "system";
-    } catch {
-      return "system";
-    }
-  });
+  arch,
+}: Props & { level: ArchLevel; arch: Architecture }) {
   const view: ArchView = architectureView(arch, level) ?? arch.system;
-  useEffect(() => {
-    try {
-      sessionStorage.setItem(`ddd.arch.level.${projectId}`, view.level);
-    } catch {
-      // Private mode: the level is not remembered.
-    }
-  }, [projectId, view.level]);
 
   const layoutSync = projectSession(projectId).archLayout(view.level);
   const layout = useSync(layoutSync);
@@ -286,7 +353,7 @@ export function ArchitectureView({
   };
 
   const drill = (e: ArchElement | undefined) => {
-    if (e?.drill && e.drill !== view.level && architectureView(arch, e.drill)) setLevel(e.drill);
+    if (e?.drill && e.drill !== view.level && architectureView(arch, e.drill)) onLevel(e.drill);
   };
   drillRef.current = (nid: string) => drill(view.elements.find((e) => e.id === nid));
 
@@ -334,26 +401,7 @@ export function ArchitectureView({
   return (
     <div className="board arch">
       <div className="board-toolbar" role="toolbar" aria-label="アーキテクチャ図の操作">
-        <div className="segmented" role="group" aria-label="表示するレベル">
-          <button aria-pressed={view.level === "system"} onClick={() => setLevel("system")}>
-            システム全体
-          </button>
-          <button aria-pressed={view.level === "containers"} onClick={() => setLevel("containers")}>
-            コンテナ
-          </button>
-          <select
-            aria-label="コンテキストの中身"
-            value={view.level.startsWith("context:") ? view.level : ""}
-            onChange={(e) => e.target.value && setLevel(e.target.value as ArchLevel)}
-          >
-            <option value="">コンテキストの中身…</option>
-            {arch.contexts.map((v) => (
-              <option key={v.level} value={v.level}>
-                {v.level.slice("context:".length)}
-              </option>
-            ))}
-          </select>
-        </div>
+        <LevelPicker arch={arch} level={view.level} onLevel={onLevel} />
         <span className="toolbar-sep" aria-hidden />
         {canEdit && (
           <>
@@ -397,13 +445,13 @@ export function ArchitectureView({
         </details>
       </div>
       <nav className="arch-crumbs small" aria-label="レベル">
-        <button className="linklike" onClick={() => setLevel("system")} aria-current={view.level === "system" ? "page" : undefined}>
+        <button className="linklike" onClick={() => onLevel("system")} aria-current={view.level === "system" ? "page" : undefined}>
           システム全体
         </button>
         {view.level !== "system" && (
           <>
             <span aria-hidden>›</span>
-            <button className="linklike" onClick={() => setLevel("containers")} aria-current={view.level === "containers" ? "page" : undefined}>
+            <button className="linklike" onClick={() => onLevel("containers")} aria-current={view.level === "containers" ? "page" : undefined}>
               コンテナ
             </button>
           </>

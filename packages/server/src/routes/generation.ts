@@ -3,11 +3,12 @@ import { computePlan, generate, type GenerationOutput, renderManifest, unifiedDi
 import { strToU8, zipSync } from "fflate";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { modelHash, PRODUCERS } from "../artifacts.ts";
 import type { Deps } from "../deps.ts";
 import { fail, GENERATION_CACHE, safeFile, type Env } from "../http.ts";
 
 export function generationRoutes(app: Hono<Env>, deps: Deps): void {
-  const { db, loadProject, latestVersion, versionYaml, validate } = deps;
+  const { db, artifacts, loadProject, latestVersion, versionYaml, validate } = deps;
 
   /** Generated code per stored version (versions are immutable). null = the version does not generate. */
   const generated = new Map<string, GenerationOutput | null>();
@@ -20,8 +21,8 @@ export function generationRoutes(app: Hono<Env>, deps: Deps): void {
       return hit ?? undefined;
     }
     let out: GenerationOutput | null = null;
+    const text = yaml ?? versionYaml(projectId, version);
     try {
-      const text = yaml ?? versionYaml(projectId, version);
       const r = validate(text);
       if (r.ok && r.analysis) out = generate(r.analysis, text);
     } catch (e) {
@@ -31,7 +32,7 @@ export function generationRoutes(app: Hono<Env>, deps: Deps): void {
     }
     generated.set(key, out);
     if (generated.size > GENERATION_CACHE) generated.delete(generated.keys().next().value!);
-    db.query("UPDATE model_versions SET generates = ? WHERE project_id = ? AND version = ?").run(out ? 1 : 0, projectId, version);
+    artifacts.put(projectId, version, "generates", modelHash(text), { ok: !!out, json: null });
     return out ?? undefined;
   };
 
@@ -52,8 +53,13 @@ export function generationRoutes(app: Hono<Env>, deps: Deps): void {
     // in SQL, so a long run of drafts costs nothing once each version's outcome is stored.
     let base: { version: number; out: GenerationOutput } | undefined;
     const earlier = db
-      .query("SELECT version FROM model_versions WHERE project_id = ? AND version < ? AND (generates IS NULL OR generates = 1) ORDER BY version DESC")
-      .all(project.id, version) as { version: number }[];
+      .query(
+        `SELECT v.version FROM model_versions v
+         WHERE v.project_id = ? AND v.version < ? AND NOT EXISTS (
+           SELECT 1 FROM version_artifacts a WHERE a.project_id = v.project_id AND a.version = v.version AND a.kind = 'generates' AND a.producer = ? AND a.ok = 0)
+         ORDER BY v.version DESC`,
+      )
+      .all(project.id, version, PRODUCERS.generates) as { version: number }[];
     for (const e of earlier) {
       const o = generateVersion(project.id, e.version);
       if (o) {

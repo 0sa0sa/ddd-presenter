@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { AiBusyError, cliEnv, codexCompleter, limiter, type ModelAssistant, type Runner } from "../src/ai.ts";
+import { cliEnv, codexCompleter, type ModelAssistant, type Runner } from "../src/ai.ts";
+import { BusyError, limiter } from "../src/jobs.ts";
 import { createApp, purgeExpiredSessions, zipEntryName, type AppOptions } from "../src/app.ts";
 import { runAdmin } from "../src/admin.ts";
 import { configFromEnv } from "../src/config.ts";
@@ -265,9 +266,9 @@ describe("limits", () => {
     const notJson = `{"yaml": "${"x".repeat(1_400_000)}`; // too large AND malformed: the size wins
     const r = await app.request("/api/validate", { method: "POST", headers: { cookie: s.cookie, origin: ORIGIN, "content-type": "application/json" }, body: notJson });
     expect(r.status).toBe(413);
-    const declared = await app.request(`/api/projects/${id}/layout`, { method: "PUT", headers: { cookie: s.cookie, origin: ORIGIN, "content-type": "application/json", "content-length": String(29_000_000) }, body: "{}" });
+    const declared = await app.request(`/api/projects/${id}/architecture-layout`, { method: "PUT", headers: { cookie: s.cookie, origin: ORIGIN, "content-type": "application/json", "content-length": String(29_000_000) }, body: "{}" });
     expect(declared.status).toBe(413);
-    expect((await s.json("PUT", `/api/projects/${id}/layout`, { positions: { a: { x: 1, y: 2 }, pad: "x".repeat(1_100_000) } })).status).toBe(413);
+    expect((await s.json("PUT", `/api/projects/${id}/architecture-layout`, { level: "domain", base_version: 0, positions: { a: { x: 1, y: 2 }, pad: "x".repeat(1_100_000) } })).status).toBe(413);
     expect((await s.json("POST", "/api/workspaces", { name: "x".repeat(70_000) })).status).toBe(413);
     expect((await s.json("POST", "/api/workspaces", [1, 2])).status).toBe(400);
   });
@@ -276,9 +277,10 @@ describe("limits", () => {
     const app = createApp(openDatabase(":memory:"), { devLogin: true });
     const { s, id } = await project(app);
     const many = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => [`k${i}`, { x: 1, y: 1 }]));
-    expect((await s.json("PUT", `/api/projects/${id}/layout`, { positions: many })).status).toBe(413);
-    await s.json("PUT", `/api/projects/${id}/layout`, { positions: { a: { x: 1.4, y: 2, extra: "x".repeat(1000) }, b: { x: "1", y: 2 }, c: { x: 1e12, y: 0 }, d: null } });
-    expect((await s.json("GET", `/api/projects/${id}/layout`)).body.positions).toEqual({ a: { x: 1, y: 2 } });
+    const url = `/api/projects/${id}/architecture-layout`;
+    expect((await s.json("PUT", url, { level: "domain", base_version: 0, positions: many })).status).toBe(413);
+    await s.json("PUT", url, { level: "domain", base_version: 0, positions: { a: { x: 1.4, y: 2, extra: "x".repeat(1000) }, b: { x: "1", y: 2 }, c: { x: 1e12, y: 0 }, d: null } });
+    expect((await s.json("GET", url)).body.levels.domain.positions).toEqual({ a: { x: 1, y: 2 } });
   });
 
   test("the board assistant has the board limits and stays fast on a full row", async () => {
@@ -414,7 +416,7 @@ describe("AI gate, rate limits and queue", () => {
     expect((await propose({ instruction: "x".repeat(2001) })).status).toBe(413);
     expect((await propose({ context: "x".repeat(201) })).status).toBe(413);
     expect((await t.json("POST", `/api/projects/${t.project}/assist/board`, { board: { version: 1, items: [], frames: [], connectors: [] }, llm: true, instruction: "x".repeat(501) })).status).toBe(413);
-    f2.error = new AiBusyError();
+    f2.error = new BusyError();
     expect((await propose({ instruction: "ok" })).status).toBe(429);
     expect((await t.json("POST", `/api/projects/${t.project}/assist/inline`, { yaml: SAMPLE, offset: 1 })).status).toBe(429);
   });
@@ -436,7 +438,7 @@ describe("AI gate, rate limits and queue", () => {
     let release!: () => void;
     const first = run(() => new Promise<void>((r) => (release = r)));
     const second = run(async () => "queued");
-    await expect(run(async () => "third")).rejects.toBeInstanceOf(AiBusyError);
+    await expect(run(async () => "third")).rejects.toBeInstanceOf(BusyError);
     release();
     await first;
     expect(await second).toBe("queued");
