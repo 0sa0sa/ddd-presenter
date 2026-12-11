@@ -68,6 +68,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         ),
         response=result(STRING),
         principal=True,
+        tenant=True,
     ),
     "/cleaning_staff.v1.CleaningStaffService/AcceptInvitation": Procedure(
         service="accept_invitation",
@@ -75,6 +76,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         request=(f(1, "invitation_id", STRING),),
         response=result(),
         principal=True,
+        tenant=True,
         not_found=frozenset({"invitation_not_found"}),
     ),
     "/cleaning_staff.v1.CleaningStaffService/RevokeInvitation": Procedure(
@@ -83,6 +85,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         request=(f(1, "invitation_id", STRING),),
         response=result(BOOL),
         principal=True,
+        tenant=True,
         not_found=frozenset({"invitation_not_found"}),
     ),
     "/cleaning_staff.v1.CleaningStaffService/InspectInvitation": Procedure(
@@ -108,6 +111,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         ),
         response=page("cleaning_staff.v1.SearchInvitationsResponse.Item"),
         principal=True,
+        tenant=True,
         query=True,
     ),
 }

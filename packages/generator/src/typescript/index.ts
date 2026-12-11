@@ -18,7 +18,7 @@ import API_RATE_LIMIT_TS from "./templates/api-rate-limit.ts.txt" with { type: "
 import API_RUNTIME_TS from "./templates/api-runtime.ts.txt" with { type: "text" };
 import API_CONNECT_RUNTIME_TS from "./templates/api-connect-runtime.ts.txt" with { type: "text" };
 import { connectFiles, connectTestFile } from "./connect.ts";
-import { connectPlan } from "../connect-plan.ts";
+import { servicePlan } from "../service-plan.ts";
 import { contextQueryPlans, hasQueries } from "../shared.ts";
 import PERSISTENCE_TS from "./templates/persistence.ts.txt" with { type: "text" };
 import RUNTIME_TS from "./templates/runtime.ts.txt" with { type: "text" };
@@ -212,9 +212,9 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     if (api.connect) {
       // The Connect protocol over the HTTP API, and the protobuf contract it serves (docs/09 §25).
       gen(P.file(P.apiModule("connect-runtime")), template("The Connect protocol (unary; JSON and binary codecs) over the HTTP API: protobuf JSON and wire format ↔ the API's JSON, the server handler, the client's fetch, Connect errors (no dependencies).", API_CONNECT_RUNTIME_TS));
-      const cplan = connectPlan(analysis);
-      for (const cf of connectFiles(P, served, api, cplan)) gen(cf.path, cf.content);
-      const ct = connectTestFile(served, api, cplan);
+      const services = servicePlan(analysis);
+      for (const cf of connectFiles(P, served, api, services)) gen(cf.path, cf.content);
+      const ct = connectTestFile(served, api, services);
       if (ct) gen(ct.path, ct.content);
       const head = header(model);
       for (const [path, content] of Object.entries(protoFiles(model, analysis))) {

@@ -5,7 +5,8 @@
  * invalidates exactly what it changes. They use the factories like an app does: `queries.<context>.<aggregate>`.
  */
 import { aggregateScope, effectiveRateLimit, evaluateOnValues, makePrincipal, otherRoles, principalAuthorize, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
-import { aggregateKey, contextKey, idKind, idLiteral, invalidationLabel, invalidations, readPath, servedUseCases, useCaseErrors, useCasePath, type IdKind } from "./api.ts";
+import { aggregateKey, contextKey, idKind, idLiteral, invalidationLabel, invalidations, readPath, servedUseCases, useCasePath, type IdKind } from "./api.ts";
+import { useCaseErrors } from "../service-plan.ts";
 import { repoName } from "./application.ts";
 import { Code, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";

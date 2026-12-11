@@ -3,8 +3,8 @@
  * (model-independent: protobuf JSON and wire format, the WSGI application) and `generated/connect.py` (the
  * procedures of the model's contract over its use cases and queries), plus `tests/generated/test_connect.py`.
  */
-import { effectiveRateLimit, pascal, toSnake, type ModelIR } from "@ddd/core";
-import type { CField, ConnectPlan, CType } from "../connect-plan.ts";
+import { DEFAULT_TENANT_IDS, pascal, toSnake, type ModelIR } from "@ddd/core";
+import type { CField, ServicePlan, CType } from "../service-plan.ts";
 import { assemble, header, ModuleImports } from "./layout.ts";
 import type { PyFile } from "./domain.ts";
 import { Code, docstringLines, pyString } from "./support.ts";
@@ -57,7 +57,7 @@ function tuple(c: Code, head: string, items: string[], tail: string): void {
   }
 }
 
-export function pyConnectFiles(model: ModelIR, plan: ConnectPlan): PyFile[] {
+export function pyConnectFiles(model: ModelIR, plan: ServicePlan): PyFile[] {
   const py = model.generation.python!;
   const sec = model.security;
   const files: PyFile[] = [];
@@ -123,13 +123,16 @@ export function pyConnectFiles(model: ModelIR, plan: ConnectPlan): PyFile[] {
         }
         c.line(`${pyString(p.path)}: Procedure(`);
         c.indent(() => {
-          c.line(`service=${pyString(p.kind === "useCase" ? p.useCase!.name : p.plan!.query.name)},`);
+          c.line(`service=${pyString(p.name)},`);
           c.line(`input=${input},`);
           tuple(c, "request=", p.request.map(fieldExpr), ",");
           c.line(`response=${p.kind === "query" ? `page(${pyString(p.item!)})` : p.result ? `result(${typeExpr(p.result)})` : "result()"},`);
-          c.line(`principal=${sec ? "True" : "False"},`);
+          c.line(`principal=${p.auth.kind === "principal" ? "True" : "False"},`);
+          if (p.auth.kind === "principal" && p.auth.tenant) c.line("tenant=True,");
           if (p.kind === "query") c.line("query=True,");
-          if (p.notFound.length) c.line(`not_found=frozenset({${[...new Set(p.notFound)].map(pyString).join(", ")}}),`);
+          // aggregate_not_found answers not_found in every procedure (the runtime knows it).
+          const notFound = [...p.errors].filter(([code, status]) => status === 404 && code !== "aggregate_not_found").map(([code]) => code);
+          if (notFound.length) c.line(`not_found=frozenset({${notFound.map(pyString).join(", ")}}),`);
         });
         c.line("),");
       }
@@ -224,7 +227,7 @@ export function pyConnectFiles(model: ModelIR, plan: ConnectPlan): PyFile[] {
  * and Python values and through the binary codec; the protocol's edges (unknown procedure, other codecs, method,
  * unwired services) answer Connect errors.
  */
-export function pyConnectTestFile(model: ModelIR, plan: ConnectPlan): PyFile {
+export function pyConnectTestFile(model: ModelIR, plan: ServicePlan): PyFile {
   const pkg = model.generation.package;
   const imp = new ModuleImports("tests.generated.test_connect");
   imp.from("io", "BytesIO");
@@ -297,11 +300,34 @@ export function pyConnectTestFile(model: ModelIR, plan: ConnectPlan): PyFile {
     c.indent(() => c.line("raise self.error"));
   });
   c.line().line();
+  const sec = model.security;
+  if (sec) {
+    // A caller every procedure accepts (the services are stubs and never read it).
+    const secMod = `${model.generation.package}.generated.security`;
+    imp.from(secMod, "Principal");
+    let tenant = "";
+    if (sec.tenancy) {
+      imp.from(secMod, "TenantId");
+      const id = DEFAULT_TENANT_IDS[sec.tenancy.type];
+      if (sec.tenancy.type === "UUID") imp.from("uuid", "UUID");
+      tenant = `, tenant_id=TenantId(${sec.tenancy.type === "UUID" ? `UUID(${pyString(id)})` : pyString(id)})`;
+    }
+    const callerId = sec.principal.idType === "UUID" ? (imp.from("uuid", "UUID"), 'UUID("00000000-0000-4000-8000-00000000c411")') : '"caller"';
+    c.line(`CALLER = Principal.model_construct(id=${callerId}${tenant}, roles=())`);
+    c.line().line();
+    c.line("def accept(authorization: str | None) -> Principal:");
+    c.indent(() => {
+      c.docstring("An authenticator that accepts every request as CALLER.");
+      c.line("return CALLER");
+    });
+    c.line().line();
+  }
   c.line("def serving(error: Exception | None = None, **options: Any) -> WsgiApp:");
   c.indent(() => {
-    c.docstring("The application with every procedure served by `Raises(error)`.");
+    c.docstring(sec ? "The application with every procedure served by `Raises(error)`, every caller accepted unless `authenticate` is given." : "The application with every procedure served by `Raises(error)`.");
     c.line('reached = error or AssertionError("the request reached the service")');
     c.line("services = {procedure.service: Raises(reached) for procedure in PROCEDURES.values()}");
+    if (sec) c.line('options.setdefault("authenticate", accept)');
     c.line("return create_connect_app(services, **options)");
   });
   c.line().line();
@@ -373,7 +399,7 @@ export function pyConnectTestFile(model: ModelIR, plan: ConnectPlan): PyFile {
 }
 
 /** The protocol's negative paths: malformed or oversized requests, authentication first, errors that are the server's fault. */
-function negativePathTests(model: ModelIR, plan: ConnectPlan, c: Code, imp: ModuleImports): void {
+function negativePathTests(model: ModelIR, plan: ServicePlan, c: Code, imp: ModuleImports): void {
   const pkg = model.generation.package;
   const sec = model.security;
   const useCase = plan.procedures.find((p) => p.kind === "useCase");
@@ -423,14 +449,34 @@ function negativePathTests(model: ModelIR, plan: ConnectPlan, c: Code, imp: Modu
     c.line('raise Unauthenticated("The token is invalid", error="invalid_token")');
   });
   c.line().line();
-  c.line("def test_a_rejected_token_answers_401_with_the_challenge_before_the_body_is_read() -> None:");
-  c.indent(() => {
-    c.docstring('RFC 6750 §3: `WWW-Authenticate: Bearer error="invalid_token"`; the body is not decoded for an unauthenticated caller.');
-    c.line(`reply = call(${pyString(path)}, b"{not json", app=serving(authenticate=reject), authorization="Bearer x")`);
-    c.line('assert codes(reply) == [(401, "unauthenticated")]');
-    c.line('assert reply.headers["WWW-Authenticate"] == \'Bearer error="invalid_token"\'');
-  });
-  const limited = plan.procedures.find((p) => effectiveRateLimit(model, p.useCase ?? p.plan!.query));
+  const secured = plan.procedures.find((p) => p.auth.kind === "principal");
+  if (secured) {
+    c.line("def test_a_rejected_token_answers_401_with_the_challenge_before_the_body_is_read() -> None:");
+    c.indent(() => {
+      c.docstring('RFC 6750 §3: `WWW-Authenticate: Bearer error="invalid_token"`; the body is not decoded for an unauthenticated caller.');
+      c.line(`reply = call(${pyString(secured.path)}, b"{not json", app=serving(authenticate=reject), authorization="Bearer x")`);
+      c.line('assert codes(reply) == [(401, "unauthenticated")]');
+      c.line('assert reply.headers["WWW-Authenticate"] == \'Bearer error="invalid_token"\'');
+    });
+    c.line().line();
+    c.line("def test_a_missing_token_answers_401_before_the_body_is_read() -> None:");
+    c.indent(() => {
+      c.line(`reply = call(${pyString(secured.path)}, b"{not json", app=serving(authenticate=lambda authorization: None))`);
+      c.line('assert codes(reply) == [(401, "unauthenticated")]');
+      c.line('assert reply.headers["WWW-Authenticate"] == "Bearer"');
+    });
+  }
+  const open = plan.procedures.find((p) => p.auth.kind === "public");
+  if (open) {
+    c.line().line();
+    c.line("def test_a_public_procedure_never_reads_the_token() -> None:");
+    c.indent(() => {
+      c.docstring("Like the TypeScript server: a public rpc is not authenticated, so a bad token does not refuse it.");
+      c.line(`reply = call(${pyString(open.path)}, b"{not json", app=serving(authenticate=reject), authorization="Bearer x")`);
+      c.line('assert codes(reply) == [(400, "invalid_argument")]');
+    });
+  }
+  const limited = plan.procedures.find((p) => p.rateLimit && p.auth.kind === "principal");
   if (limited) {
     imp.from(`${pkg}.generated.rate_limit`, "InMemoryRateLimitStore", "RateLimiter");
     imp.from(secMod, "RATE_LIMITS");
@@ -461,7 +507,7 @@ function negativePathTests(model: ModelIR, plan: ConnectPlan, c: Code, imp: Modu
       c.line("reported: list[Exception] = []");
       c.line("procedures = {path: replace(p, input=AnyMessage) for path, p in PROCEDURES.items()}");
       c.line("services = {p.service: Raises(TenantMismatch()) for p in PROCEDURES.values()}");
-      c.line("app = connect_app(procedures, MESSAGES, services, base_path=BASE_PATH, on_error=reported.append)");
+      c.line("app = connect_app(procedures, MESSAGES, services, base_path=BASE_PATH, authenticate=accept, on_error=reported.append)");
       c.line(`assert codes(call(${pyString(path)}, app=app)) == [(500, "internal")]`);
       c.line("assert [type(error) for error in reported] == [TenantMismatch]");
     });

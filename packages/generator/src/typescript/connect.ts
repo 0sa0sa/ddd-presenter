@@ -4,7 +4,7 @@
  * protobuf JSON by translating each call to the REST endpoint that serves it.
  */
 import { toSnake, type ApiSettings } from "@ddd/core";
-import type { CField, ConnectPlan, CProcedure, CType } from "../connect-plan.ts";
+import type { CField, ServicePlan, Procedure, CType } from "../service-plan.ts";
 import { queryPath, useCasePath } from "./api.ts";
 import { Code, header, assemble, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
@@ -40,13 +40,13 @@ function fieldExpr(field: CField): string {
   return `f(${field.no}, ${tsString(field.name)}, ${typeExpr(field.type)}${field.optional ? ", true" : ""})`;
 }
 
-function connectSchemaFile(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ConnectPlan): TsFile {
+function connectSchemaFile(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ServicePlan): TsFile {
   const mod = P.apiModule("connect-schema");
   const imp = new TsImports(mod);
   const c = new Code();
   imp.value(P.apiModule("connect-runtime"), "f", "result", "T");
   imp.type(P.apiModule("connect-runtime"), "ConnectSchema");
-  const layout = (p: CProcedure) => Ls.find((L) => L.ca.ir.name === p.ca.ir.name)!;
+  const layout = (p: Procedure) => Ls.find((L) => L.ca.ir.name === p.ca.ir.name)!;
   const procedures = new Code();
   for (const p of plan.procedures) {
     const L = layout(p);
@@ -93,7 +93,7 @@ function connectSchemaFile(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: C
 }
 
 /** `generated/api/connect-schema.ts` (shared by the server handler and the client), `connect.ts` (server), `connect-client.ts`. */
-export function connectFiles(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ConnectPlan): TsFile[] {
+export function connectFiles(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ServicePlan): TsFile[] {
   return [connectSchemaFile(P, Ls, api, plan), connectServerFile(P, api), connectClientFile(P, api)];
 }
 
@@ -156,7 +156,7 @@ function connectClientFile(P: TsPaths, api: ApiSettings): TsFile {
  * codec, method), every unwired procedure answers a Connect error, request messages round-trip between protobuf
  * JSON and the HTTP API's JSON, and the error code mapping.
  */
-export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ConnectPlan): TsFile | undefined {
+export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ServicePlan): TsFile | undefined {
   // (codec round trips, protocol edges and error codes; the official client is exercised by the example's interop test)
   const L = Ls[0];
   if (!L) return undefined;

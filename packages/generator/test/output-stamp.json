@@ -1,7 +1,7 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
   "outputs": {
-    "examples/cleaning-platform": "4a868bdf2582aaa5b1cec1e1697d3ec3177a9b3ededf1eb87799ebc3c12a481e",
+    "examples/cleaning-platform": "ad548db862ca5a89108f0713346c19cc07b7608aff60969d75584862ef871774",
     "examples/cleaning-platform-ts": "629fbb7dc535a1240850960ec9ebe89927a70b48e8d11cb86339ab292881c02d",
     "fixtures/context-map.ddd.yaml": "3bd7ed0076359151989e5a2a80fe8cfa517e4da968ce4679bebde73084095888",
     "fixtures/division.ddd.yaml": "1a27e4c4c8cb88122ff96b207febe11a87fd269ed69508d583534e67b1f1b1f7",

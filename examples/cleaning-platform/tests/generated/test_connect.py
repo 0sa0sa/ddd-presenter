@@ -9,6 +9,7 @@ import json
 from dataclasses import replace
 from io import BytesIO
 from typing import Any, NamedTuple
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -25,7 +26,13 @@ from cleaning_platform.generated._connect import (
 )
 from cleaning_platform.generated.connect import MESSAGES, PROCEDURES, create_connect_app
 from cleaning_platform.generated.rate_limit import InMemoryRateLimitStore, RateLimiter
-from cleaning_platform.generated.security import RATE_LIMITS, TenantMismatch, Unauthenticated
+from cleaning_platform.generated.security import (
+    RATE_LIMITS,
+    Principal,
+    TenantId,
+    TenantMismatch,
+    Unauthenticated,
+)
 
 BASE_PATH = "/api"
 
@@ -80,10 +87,25 @@ class Raises:
         raise self.error
 
 
+CALLER = Principal.model_construct(
+    id="caller",
+    tenant_id=TenantId(UUID("00000000-0000-4000-8000-0000000000a1")),
+    roles=(),
+)
+
+
+def accept(authorization: str | None) -> Principal:
+    """An authenticator that accepts every request as CALLER."""
+    return CALLER
+
+
 def serving(error: Exception | None = None, **options: Any) -> WsgiApp:
-    """The application with every procedure served by `Raises(error)`."""
+    """The application with every procedure served by `Raises(error)`, every caller accepted unless
+    `authenticate` is given.
+    """
     reached = error or AssertionError("the request reached the service")
     services = {procedure.service: Raises(reached) for procedure in PROCEDURES.values()}
+    options.setdefault("authenticate", accept)
     return create_connect_app(services, **options)
 
 
@@ -216,6 +238,16 @@ def test_a_rejected_token_answers_401_with_the_challenge_before_the_body_is_read
     assert reply.headers["WWW-Authenticate"] == 'Bearer error="invalid_token"'
 
 
+def test_a_missing_token_answers_401_before_the_body_is_read() -> None:
+    reply = call(
+        "/cleaning_staff.v1.CleaningStaffService/IssueInvitation",
+        b"{not json",
+        app=serving(authenticate=lambda authorization: None),
+    )
+    assert codes(reply) == [(401, "unauthenticated")]
+    assert reply.headers["WWW-Authenticate"] == "Bearer"
+
+
 def test_failed_authentications_use_up_the_client_ip_bucket() -> None:
     """Guessing tokens is rate limited: each rejected token takes a token of the caller's IP
     bucket.
@@ -241,7 +273,14 @@ def test_tenant_mismatch_is_an_internal_error_and_is_reported() -> None:
     reported: list[Exception] = []
     procedures = {path: replace(p, input=AnyMessage) for path, p in PROCEDURES.items()}
     services = {p.service: Raises(TenantMismatch()) for p in PROCEDURES.values()}
-    app = connect_app(procedures, MESSAGES, services, base_path=BASE_PATH, on_error=reported.append)
+    app = connect_app(
+        procedures,
+        MESSAGES,
+        services,
+        base_path=BASE_PATH,
+        authenticate=accept,
+        on_error=reported.append,
+    )
     assert codes(call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", app=app)) == [
         (500, "internal")
     ]

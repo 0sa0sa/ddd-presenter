@@ -129,7 +129,10 @@ class Procedure:
     request: tuple[Field, ...]
     response: Response
     principal: bool
-    """Whether `execute` takes the principal."""
+    """Whether the rpc needs a principal: the caller is authenticated before the request is read,
+    and `execute` takes the principal. A public rpc never reads the Authorization header."""
+    tenant: bool = False
+    """Whether the rpc runs in the principal's active tenant (a token without one is refused)."""
     query: bool = False
     not_found: frozenset[str] = frozenset()
     """Domain error codes that mean "not found" for this rpc (its load steps)."""
@@ -564,8 +567,11 @@ def _challenge(error: Exception) -> str:
     if reason == "invalid_token":
         return 'Bearer error="invalid_token"'
     if reason == "missing_tenant":
-        return 'Bearer error="invalid_token", error_description="no active tenant"'
+        return _MISSING_TENANT
     return "Bearer"
+
+
+_MISSING_TENANT = 'Bearer error="invalid_token", error_description="no active tenant"'
 
 
 def _error(start: StartResponse, code: str, message: str, headers: dict[str, str]) -> list[bytes]:
@@ -658,8 +664,11 @@ def connect_app(
     with the authenticated principal; the result comes back in the request's codec. Errors answer
     Connect error codes (JSON), with the domain error code in the `ddd-error-code` header.
 
-    The caller is authenticated and rate-limited before the body is read; a rejected token takes a
-    token of the client IP's bucket. Bodies above `max_body_bytes` (default 1 MiB) answer
+    The flow is the TypeScript target's (the service plan, docs/13 §2.4): an rpc that needs a
+    principal authenticates the caller (no credentials or no active tenant where the rpc needs one:
+    `unauthenticated`), then the rate limit applies, all before the body is read; a missing or
+    rejected token takes a token of the client IP's bucket. A public rpc is neither authenticated
+    nor given the principal. Bodies above `max_body_bytes` (default 1 MiB) answer
     `resource_exhausted`, bytes that are not the message `invalid_argument`.
     """
     report = on_error or (lambda error: _log.exception("Connect handler failed", exc_info=error))
@@ -678,10 +687,12 @@ def connect_app(
         client_ip = str(environ.get("REMOTE_ADDR", ""))
         try:
             principal: Any = None
-            if authenticate is not None:
+            if procedure.principal:
                 authorization = environ.get("HTTP_AUTHORIZATION")
+                refusal: tuple[str, str] | None = None
                 try:
-                    principal = authenticate(str(authorization) if authorization else None)
+                    if authenticate is not None:
+                        principal = authenticate(str(authorization) if authorization else None)
                 except Exception as error:
                     if rate_check is None or connect_code(error, procedure) != "unauthenticated":
                         raise
@@ -689,6 +700,18 @@ def connect_app(
                     if allowed:
                         raise
                     return _error(start, "resource_exhausted", "Too many requests", headers)
+                if principal is None:
+                    refusal = ("Authentication required", "Bearer")
+                elif procedure.tenant and getattr(principal, "tenant_id", None) is None:
+                    refusal = ("The token has no active tenant", _MISSING_TENANT)
+                if refusal is not None:
+                    if rate_check is not None:
+                        allowed, headers = rate_check(procedure, None, client_ip)
+                        if not allowed:
+                            return _error(start, "resource_exhausted", "Too many requests", headers)
+                    headers["WWW-Authenticate"] = refusal[1]
+                    headers["ddd-error-code"] = "unauthenticated"
+                    return _error(start, "unauthenticated", refusal[0], headers)
             if rate_check is not None:
                 allowed, headers = rate_check(procedure, principal, client_ip)
                 if not allowed:

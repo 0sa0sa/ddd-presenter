@@ -1,6 +1,6 @@
 {
   "generator": "ddd-presenter",
-  "generator_version": "0.3.0",
+  "generator_version": "0.3.1",
   "schema_version": 1,
   "project": "cleaning-platform",
   "model_sha256": "fbc87f1da064b2a7cb65a8ebc00a4c5230f408f8faa1acd24c9715e83efe2d68",
