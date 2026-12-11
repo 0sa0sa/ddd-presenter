@@ -183,6 +183,26 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       await diagsFor(domainUri, (ds) => ds.length === 0);
     });
 
+    test("a syntax error in the .flow keeps the semantic errors of the .domain", async () => {
+      const domainUri = pathToFileURL(join(dir, "cleaning_staff.domain")).toString();
+      const DOMAIN = files["cleaning_staff.domain"]!;
+      const badDomain = DOMAIN.replace("else InvitationAlreadyClosed", "else InvitationAlreadyClosd");
+      client.notify("textDocument/didOpen", { textDocument: { uri: domainUri, languageId: "ddd-domain", version: 1, text: badDomain } });
+      await diagsFor(domainUri, (ds) => ds.some((d) => d.code === "unknown-error"));
+      const from = client.notifications.length;
+      const after = (uri: string) => (m: any) => client.notifications.indexOf(m) >= from && m.method === "textDocument/publishDiagnostics" && m.params.uri === uri;
+      const badFlow = FLOW.replace("fail EmailBlocked", "fail EmailBlocked extra");
+      client.notify("textDocument/didChange", { textDocument: { uri: flowUri, version: 10 }, contentChanges: [{ text: badFlow }] });
+      const flowDiags = await client.waitFor(after(flowUri));
+      expect(flowDiags.params.diagnostics.map((d: any) => [d.code, d.range.start.line])).toEqual([["syntax", positionOf(badFlow, "extra", 0).line]]);
+      const domainDiags = await client.waitFor(after(domainUri));
+      expect(domainDiags.params.diagnostics.map((d: any) => [d.code, d.range.start.line])).toEqual([["unknown-error", positionOf(badDomain, "InvitationAlreadyClosd", 0).line]]);
+      client.notify("textDocument/didChange", { textDocument: { uri: flowUri, version: 11 }, contentChanges: [{ text: FLOW }] });
+      client.notify("textDocument/didClose", { textDocument: { uri: domainUri } });
+      await diagsFor(flowUri, (ds) => ds.length === 0);
+      await diagsFor(domainUri, (ds) => ds.length === 0);
+    });
+
     test("definition prefers the declarations of the file's own context", async () => {
       const staffingUri = pathToFileURL(join(dir, "staffing.flow")).toString();
       const STAFFING = files["staffing.flow"]!;
