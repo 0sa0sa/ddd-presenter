@@ -1,6 +1,6 @@
 /** The scenario pass: the literal values of aggregate and use case scenarios against the declared types. */
 import type { Path } from "./diagnostics.ts";
-import type { AggregateIR, AggregateScenarioIR, ParameterIR, ScenarioPrincipalIR, ScenarioThenIR, UseCaseIR, UseCaseScenarioIR } from "./ir.ts";
+import type { AggregateIR, AggregateScenarioIR, KnownPrincipalIR, ParameterIR, ScenarioThenIR, UseCaseIR, UseCaseScenarioIR } from "./ir.ts";
 import { TENANT_FIELD } from "./ir.ts";
 import { claimType, requiresPrincipal } from "./security.ts";
 import { closest, resolveType, T, typeToString, type Type } from "./types.ts";
@@ -30,7 +30,7 @@ export function checkScenarioPrincipal(cv: ContextValidator, uc: UseCaseIR, sc: 
 }
 
 /** A given principal: an id of the declared type, declared roles, declared claims of their types. */
-export function checkGivenPrincipal(cv: ContextValidator, p: ScenarioPrincipalIR, el: string): void {
+export function checkGivenPrincipal(cv: ContextValidator, p: KnownPrincipalIR, el: string): void {
   const sec = cv.security;
   if (!sec) return;
   if (p.id !== undefined) checkValue(cv, p.id, sec.principal.idType === "UUID" ? T.UUID : T.String, [...p.path, "id"], el);
@@ -146,11 +146,11 @@ export function checkRecord(cv: ContextValidator, rec: Record<string, unknown>, 
 export function checkThenCommon(cv: ContextValidator, then: ScenarioThenIR, el: string, securityErrors = false): void {
   const builtin = ["ConstraintViolation", "AggregateNotFound", ...(securityErrors ? ["NotAuthorized", "Unauthenticated"] : [])];
   if (then.raises !== undefined && !builtin.includes(then.raises)) cv.checkErrorRef(then.raises, [...then.path, "raises"], el);
-  const empty = then.raises === undefined && then.state === undefined && then.emits === undefined && !then.hasReturns;
+  const empty = then.raises === undefined && then.state === undefined && then.emits === undefined && !("returns" in then && then.returns);
   if (empty) {
     cv.bag.error("ambiguous-scenario", "then states no expected result", then.path, {
       element: el,
-      hint: "Specify at least one of raises, state, emits" + (then.hasReturns ? "" : ", returns"),
+      hint: "Specify at least one of raises, state, emits, returns",
     });
   }
   for (const e of then.emits ?? []) {
@@ -190,7 +190,7 @@ export function checkAggregateScenario(cv: ContextValidator, ag: AggregateIR, sc
   }
   const then = sc.then;
   checkThenCommon(cv, then, el);
-  if (then.state !== undefined && !Array.isArray(then.state)) {
+  if (then.state !== undefined) {
     if (then.raises) cv.bag.error("invalid-scenario", "A failing scenario has no resulting state; remove then.state", [...then.path, "state"], { element: el });
     checkRecord(cv, then.state, fields, [...then.path, "state"], el, ag.name, false);
   }
@@ -252,10 +252,10 @@ export function checkUseCaseScenario(cv: ContextValidator, uc: UseCaseIR, sc: Us
   const then = sc.then;
   checkThenCommon(cv, then, el, !!cv.security && requiresPrincipal(uc));
   checkScenarioPrincipal(cv, uc, sc, el);
-  if (then.hasReturns) {
+  if (then.returns) {
     if (!info?.returnType) cv.bag.error("invalid-scenario", `Use case ${uc.name} returns nothing`, [...then.path, "returns"], { element: el });
     else if (then.raises) cv.bag.error("invalid-scenario", "A failing scenario cannot also expect a return value", [...then.path, "returns"], { element: el });
-    else checkValue(cv, then.returns, info.returnType, [...then.path, "returns"], el);
+    else checkValue(cv, then.returns.value, info.returnType, [...then.path, "returns"], el);
   } else if (info?.returnType && then.raises === undefined) {
     cv.bag.warning("unchecked-return", `Scenario does not check the value returned by ${uc.name}`, then.path, { element: el });
   }
@@ -267,7 +267,7 @@ export function checkUseCaseScenario(cv: ContextValidator, uc: UseCaseIR, sc: Us
       });
     }
   }
-  if (Array.isArray(then.state)) {
+  if (then.state) {
     for (const s of then.state) {
       const ag = cv.ctx.aggregates.find((x) => x.name === s.aggregate);
       if (!ag) {

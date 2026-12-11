@@ -288,7 +288,7 @@ export function describeRelationship(rel: RelationshipIR | undefined, info: Poli
 export function describeThen(t: ScenarioThenIR): string[] {
   const out: string[] = [];
   if (t.raises) out.push(`raises ${t.raises}`);
-  if (t.hasReturns) out.push(`returns ${spacedJson(t.returns)}`);
+  if ("returns" in t && t.returns) out.push(`returns ${spacedJson(t.returns.value)}`);
   if (t.state) out.push(`state ${spacedJson(t.state)}`);
   if (t.emits) out.push(t.emits.length ? `emits ${t.emits.map((e) => e.event).join(", ")}` : "emits nothing");
   return out;

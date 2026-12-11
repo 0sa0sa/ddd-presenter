@@ -550,10 +550,10 @@ function mutationTest(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR
       c.line(`expect(statuses.at(-1)).toBe(${status(code)});`);
       c.line("expect(observer.getCurrentResult().error).toBe(error);");
     } else {
-      const assertsResult = then.hasReturns && info.returnType && !hasEntity(info.returnType);
+      const assertsResult = then.returns && info.returnType && !hasEntity(info.returnType);
       c.line(`${assertsResult ? "const result = " : ""}await observer.mutate(input);`);
       c.line(`expect(statuses.at(-1)).toBe(${info.returnType ? 200 : 204});`);
-      if (assertsResult) c.line(expectEqual("result", then.returns, info.returnType!, imp, L));
+      if (assertsResult) c.line(expectEqual("result", then.returns!.value, info.returnType!, imp, L));
     }
     for (const p of probes) c.line(`expect(queryClient.getQueryState(${p.expr})?.isInvalidated).toBe(${p.invalidated});`);
     if (refetches && Array.isArray(then.state)) {

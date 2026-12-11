@@ -397,7 +397,7 @@ function useCaseScenario(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenari
     c.line(`const command = ${uc.command}.create(${commandRecord(L, uc, sc.when.input, imp)});`);
     const caller = principalArg(L, c, uc, sc, imp);
     const call = `useCase.execute(command${caller})`;
-    const needsResult = !!info.returnType && (then.hasReturns || (!!uc.idempotencyKey && !then.raises));
+    const needsResult = !!info.returnType && (!!then.returns || (!!uc.idempotencyKey && !then.raises));
     if (then.raises) {
       importError(L, imp, then.raises);
       T("expectRejects");
@@ -409,7 +409,7 @@ function useCaseScenario(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenari
       }
     } else {
       c.line(needsResult ? `const result = await ${call};` : `await ${call};`);
-      if (then.hasReturns && info.returnType) c.line(expectEqual("result", then.returns, info.returnType, imp, L));
+      if (then.returns && info.returnType) c.line(expectEqual("result", then.returns.value, info.returnType, imp, L));
       if (deps.uow) c.line("expect(unitOfWork.committed).toBe(true);");
     }
     if (deps.audit) {

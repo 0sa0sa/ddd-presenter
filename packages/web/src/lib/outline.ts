@@ -2,7 +2,7 @@
  * Pure derivations from the model IR for the Web views (tree, diagram, scenarios).
  * Kept framework-free so they are unit-tested with `bun test`.
  */
-import { formatPath, type Analysis, type Diagnostic, type ModelIR, type Path, type StepIR } from "@ddd/core";
+import { formatPath, type Analysis, type Diagnostic, type ModelIR, type Path, type ScenarioThenIR, type StepIR } from "@ddd/core";
 
 export type Kind =
   | "context"
@@ -346,10 +346,10 @@ export function scenarioCards(model: ModelIR): ScenarioCard[] {
   return out;
 }
 
-function thenLines(t: ModelIR["contexts"][number]["useCases"][number]["scenarios"][number]["then"]): string[] {
+function thenLines(t: ScenarioThenIR): string[] {
   const out: string[] = [];
   if (t.raises) out.push(`${t.raises} で失敗する`);
-  if (t.hasReturns) out.push(`${show(t.returns)} が返る`);
+  if ("returns" in t && t.returns) out.push(`${show(t.returns.value)} が返る`);
   if (Array.isArray(t.state)) for (const s of t.state) out.push(`${s.aggregate} ${show(s.id)} の ${Object.entries(s.fields).map(([k, v]) => `${k} は ${show(v)}`).join("、")}`);
   else if (t.state) out.push(Object.entries(t.state).map(([k, v]) => `${k} は ${show(v)}`).join("、"));
   if (t.emits) out.push(t.emits.length ? `${t.emits.map((e) => e.event).join("、")} が発生する` : "イベントは発生しない");

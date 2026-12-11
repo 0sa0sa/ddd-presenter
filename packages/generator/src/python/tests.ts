@@ -540,7 +540,7 @@ function useCaseScenario(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioI
       }
     } else if (info.returnType) {
       c.line(`result = ${call}`);
-      if (then.hasReturns) c.line(assertEquals("result", pyValue(then.returns, info.returnType, vctx)));
+      if (then.returns) c.line(assertEquals("result", pyValue(then.returns.value, info.returnType, vctx)));
       if (deps.transactional) c.line("assert unit_of_work.committed");
     } else {
       c.line(call);

@@ -446,7 +446,7 @@ export interface AggregateScenarioIR extends Located {
     | { kind: "construct"; fields: Record<string, ScenarioValue>; path: Path }
     | { kind: "operation"; operation: string; args: Record<string, ScenarioValue>; path: Path }
     | { kind: "factory"; factory: string; args: Record<string, ScenarioValue>; path: Path };
-  then: ScenarioThenIR;
+  then: AggregateThenIR;
 }
 
 export interface UseCaseScenarioIR extends Located {
@@ -462,20 +462,33 @@ export interface UseCaseScenarioIR extends Located {
     path: Path;
   };
   when: { input: Record<string, ScenarioValue>; path: Path };
-  then: ScenarioThenIR;
+  then: UseCaseThenIR;
 }
 
-export interface ScenarioThenIR extends Located {
+interface ThenIR extends Located {
   raises?: string;
-  /** Aggregate scenarios: single state map. Use case scenarios: list of stored aggregates. */
-  state?: Record<string, ScenarioValue> | { aggregate: string; id: ScenarioValue; fields: Record<string, ScenarioValue>; path: Path }[];
   emits?: { event: string; fields: Record<string, ScenarioValue>; path: Path }[];
-  hasReturns: boolean;
-  returns?: ScenarioValue;
 }
 
-export interface ScenarioPrincipalIR extends Located {
-  anonymous: boolean;
+/** `then` of an aggregate scenario: the resulting state as one map. */
+export interface AggregateThenIR extends ThenIR {
+  state?: Record<string, ScenarioValue>;
+}
+
+/** `then` of a use case scenario: the stored aggregates, and the returned value. */
+export interface UseCaseThenIR extends ThenIR {
+  state?: { aggregate: string; id: ScenarioValue; fields: Record<string, ScenarioValue>; path: Path }[];
+  /** `returns:` as written (`null` included); absent when the scenario does not check the result. */
+  returns?: { value: ScenarioValue };
+}
+
+export type ScenarioThenIR = AggregateThenIR | UseCaseThenIR;
+
+/** Who runs a scenario: nobody (`principal: null`), or a principal with roles and claims. */
+export type ScenarioPrincipalIR = ({ anonymous: true } & Located) | KnownPrincipalIR;
+
+export interface KnownPrincipalIR extends Located {
+  anonymous: false;
   id?: ScenarioValue;
   roles: string[];
   claims: Record<string, ScenarioValue>;

@@ -27,7 +27,8 @@ import type {
   TenancyIR,
   AggregateTenancy,
   ScenarioPrincipalIR,
-  ScenarioThenIR,
+  AggregateThenIR,
+  UseCaseThenIR,
   SecurityIR,
   StateGuardIR,
   StepIR,
@@ -336,16 +337,15 @@ function readEntity(r: Reader, o: Obj, path: Path, extraKeys: readonly string[])
   };
 }
 
-function readThen(r: Reader, value: unknown, path: Path, useCase: boolean): ScenarioThenIR {
-  const then: ScenarioThenIR = { hasReturns: false, path };
+function readThen(r: Reader, value: unknown, path: Path, useCase: false): AggregateThenIR;
+function readThen(r: Reader, value: unknown, path: Path, useCase: true): UseCaseThenIR;
+function readThen(r: Reader, value: unknown, path: Path, useCase: boolean): AggregateThenIR | UseCaseThenIR {
+  const then: { path: Path; raises?: string; returns?: { value: unknown }; state?: AggregateThenIR["state"] | UseCaseThenIR["state"]; emits?: AggregateThenIR["emits"] } = { path };
   const o = r.obj(value, path, "then");
-  if (!o) return then;
+  if (!o) return then as AggregateThenIR | UseCaseThenIR;
   r.keys(o, useCase ? ["raises", "state", "emits", "returns"] : ["raises", "state", "emits"], path, "then");
   then.raises = r.str(o, "raises", path, false);
-  if ("returns" in o) {
-    then.hasReturns = true;
-    then.returns = o.returns;
-  }
+  if (useCase && "returns" in o) then.returns = { value: o.returns };
   if (o.state !== undefined) {
     if (useCase) {
       then.state = r.list(o, "state", path).flatMap(({ value: sv, path: sp }) => {
@@ -372,7 +372,7 @@ function readThen(r: Reader, value: unknown, path: Path, useCase: boolean): Scen
       return [{ event, fields: r.dataMap(eo, "fields", ep), path: ep }];
     });
   }
-  return then;
+  return then as AggregateThenIR | UseCaseThenIR;
 }
 
 function readAggregateScenario(r: Reader, value: unknown, path: Path): AggregateScenarioIR | undefined {
@@ -400,22 +400,21 @@ function readAggregateScenario(r: Reader, value: unknown, path: Path): Aggregate
   if (wo.construct !== undefined) {
     when = { kind: "construct", fields: r.dataMap(wo, "construct", wpath), path: [...wpath, "construct"] };
   } else if (wo.operation !== undefined) {
-    when = { kind: "operation", operation: r.str(wo, "operation", wpath, true) ?? "", args: r.dataMap(wo, "args", wpath), path: wpath };
+    const operation = r.str(wo, "operation", wpath, true);
+    const args = r.dataMap(wo, "args", wpath);
+    if (operation !== undefined) when = { kind: "operation", operation, args, path: wpath };
   } else if (wo.factory !== undefined) {
-    when = { kind: "factory", factory: r.str(wo, "factory", wpath, true) ?? "", args: r.dataMap(wo, "args", wpath), path: wpath };
+    const factory = r.str(wo, "factory", wpath, true);
+    const args = r.dataMap(wo, "args", wpath);
+    if (factory !== undefined) when = { kind: "factory", factory, args, path: wpath };
   } else {
     r.bag.error("invalid-scenario", 'when must contain one of "construct", "operation" or "factory"', wpath);
     return undefined;
   }
   if (o.then === undefined) r.bag.error("missing-key", 'Missing required key "then"', path);
-  return {
-    name,
-    description: r.str(o, "description", path, false),
-    given,
-    when,
-    then: readThen(r, o.then ?? {}, [...path, "then"], false),
-    path,
-  };
+  const description = r.str(o, "description", path, false);
+  const then = readThen(r, o.then ?? {}, [...path, "then"], false);
+  return when ? { name, description, given, when, then, path } : undefined;
 }
 
 function readAggregate(r: Reader, value: unknown, path: Path): AggregateIR | undefined {
@@ -1026,7 +1025,7 @@ function readRateLimit(r: Reader, value: unknown, path: Path): RateLimitIR | "no
 function readScenarioPrincipal(r: Reader, go: Obj, gpath: Path): ScenarioPrincipalIR | undefined {
   if (!("principal" in go)) return undefined;
   const path = [...gpath, "principal"];
-  if (go.principal === null) return { anonymous: true, roles: [], claims: {}, path };
+  if (go.principal === null) return { anonymous: true, path };
   const o = r.obj(go.principal, path, "given.principal");
   if (!o) return undefined;
   r.keys(o, ["id", "roles", "claims", "tenant", "platform_roles"], path, "given.principal");
