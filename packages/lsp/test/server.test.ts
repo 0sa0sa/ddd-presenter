@@ -175,6 +175,11 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       const labels = c.result.items.map((i: any) => i.label);
       expect(labels).toContain("EmailBlocked");
       expect(labels).toContain("publish");
+      // The names come from the symbol index: fields, enum values and commands too, with what hover shows.
+      expect(labels).toEqual(expect.arrayContaining(["expires_at", "pending", "IssueInvitation"]));
+      const blocked = c.result.items.find((i: any) => i.label === "EmailBlocked");
+      expect(blocked.detail).toBe("error EmailBlocked");
+      expect(blocked.documentation.value).toContain("email_blocked");
       const h = await client.request("textDocument/hover", { textDocument: { uri: flowUri }, position: pos });
       expect(h.result.contents.value).toContain("email_blocked");
       const d = await client.request("textDocument/definition", { textDocument: { uri: flowUri }, position: pos });

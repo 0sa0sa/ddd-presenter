@@ -1780,7 +1780,7 @@ export function definition(text: string, offset: number): DefinitionResult | und
 }
 
 /** The hover text of a declared symbol (the same text in both formats). */
-export function describeSymbol(ix: Indexed, decl: SymbolDecl): string | undefined {
+export function describeSymbol(ix: Pick<Indexed, "model" | "analysis">, decl: SymbolDecl): string | undefined {
   const ctx = ix.model?.contexts.find((c) => c.name === decl.context);
   if (!ctx) return undefined;
   const aggregate = ctx.aggregates.find((a) => a.name === decl.owner);
