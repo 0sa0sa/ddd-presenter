@@ -1,4 +1,5 @@
-import { analyzeBoard, boardGhosts, boardToDrawio, boardToSvg, contextMap, parseDrawio, phaseOf, retargetGhosts, sampleBoard, STICKY_KINDS, suggestAggregates, toggleVote, type Board, type BoardGhost, type DrawioPage, type ModelIR, type StickyKind } from "@ddd/core";
+import { analyzeBoard, boardGhosts, boardToDrawio, boardToSvg, contextMap, parseDrawio, phaseOf, retargetGhosts, sampleBoard, STICKY_KINDS, suggestAggregates, toggleVote, type Board, type BoardGhost, type DrawioPage, type StickyKind } from "@ddd/board";
+import type { ModelIR } from "@ddd/core";
 import { downloadBlob, downloadSvgAsPng, safeFileName } from "../../lib/download.ts";
 import {
   applyEdgeChanges,

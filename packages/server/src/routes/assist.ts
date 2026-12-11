@@ -1,5 +1,5 @@
 /** AI assistance: inline predictions, proposals, board ideas and the workshop facilitator. */
-import { type BoardGhost, boardGhosts, facilitatorBrief, facilitatorTurn, placeSuggestions, proposalScope, type ProposalKind, proposeLocally } from "@ddd/core";
+import { type BoardGhost, boardGhosts, facilitatorBrief, facilitatorTurn, placeSuggestions, proposalScope, type ProposalKind, proposeLocally } from "@ddd/board";
 import type { Hono } from "hono";
 import type { Deps } from "../deps.ts";
 import { fitToCursor } from "../fit.ts";

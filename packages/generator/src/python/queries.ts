@@ -5,16 +5,8 @@
  *
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
-import {
-  principalAuthorize,
-  queryParamsOwner,
-  type ColumnIR,
-  type QueryPlan,
-  type QueryScenarioIR,
-  type TableIR,
-  type Type,
-  usesPermissions,
-} from "@ddd/core";
+import { principalAuthorize, queryParamsOwner, type ColumnIR, type QueryScenarioIR, type TableIR, type Type, usesPermissions } from "@ddd/core";
+import type { QueryPlan } from "../query-plan.ts";
 import { requirementKwargs, rolesTuple, securityModule } from "./security.ts";
 import { constructAggregate, defaultTenantPy, otherTenantPy, principalPy, tenantPy } from "./tests.ts";
 

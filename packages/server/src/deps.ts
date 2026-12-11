@@ -1,5 +1,6 @@
 /** The database, the options and the helpers every route module shares; built once per app. */
-import { type Board, normalizeBoard, validateModelText, type ValidateResult } from "@ddd/core";
+import { type Board, normalizeBoard } from "@ddd/board";
+import { validateModelText, type ValidateResult } from "@ddd/core";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { type ModelAssistant, PROVIDER_LABEL, type ProviderId } from "./ai.ts";

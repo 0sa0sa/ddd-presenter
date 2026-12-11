@@ -16,12 +16,12 @@ import {
   TENANT_FIELD,
   useCaseScope,
   usesPermissions,
-  type QueryPlan,
   type QueryScenarioIR,
   type ResolvedPrincipal,
   type UseCaseIR,
   type UseCaseScenarioIR,
 } from "@ddd/core";
+import type { QueryPlan } from "./query-plan.ts";
 import { otherPrincipalId, otherValue, protectedQuery, scopeMembers, spaced, useCaseAuthorization, type ContextView } from "./shared.ts";
 
 type Params = Record<string, unknown>;

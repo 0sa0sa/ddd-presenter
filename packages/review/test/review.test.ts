@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 const SAMPLE_MODEL = await Bun.file(new URL("../../../examples/cleaning-platform/model.ddd.yaml", import.meta.url)).text();
-import { reviewFindings, reviewQuestions, validateModelText, type ReviewQuestion } from "../src/index.ts";
+import { reviewFindings, reviewQuestions, type ReviewQuestion } from "../src/review.ts";
+import { validateModelText } from "@ddd/core";
 
 const fixture = (name: string) => readFileSync(new URL(`../../generator/test/fixtures/${name}.ddd.yaml`, import.meta.url), "utf8");
 const questions = (text: string) => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { STICKY_KINDS } from "@ddd/core";
+import { STICKY_KINDS } from "@ddd/board";
 
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 

@@ -7,14 +7,14 @@
  * `rls: on` and `off`, and on PGlite as a non-superuser role: a raw SELECT sees one tenant, writes of another fail.
  */
 import { describe, expect, test } from "bun:test";
-import { validateModelText } from "@ddd/core";
+import { validateModelText, tableOf } from "@ddd/core";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { generatePython, generateTypeScript, type GenerationOutput } from "../src/index.ts";
 import { psycopgText, queryStatements, repositorySql } from "../src/sql.ts";
 import { TS_API_DEPENDENCIES, TS_DEPENDENCIES, TS_SECURITY_DEPENDENCIES } from "../src/typescript/index.ts";
-import { planQuery, tableOf } from "@ddd/core";
+import { planQuery } from "../src/query-plan.ts";
 import { installDependencies, run, writeProject as writeFiles } from "./ts-project.ts";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", name), "utf8");

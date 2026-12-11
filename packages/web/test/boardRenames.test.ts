@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Board } from "@ddd/core";
+import type { Board } from "@ddd/board";
 import { applyRenames } from "../src/lib/boardRenames.ts";
 
 const twoContexts: Board = {

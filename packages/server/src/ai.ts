@@ -5,7 +5,7 @@
  * and nothing is sent unless the workspace owner enabled AI.
  */
 import Anthropic from "@anthropic-ai/sdk";
-import { type Board, type FacilitatorBrief, type Proposal, readProposalAnswer } from "@ddd/core";
+import { type Board, type FacilitatorBrief, type Proposal, readProposalAnswer } from "@ddd/board";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

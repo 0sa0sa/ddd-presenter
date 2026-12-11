@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { boardGhosts } from "../src/facilitator.ts";
 import {
-  boardGhosts,
   commandTextFor,
   eventNameFor,
   eventTextFor,
@@ -10,13 +10,11 @@ import {
   proposalScope,
   proposeLocally,
   readProposalAnswer,
-  sampleBoard,
   suggestInline,
-  unifiedDiff,
-  validateModelText,
   verbFromState,
-  type Board,
-} from "../src/index.ts";
+} from "../src/assist.ts";
+import { sampleBoard, type Board } from "../src/discovery.ts";
+import { unifiedDiff, validateModelText } from "@ddd/core";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 /** The sample without the revoke operation (and what depends on it). */

@@ -1,5 +1,5 @@
 /** The AI facilitator's conversation in the browser: storage, what is sent with a turn, adding its stickies. */
-import { retargetGhosts, STICKY_KINDS, type Board, type BoardGhost, type FacilitatorMessage } from "@ddd/core";
+import { retargetGhosts, STICKY_KINDS, type Board, type BoardGhost, type FacilitatorMessage } from "@ddd/board";
 import { onBoard } from "./boardOps.ts";
 
 /** Messages kept per board in this browser (the server accepts this many with each turn). */

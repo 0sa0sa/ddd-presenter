@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { applyBoardOps, diffBoard, normalizeBoard, parseBoardOps, sampleBoard, toggleVote, type Board, type BoardItem } from "../src/index.ts";
+import { applyBoardOps, diffBoard, parseBoardOps } from "../src/board-ops.ts";
+import { normalizeBoard, sampleBoard, type Board, type BoardItem } from "../src/discovery.ts";
+import { toggleVote } from "../src/workshop.ts";
 
 const ev = (id: string, text: string, x = 0): BoardItem => ({ id, kind: "event", text, x, y: 0, w: 160, h: 100 });
 const board = (items: BoardItem[], more: Partial<Board> = {}): Board => ({ version: 1, items, frames: [], connectors: [], ...more });

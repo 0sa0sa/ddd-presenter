@@ -1,5 +1,5 @@
 /** Discovery boards (EventStorming canvas). */
-import { applyBoardOps, type Board, emptyBoard, parseBoardOps } from "@ddd/core";
+import { applyBoardOps, type Board, emptyBoard, parseBoardOps } from "@ddd/board";
 import type { Context, Hono } from "hono";
 import { newId, now } from "../db.ts";
 import type { Deps } from "../deps.ts";

@@ -1,4 +1,5 @@
-import { addModelElementsToBoard, applyEdits, compareBoardWithModel, frameOf, renameOnBoard, SUBDOMAIN_LABEL, type Board, type ModelElementRef, type ModelIR, type StaleSticky, type SyncKind } from "@ddd/core";
+import { addModelElementsToBoard, compareBoardWithModel, frameOf, renameOnBoard, SUBDOMAIN_LABEL, type Board, type ModelElementRef, type StaleSticky, type SyncKind } from "@ddd/board";
+import { applyEdits, type ModelIR } from "@ddd/core";
 import { useMemo } from "react";
 
 const KIND_LABEL: Record<SyncKind, string> = { context: "コンテキスト", aggregate: "集約", command: "コマンド（操作）", event: "イベント", policy: "ポリシー" };

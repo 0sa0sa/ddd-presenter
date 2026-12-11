@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { addModelElementsToBoard, applyEdits, boardToModel, compareBoardWithModel, emptyBoard, frameOf, renameOnBoard, symbolId, validateModelText, type Board } from "../src/index.ts";
+import { addModelElementsToBoard, compareBoardWithModel, renameOnBoard } from "../src/sync.ts";
+import { applyEdits, symbolId, validateModelText } from "@ddd/core";
+import { boardToModel, emptyBoard, frameOf, type Board } from "../src/discovery.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 const model = (text: string) => validateModelText(text).model!;

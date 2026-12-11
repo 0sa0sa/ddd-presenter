@@ -5,12 +5,22 @@
  */
 import { parse as yamlParse } from "yaml";
 import { operationsRunBy, useCaseSkeleton } from "./discovery.ts";
-import { applyEdits, type EditOp } from "./edit.ts";
-import type { AggregateIR, ContextIR, ModelIR, OperationIR } from "./ir.ts";
-import { parseModel } from "./parse.ts";
-import { resolveType, type Type } from "./types.ts";
-import { pascal, SNAKE, toSnake } from "./names.ts";
-import { analyzeModel, validateModelText } from "./validate.ts";
+import {
+  applyEdits,
+  type EditOp,
+  type AggregateIR,
+  type ContextIR,
+  type ModelIR,
+  type OperationIR,
+  parseModel,
+  resolveType,
+  type Type,
+  pascal,
+  SNAKE,
+  toSnake,
+  analyzeModel,
+  validateModelText,
+} from "@ddd/core";
 
 // ---------------------------------------------------------------------------
 // Words

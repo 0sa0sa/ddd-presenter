@@ -3,7 +3,7 @@
  * Views come and go; the stores stay, so leaving a view or signing in again as the same person never drops an
  * unsaved edit. The sessions belong to the signed-in user: when someone else signs in, they are closed.
  */
-import { applyBoardOps, diffBoard, type Board } from "@ddd/core";
+import { applyBoardOps, diffBoard, type Board } from "@ddd/board";
 import { api as realApi } from "../api.ts";
 import { applyRenames, type Rename } from "./boardRenames.ts";
 import { currentUser, onUserChange } from "./currentUser.ts";

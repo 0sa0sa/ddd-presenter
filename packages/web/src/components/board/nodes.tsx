@@ -1,4 +1,4 @@
-import { STICKY_KINDS, SUBDOMAIN_LABEL, type BoardFrame, type BoardGhost, type BoardItem, type BoardLane, type StickyKind } from "@ddd/core";
+import { STICKY_KINDS, SUBDOMAIN_LABEL, type BoardFrame, type BoardGhost, type BoardItem, type BoardLane, type StickyKind } from "@ddd/board";
 import { Handle, NodeResizer, Position, type Node, type NodeProps } from "@xyflow/react";
 import { useEffect, useRef, useState } from "react";
 

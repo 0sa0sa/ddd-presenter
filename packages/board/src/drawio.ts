@@ -9,7 +9,7 @@
  * attributes, so it imports back as the same board except for votes and comments.
  */
 import { deflateSync, Inflate, strFromU8, strToU8 } from "fflate";
-import { drawioFile, xmlAttr as escAttr } from "./text-escape.ts";
+import { drawioFile, xmlAttr as escAttr } from "@ddd/core";
 import { isPastTense, STICKY_KINDS, SUBDOMAIN_LABEL, type Board, type BoardConnector, type BoardFrame, type BoardItem, type BoardLane, type StickyKind, type StickyMeta, type Subdomain } from "./discovery.ts";
 
 // ---------------------------------------------------------------------------

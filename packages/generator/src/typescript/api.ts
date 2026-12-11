@@ -13,7 +13,7 @@ import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { zodSchema } from "./types.ts";
 import { readAccessName } from "./security.ts";
 import { inputName, itemName, pageName, queryClass } from "./queries.ts";
-import type { QueryPlan } from "@ddd/core";
+import type { QueryPlan } from "../query-plan.ts";
 import { contextQueryPlans, hasQueries, protectedAggregates } from "../shared.ts";
 import { procedureSecurity, queryErrors, readErrors, useCaseErrors, type ErrorStatus, type ProcedureAuth, type ProcedureRateLimit } from "../service-plan.ts";
 

@@ -1,5 +1,5 @@
 /** After the model is saved, stickies that pointed at a renamed type follow the new name on every board. */
-import { renameOnBoard, type Board } from "@ddd/core";
+import { renameOnBoard, type Board } from "@ddd/board";
 
 export interface Rename {
   from: string;

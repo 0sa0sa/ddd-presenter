@@ -5,16 +5,6 @@ import {
   MANIFEST_FILE,
   modelSourceText,
   parseModel,
-  parseReviewAnswers,
-  reviewAnswersTemplate,
-  reviewFindings,
-  reviewMarkdown,
-  reviewQuestions,
-  flowDiagrams,
-  flowsMarkdown,
-  behaviorChanges,
-  proofDiagnostics,
-  proofsMarkdown,
   type ProofReport,
   ruleUsage,
   SCHEMA_VERSION,
@@ -27,6 +17,18 @@ import {
   type GenerationTarget,
   type Path,
 } from "@ddd/core";
+import {
+  parseReviewAnswers,
+  reviewAnswersTemplate,
+  reviewFindings,
+  reviewMarkdown,
+  reviewQuestions,
+  flowDiagrams,
+  flowsMarkdown,
+  behaviorChanges,
+  proofDiagnostics,
+  proofsMarkdown,
+} from "@ddd/review";
 import { computePlan, generate, GENERATOR_VERSION, unifiedDiff, type Manifest, type Plan } from "@ddd/generator";
 import { leanProject, proveProject, verifyModel } from "@ddd/verify";
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";

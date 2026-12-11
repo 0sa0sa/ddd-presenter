@@ -1,4 +1,4 @@
-import { drawioToBoard, emptyBoard, STICKY_KINDS, type Board, type DrawioPage, type DrawioTarget, type StickyKind } from "@ddd/core";
+import { drawioToBoard, emptyBoard, STICKY_KINDS, type Board, type DrawioPage, type DrawioTarget, type StickyKind } from "@ddd/board";
 import { useMemo, useState } from "react";
 import { Modal } from "../Modal.tsx";
 

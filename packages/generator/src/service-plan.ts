@@ -12,7 +12,6 @@ import {
   aggregateScope,
   effectiveRateLimit,
   enumPrefix,
-  planQuery,
   principalAuthorize,
   procedurePath,
   protoPackage,
@@ -30,12 +29,12 @@ import {
   type AuthorizeIR,
   type ContextAnalysis,
   type ModelIR,
-  type QueryPlan,
   type RateLimitIR,
   type StepIR,
   type Type,
   type UseCaseIR,
 } from "@ddd/core";
+import { planQuery, type QueryPlan } from "./query-plan.ts";
 import { hasQueries, type ContextView } from "./shared.ts";
 
 export type CType =

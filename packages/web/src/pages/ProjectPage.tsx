@@ -1,4 +1,5 @@
-import { applyEdits, diffBoard, emptyBoard, modelElements, ruleUsage, symbolParts, unifiedDiff, validateModelText, type Diagnostic, type EditOp, type ModelIR, type Path, type SymbolKind } from "@ddd/core";
+import { applyEdits, ruleUsage, symbolParts, unifiedDiff, validateModelText, type Diagnostic, type EditOp, type ModelIR, type Path, type SymbolKind } from "@ddd/core";
+import { diffBoard, emptyBoard, modelElements } from "@ddd/board";
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, ApiError, describeError, type Me, type Role } from "../api.ts";
 import { href, navigate } from "../App.tsx";

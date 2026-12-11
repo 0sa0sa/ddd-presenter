@@ -6,5 +6,8 @@
   "dependencies": {
     "@ddd/core": "workspace:*",
     "z3-solver": "5.2.0"
+  },
+  "devDependencies": {
+    "@ddd/review": "workspace:*"
   }
 }

@@ -1,18 +1,14 @@
+import { applyFlowBlock, flowBlocks, type Analysis, type FlowEditProblem, type ModelIR } from "@ddd/core";
 import {
-  applyFlowBlock,
   eventFlowToMermaid,
-  flowBlocks,
   flowDiagrams,
   flowReviewTargets,
   sequenceToMermaid,
-  type Analysis,
-  type FlowEditProblem,
   type FlowRef,
   type FlowReviewTarget,
-  type ModelIR,
   type ReviewQuestion,
   type ReviewVerdict,
-} from "@ddd/core";
+} from "@ddd/review";
 import { useEffect, useMemo, useState } from "react";
 import type { StoredAnswer } from "../lib/review.ts";
 import { EventFlowSvg, SequenceSvg } from "./FlowDiagrams.tsx";

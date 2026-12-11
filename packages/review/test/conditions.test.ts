@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { TExpr } from "../src/checker.ts";
+import type { TExpr } from "@ddd/core";
 import { conditionText, describeCondition } from "../src/conditions.ts";
 
 const e = (x: object) => x as TExpr;

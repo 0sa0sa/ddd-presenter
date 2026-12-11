@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 const SAMPLE_MODEL = await Bun.file(new URL("../../../examples/cleaning-platform/model.ddd.yaml", import.meta.url)).text();
-import { applyFlowBlock, eventFlowToMermaid, flowBlock, flowBlocks, flowDiagrams, flowsMarkdown, sequenceToMermaid, validateModelText, type SeqItem } from "../src/index.ts";
+import { applyFlowBlock, flowBlock, flowBlocks, validateModelText } from "@ddd/core";
+import { eventFlowToMermaid, flowDiagrams, flowsMarkdown, sequenceToMermaid, type SeqItem } from "../src/flows.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`../../generator/test/fixtures/${name}.ddd.yaml`, import.meta.url), "utf8");
 const diagrams = (text: string) => {

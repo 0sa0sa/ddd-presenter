@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { boardToModel, checkExpression, makeEnv, operationPlan, proposeLocally, sampleBoard, T, validateModelText, type ContextIR, type Type } from "@ddd/core";
+import { boardToModel, proposeLocally, sampleBoard } from "@ddd/board";
+import { checkExpression, makeEnv, operationPlan, T, validateModelText, type ContextIR, type Type } from "@ddd/core";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

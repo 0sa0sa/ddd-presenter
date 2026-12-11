@@ -5,7 +5,7 @@
  * and placing model elements on the board.
  */
 import { frameOf, STICKY_KINDS, type Board, type BoardFrame, type BoardItem, type Subdomain } from "./discovery.ts";
-import type { ContextIR, ModelIR } from "./ir.ts";
+import type { ContextIR, ModelIR } from "@ddd/core";
 
 export type SyncKind = "context" | "aggregate" | "command" | "event" | "policy";
 

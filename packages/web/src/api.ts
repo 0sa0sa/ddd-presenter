@@ -1,4 +1,5 @@
-import type { Board, BoardGhost, BoardOp, Diagnostic, FacilitatorTurn, ProofReport, Proposal, ProposalScope, RuleUsage } from "@ddd/core";
+import type { Board, BoardGhost, BoardOp, FacilitatorTurn, Proposal, ProposalScope } from "@ddd/board";
+import type { Diagnostic, ProofReport, RuleUsage } from "@ddd/core";
 import { setCurrentUser } from "./lib/currentUser.ts";
 import type { StoredAnswer } from "./lib/review.ts";
 

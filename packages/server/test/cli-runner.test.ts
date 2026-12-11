@@ -65,7 +65,7 @@ describe("Claude Code provider", () => {
     const reply = { reply: "The user's email address is Operator@Example.com.", suggestions: [], next_phase: "", focus_item_ids: [], options: ["operator@example.com"] };
     const run: Runner = async () => ({ code: 0, stdout: JSON.stringify({ is_error: false, result: "", structured_output: reply }), stderr: "" });
     const ai = assistantWith(claudeCodeCompleter({ run, cwd: "/tmp", redact: ["operator@example.com"] }));
-    const { facilitatorBrief } = await import("@ddd/core");
+    const { facilitatorBrief } = await import("@ddd/board");
     const board = { version: 1 as const, items: [], frames: [], connectors: [] };
     const answer = await ai.facilitate({ board, brief: facilitatorBrief(board), history: [] });
     expect(JSON.stringify(answer)).not.toMatch(/operator@example\.com/i);

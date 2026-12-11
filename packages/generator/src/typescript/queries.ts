@@ -10,16 +10,8 @@
  *
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
-import {
-  principalAuthorize,
-  queryParamsOwner,
-  type ColumnIR,
-  type QueryPlan,
-  type QueryScenarioIR,
-  type TableIR,
-  type Type,
-  usesPermissions,
-} from "@ddd/core";
+import { principalAuthorize, queryParamsOwner, type ColumnIR, type QueryScenarioIR, type TableIR, type Type, usesPermissions } from "@ddd/core";
+import type { QueryPlan } from "../query-plan.ts";
 
 import { Code, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";

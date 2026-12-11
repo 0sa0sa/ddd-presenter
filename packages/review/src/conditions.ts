@@ -3,7 +3,7 @@
  * (flows.ts). Null checks before a comparison of the same value are left out; what is not put into words is shown
  * as written.
  */
-import type { TExpr } from "./checker.ts";
+import type { TExpr } from "@ddd/core";
 
 /** What a reviewer calls an element: its short description, else its name. */
 export const plainName = (x: { name: string; description?: string }) => {

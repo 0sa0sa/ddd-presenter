@@ -1,4 +1,6 @@
-import { behaviorChanges, unifiedDiff, validateModelText, type Proposal, type ProposalScope } from "@ddd/core";
+import { behaviorChanges } from "@ddd/review";
+import { unifiedDiff, validateModelText } from "@ddd/core";
+import { type Proposal, type ProposalScope } from "@ddd/board";
 import { useEffect, useMemo, useState } from "react";
 import { api, describeError } from "../api.ts";
 import { PROPOSE_KINDS, type ProposeKind } from "../lib/propose.ts";

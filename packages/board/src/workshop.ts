@@ -4,9 +4,8 @@
  * timeline problems, duplicates, dot votes, and a static SVG of the board for sharing.
  */
 import { analyzeBoard, frameOf, STICKY_KINDS, SUBDOMAIN_LABEL, type Board, type BoardItem, type StickyKind } from "./discovery.ts";
-import type { ModelIR } from "./ir.ts";
+import { type ModelIR, xmlText as esc } from "@ddd/core";
 import { compareBoardWithModel } from "./sync.ts";
-import { xmlText as esc } from "./text-escape.ts";
 
 export interface WorkshopCheck {
   label: string;

@@ -17,7 +17,7 @@ import { build, commandRecord, defaultTenant, importError, otherTenant, principa
 
 import { expectEqual, record, typedValue } from "./values.ts";
 import { inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
-import type { QueryPlan } from "@ddd/core";
+import type { QueryPlan } from "../query-plan.ts";
 import { queryKey, queryPath } from "./api.ts";
 import { contextQueryPlans, protectedQuery } from "../shared.ts";
 import { scenarioTenant } from "../test-plan.ts";

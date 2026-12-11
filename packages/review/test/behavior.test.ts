@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { behaviorChanges, validateModelText } from "../src/index.ts";
+import { behaviorChanges } from "../src/behavior.ts";
+import { validateModelText } from "@ddd/core";
 
 const ORDERING = readFileSync(new URL("../../generator/test/fixtures/ordering.ddd.yaml", import.meta.url), "utf8");
 const SECURE = readFileSync(new URL("../../generator/test/fixtures/secure-queries.ddd.yaml", import.meta.url), "utf8");

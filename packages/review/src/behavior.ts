@@ -6,13 +6,27 @@
  * An edit made to get past a check (by an AI or a person) usually weakens the check itself; listing those first,
  * next to the diff, is how a reviewer catches it ("which inputs does this change accept that were refused before?").
  */
-import type { Path } from "./diagnostics.ts";
-import type { AggregateIR, AuthorizeIR, Constraints, ContextIR, EnumIR, FieldIR, InvariantIR, ModelIR, RateLimitIR, StepIR, UseCaseIR } from "./ir.ts";
-import type { QueryFilterIR, QueryIR } from "./ir.ts";
+import {
+  type Path,
+  type AggregateIR,
+  type AuthorizeIR,
+  type Constraints,
+  type ContextIR,
+  type EnumIR,
+  type FieldIR,
+  type InvariantIR,
+  type ModelIR,
+  type RateLimitIR,
+  type StepIR,
+  type UseCaseIR,
+  type QueryFilterIR,
+  type QueryIR,
+  effectiveRateLimit,
+  windowSeconds,
+  stateMachines,
+  type Analysis,
+} from "@ddd/core";
 import { reviewQuestions, type ModelAnswer } from "./review.ts";
-import { effectiveRateLimit, windowSeconds } from "./security.ts";
-import { stateMachines } from "./statemachine.ts";
-import type { Analysis } from "./validate.ts";
 
 export type BehaviorChangeKind = "answer" | "invariant" | "guard" | "scenario" | "constraint" | "access" | "lifecycle" | "effect";
 

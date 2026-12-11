@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { applyEdits, boardToModel, invokerOf, parseModel, planFromBoard, planToEdits, sampleBoard, useCaseSkeleton, validateModelText, type Board, type BoardItem } from "../src/index.ts";
+import { applyEdits, parseModel, validateModelText } from "@ddd/core";
+import { boardToModel, invokerOf, planFromBoard, planToEdits, sampleBoard, useCaseSkeleton, type Board, type BoardItem } from "../src/discovery.ts";
 
 const sticky = (id: string, kind: BoardItem["kind"], text: string, x: number, y = 0, extra: Partial<BoardItem> = {}): BoardItem => ({ id, kind, text, x, y, w: 160, h: 100, ...extra });
 const MODEL = (body: string) => `schema_version: 1\nproject: x\ngeneration:\n  package: x\ncontexts:\n${body}`;

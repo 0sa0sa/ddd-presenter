@@ -1,4 +1,5 @@
-import { itemsInFrame, SUBDOMAIN_LABEL, type AggregateCandidate, type Board, type BoardGhost, type ContextLink, type Finding, type ModelIR } from "@ddd/core";
+import { itemsInFrame, SUBDOMAIN_LABEL, type AggregateCandidate, type Board, type BoardGhost, type ContextLink, type Finding } from "@ddd/board";
+import type { ModelIR } from "@ddd/core";
 import { useState } from "react";
 import { addConnector, addItem } from "../../lib/boardOps.ts";
 import { FacilitatorPanel } from "./FacilitatorPanel.tsx";

@@ -1,4 +1,4 @@
-import type { EventFlowGraph, EventNode, SeqParticipantKind, SequenceDiagram } from "@ddd/core";
+import type { EventFlowGraph, EventNode, SeqParticipantKind, SequenceDiagram } from "@ddd/review";
 import { useMemo } from "react";
 import { layoutEvents, layoutSequence, LINE } from "../lib/flowLayout.ts";
 

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { boardToDrawio, compressDrawioPage, drawioToBoard, emptyBoard, frameOf, parseDrawio, sampleBoard, type Board, type DrawioPage } from "../src/index.ts";
+import { readFileSync } from "node:fs";
+import { architectureToDrawio, deriveArchitecture, layoutArchitecture, validateModelText } from "@ddd/core";
+import { boardToDrawio, compressDrawioPage, drawioToBoard, parseDrawio, type DrawioPage } from "../src/drawio.ts";
+import { emptyBoard, frameOf, sampleBoard, type Board } from "../src/discovery.ts";
 
 const page = (text: string): DrawioPage => {
   const r = parseDrawio(text);
@@ -159,5 +162,19 @@ describe("draw.io round trip", () => {
     expect(frames(back)).toEqual(frames(board));
     expect(back.lanes?.map((l) => [l.title, l.y, l.h])).toEqual([["Lane A", -50, 900]]);
     expect(back.items.some((i) => i.kind === "note")).toBe(false);
+  });
+});
+
+describe("the architecture's draw.io export", () => {
+  test("reads back with every element and relation", () => {
+    const text = readFileSync(new URL("../../../examples/cleaning-platform-ts/model.ddd.yaml", import.meta.url), "utf8");
+    const r = validateModelText(text);
+    const v = deriveArchitecture(r.model!, r.analysis).containers;
+    const parsed = parseDrawio(architectureToDrawio(v, layoutArchitecture(v)));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.pages[0]!.shapes.length).toBe(v.elements.length + v.groups.length);
+      expect(parsed.pages[0]!.edges.length).toBe(v.relations.length);
+    }
   });
 });

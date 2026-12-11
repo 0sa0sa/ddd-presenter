@@ -1,4 +1,5 @@
-import { boardToModel, STICKY_KINDS, unifiedDiff, type Board, type NameRequest } from "@ddd/core";
+import { boardToModel, STICKY_KINDS, type Board, type NameRequest } from "@ddd/board";
+import { unifiedDiff } from "@ddd/core";
 import { useMemo, useState } from "react";
 import { DiffView } from "../DiffView.tsx";
 import { Modal } from "../Modal.tsx";

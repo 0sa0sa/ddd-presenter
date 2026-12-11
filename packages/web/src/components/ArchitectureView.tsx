@@ -11,7 +11,6 @@ import {
   RATE_LIMIT_UNITS,
   RELATIONSHIP_PATTERNS,
   SUBDOMAIN_KINDS,
-  SUBDOMAIN_LABEL,
   type Analysis,
   type ArchElement,
   type ArchKind,
@@ -28,6 +27,7 @@ import {
   type RelationshipPattern,
   type SubdomainKind,
 } from "@ddd/core";
+import { SUBDOMAIN_LABEL } from "@ddd/board";
 import { Background, ConnectionMode, Controls, Handle, MarkerType, Position, ReactFlow, type Connection, type Edge, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api.ts";

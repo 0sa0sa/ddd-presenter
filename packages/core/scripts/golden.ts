@@ -8,7 +8,8 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { flowsMarkdown, reviewMarkdown, reviewQuestions, splitModelText, stateMachines, validateModelText } from "@ddd/core";
+import { flowsMarkdown, reviewMarkdown, reviewQuestions } from "@ddd/review";
+import { splitModelText, stateMachines, validateModelText } from "@ddd/core";
 import { generate } from "@ddd/generator";
 import { leanProject, verifyModel } from "@ddd/verify";
 

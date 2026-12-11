@@ -4,12 +4,23 @@
  * Suggestions are proposals only; nothing is decided automatically.
  */
 import { parseDocument } from "yaml";
-import { applyEdits, type EditOp } from "./edit.ts";
-import { parseModel } from "./parse.ts";
-import { PASCAL, pascal, SNAKE, toSnake } from "./names.ts";
-import { analyzeModel, parseEventRef, validateModelText } from "./validate.ts";
-import type { Diagnostic } from "./diagnostics.ts";
-import type { ContextIR, ModelIR, StepIR, UseCaseIR } from "./ir.ts";
+import {
+  applyEdits,
+  type EditOp,
+  parseModel,
+  PASCAL,
+  pascal,
+  SNAKE,
+  toSnake,
+  analyzeModel,
+  parseEventRef,
+  validateModelText,
+  type Diagnostic,
+  type ContextIR,
+  type ModelIR,
+  type StepIR,
+  type UseCaseIR,
+} from "@ddd/core";
 
 // ---------------------------------------------------------------------------
 // Board document

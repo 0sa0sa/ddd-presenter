@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { proofDiagnostics, proofQuestions, proofsMarkdown, validateModelText, type ProofReport } from "@ddd/core";
+import { proofDiagnostics, proofQuestions, proofsMarkdown } from "@ddd/review";
+import { validateModelText, type ProofReport } from "@ddd/core";
 import { verifyModel } from "../src/index.ts";
 
 const fixture = (name: string) => readFileSync(new URL(`../../generator/test/fixtures/${name}.ddd.yaml`, import.meta.url), "utf8");

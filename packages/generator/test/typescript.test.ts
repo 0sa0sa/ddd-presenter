@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { boardToModel, checkExpression, complete, deriveViolations, hover, makeEnv, proposeLocally, sampleBoard, T, validateModelText, type ContextAnalysis, type ContextIR, type ModelIR, type Type } from "@ddd/core";
+import { boardToModel, proposeLocally, sampleBoard } from "@ddd/board";
+import { checkExpression, complete, deriveViolations, hover, makeEnv, T, validateModelText, type ContextAnalysis, type ContextIR, type ModelIR, type Type } from "@ddd/core";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { computePlan, generate, generatePython, generateTypeScript, renderManifest, sha256 } from "../src/index.ts";

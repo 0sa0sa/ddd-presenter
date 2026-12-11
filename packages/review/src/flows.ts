@@ -4,15 +4,24 @@
  * chain use cases across contexts. Derived from the model only, as data the Web editor draws (SVG) and the CLI writes
  * (Mermaid). Pure, no Node APIs.
  */
-import type { TExpr } from "./checker.ts";
-import type { Path } from "./diagnostics.ts";
-import { type AggregateIR, type ContextIR, type ModelIR, principalAuthorize, type StepIR, type UseCaseIR } from "./ir.ts";
-import type { QueryIR } from "./ir.ts";
-import { generationFeatures } from "./architecture.ts";
+import {
+  type TExpr,
+  type Path,
+  type AggregateIR,
+  type ContextIR,
+  type ModelIR,
+  principalAuthorize,
+  type StepIR,
+  type UseCaseIR,
+  type QueryIR,
+  generationFeatures,
+  isTenantScoped,
+  parseEventRef,
+  type Analysis,
+  fnv1a,
+  mermaidText,
+} from "@ddd/core";
 import { conditionWords, plainName } from "./conditions.ts";
-import { isTenantScoped } from "./security.ts";
-import { parseEventRef, type Analysis } from "./validate.ts";
-import { fnv1a, mermaidText } from "./text-escape.ts";
 
 /** `context`: the application of another context (a policy runs one of its use cases). */
 export type SeqParticipantKind = "person" | "server" | "security" | "app" | "aggregate" | "db" | "events" | "context";

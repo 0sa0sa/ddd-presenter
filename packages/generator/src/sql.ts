@@ -14,8 +14,9 @@
  * - optional parameters are `($n::t IS NULL OR …)`; the search predicate is a separate statement variant so the
  *   trigram index is used whenever a search runs.
  */
-import type { ColumnIR, ContextAnalysis, ModelIR, QueryPlan, SqlType, TableIR } from "@ddd/core";
-import { MAX_IDENTIFIER_LENGTH, planQuery, tableOf, VERSION_COLUMN } from "@ddd/core";
+import { type ColumnIR, type ContextAnalysis, type ModelIR, type SqlType, type TableIR, MAX_IDENTIFIER_LENGTH, tableOf, VERSION_COLUMN } from "@ddd/core";
+import type { QueryPlan } from "./query-plan.ts";
+import { planQuery } from "./query-plan.ts";
 import { createHash } from "node:crypto";
 import { quotedProject } from "./output.ts";
 

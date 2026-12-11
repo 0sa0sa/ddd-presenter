@@ -12,9 +12,9 @@ import {
   sampleBoard,
   suggestAggregates,
   suggestCodeName,
-  validateModelText,
   type Board,
-} from "../src/index.ts";
+} from "../src/discovery.ts";
+import { validateModelText } from "@ddd/core";
 
 const SAMPLE_MODEL = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 const EMPTY_MODEL = `schema_version: 1

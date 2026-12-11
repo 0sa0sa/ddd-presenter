@@ -8,19 +8,42 @@
  * Deterministic and derived from the model only; ids are built from element names, so answers keep their question
  * when the model is edited elsewhere.
  */
-import { proofQuestions, type ProofReport } from "./proofs.ts";
+import { proofQuestions } from "./proofs.ts";
+import {
+  type ProofReport,
+  referencedFields,
+  type TExpr,
+  type Path,
+  formatPath,
+  toSnake,
+  type AggregateIR,
+  type AuthorizeIR,
+  type ContextIR,
+  type EntityIR,
+  type FieldIR,
+  type ModelIR,
+  type PrincipalAuthorizeIR,
+  type SecurityIR,
+  type UseCaseIR,
+  type QueryIR,
+  roleNames,
+  aggregateScope,
+  isTenantScoped,
+  leadingLoads,
+  makePrincipal,
+  roleIncludes,
+  rolePermissions,
+  satisfies,
+  useCaseScope,
+  type AccessScope,
+  stateMachines,
+  type StateMachine,
+  type Analysis,
+  type ContextAnalysis,
+} from "@ddd/core";
 import { parse as yamlParse } from "yaml";
-import { referencedFields, type TExpr } from "./checker.ts";
-import type { Path } from "./diagnostics.ts";
-import { formatPath } from "./diagnostics.ts";
-import { toSnake } from "./names.ts";
-import type { AggregateIR, AuthorizeIR, ContextIR, EntityIR, FieldIR, ModelIR, PrincipalAuthorizeIR, SecurityIR, UseCaseIR } from "./ir.ts";
-import type { QueryIR } from "./ir.ts";
-import { roleNames, aggregateScope, isTenantScoped, leadingLoads, makePrincipal, roleIncludes, rolePermissions, satisfies, useCaseScope, type AccessScope } from "./security.ts";
 import { conditionText, describeCondition, plainName, words, type Names } from "./conditions.ts";
 import { flowDiagrams, flowReviewTargets } from "./flows.ts";
-import { stateMachines, type StateMachine } from "./statemachine.ts";
-import type { Analysis, ContextAnalysis } from "./validate.ts";
 
 export const REVIEW_CATEGORIES = {
   tenancy: "組織（テナント）の分離",

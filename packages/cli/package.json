@@ -6,6 +6,7 @@
   "dependencies": {
     "@ddd/core": "workspace:*",
     "@ddd/generator": "workspace:*",
+    "@ddd/review": "workspace:*",
     "@ddd/verify": "workspace:*"
   },
   "bin": {

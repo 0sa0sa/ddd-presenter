@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boardGhosts, emptyBoard, sampleBoard, type Board, type BoardGhost } from "@ddd/core";
+import { boardGhosts, emptyBoard, sampleBoard, type Board, type BoardGhost } from "@ddd/board";
 import { acceptGhost, acceptGhosts, addComment, addConnector, addFrame, addItem, addLane, duplicate, frameContents, History, moveBy, removeComment, onBoard, removeIds, updateItem, updateLane, visibleGhosts } from "../src/lib/boardOps.ts";
 import { applyRenames } from "../src/lib/boardRenames.ts";
 

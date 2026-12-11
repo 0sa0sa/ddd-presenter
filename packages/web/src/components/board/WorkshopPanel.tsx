@@ -1,4 +1,5 @@
-import { DEFAULT_VOTES, phaseOf, STICKY_KINDS, voteRanking, votesLeft, WORKSHOP_PHASES, type Board, type ModelIR } from "@ddd/core";
+import { DEFAULT_VOTES, phaseOf, STICKY_KINDS, voteRanking, votesLeft, WORKSHOP_PHASES, type Board } from "@ddd/board";
+import type { ModelIR } from "@ddd/core";
 import { useEffect, useState } from "react";
 
 /** Remaining time of the shared timebox, updated every second. */

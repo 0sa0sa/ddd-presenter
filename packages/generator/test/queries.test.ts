@@ -5,7 +5,8 @@
  * and order equal to the in-memory readers, the trigram GIN index used, optimistic locking.
  */
 import { describe, expect, test } from "bun:test";
-import { planQuery, tableOf, validateModelText, type ColumnIR } from "@ddd/core";
+import { planQuery } from "../src/query-plan.ts";
+import { tableOf, validateModelText, type ColumnIR } from "@ddd/core";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,6 +38,21 @@ const file = (out: GenerationOutput, path: string) => {
 };
 
 describe("queries: what the generators emit", () => {
+  test("plans resolve (identity appended, relevance only with search)", () => {
+    const ca = validateModelText(QUERIES).analysis!.contexts.get("Directory")!;
+    const plans = ca.ir.queries.map((q) => planQuery(ca.ir, ca.fieldTypes, q)!);
+    expect(plans.map((p) => p.keys.map((k) => (k.relevance ? "relevance" : `${k.column!.name} ${k.direction}`)))).toEqual([
+      ["relevance", "joined_at desc", "id desc"],
+      ["status asc", "points desc", "id desc"],
+      ["display_name asc", "id asc"],
+      ["joined_at asc", "id asc"],
+    ]);
+    // Parameters are optional unless `required: true`.
+    expect(plans[0]!.params.map((p) => p.type.k)).toEqual(["optional", "optional"]);
+    expect(plans[2]!.params.map((p) => p.type.k)).toEqual(["primitive"]);
+    expect(plans[0]!.search).toMatchObject({ mode: "trigram", minSimilarity: 0.3, prefilter: true });
+  });
+
   test("layout: read side, persistence and DDL for contexts with queries, in both targets", () => {
     const t = ts().files.map((f) => f.path);
     for (const p of [

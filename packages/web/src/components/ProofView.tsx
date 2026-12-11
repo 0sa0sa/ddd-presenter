@@ -1,18 +1,5 @@
-import {
-  applyEdits,
-  exampleText,
-  formatPath,
-  proofScenario,
-  proofSourceText,
-  proofsMarkdown,
-  validateModelText,
-  type ModelIR,
-  type Path,
-  type ProofReport,
-  type ProofResult,
-  type ReviewQuestion,
-  type ReviewVerdict,
-} from "@ddd/core";
+import { applyEdits, formatPath, proofScenario, validateModelText, type ModelIR, type Path, type ProofReport, type ProofResult } from "@ddd/core";
+import { exampleText, proofSourceText, proofsMarkdown, type ReviewQuestion, type ReviewVerdict } from "@ddd/review";
 import { useMemo, useState } from "react";
 import type { ProofReason } from "../api.ts";
 import { downloadBlob, safeFileName } from "../lib/download.ts";

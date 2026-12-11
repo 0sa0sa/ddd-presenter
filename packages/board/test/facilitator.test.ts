@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { facilitatorBrief, facilitatorTurn, MAX_SUGGESTIONS, placeSuggestions, retargetGhosts, sampleBoard, type Board, type StickySuggestion } from "../src/index.ts";
+import { facilitatorBrief, facilitatorTurn, MAX_SUGGESTIONS, placeSuggestions, retargetGhosts, type StickySuggestion } from "../src/facilitator.ts";
+import { sampleBoard, type Board } from "../src/discovery.ts";
 
 const item = (id: string, kind: Board["items"][number]["kind"], text: string, x: number, y = 0) => ({ id, kind, text, x, y, w: 160, h: 100 });
 const board = (items: Board["items"] = []): Board => ({ version: 1, items, frames: [], connectors: [] });

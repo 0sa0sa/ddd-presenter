@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyBoardOps, toggleVote, type Board, type BoardItem } from "@ddd/core";
+import { applyBoardOps, toggleVote, type Board, type BoardItem } from "@ddd/board";
 import { ApiError } from "../src/api.ts";
 import { setCurrentUser } from "../src/lib/currentUser.ts";
 import { ProjectSession, projectSession, type Api } from "../src/lib/projectSession.ts";

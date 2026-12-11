@@ -1,5 +1,5 @@
 /** The レビュー tab's state: the stored answers against the current questions (docs/11 §11). */
-import { reviewFindings, type ReviewFinding, type ReviewQuestion, type ReviewVerdict } from "@ddd/core";
+import { reviewFindings, type ReviewFinding, type ReviewQuestion, type ReviewVerdict } from "@ddd/review";
 
 export interface StoredAnswer {
   answer: ReviewVerdict | null;

@@ -1,4 +1,5 @@
-import { flowsMarkdown, formatPath, REVIEW_CATEGORIES, reviewMarkdown, reviewQuestions, validateModelText, type Analysis, type ModelIR, type Path, type ProofReport, type ReviewQuestion, type ReviewVerdict } from "@ddd/core";
+import { flowsMarkdown, REVIEW_CATEGORIES, reviewMarkdown, reviewQuestions, type ReviewQuestion, type ReviewVerdict } from "@ddd/review";
+import { formatPath, validateModelText, type Analysis, type ModelIR, type Path, type ProofReport } from "@ddd/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, describeError, type ProofReason } from "../api.ts";
 import { downloadBlob, safeFileName } from "../lib/download.ts";

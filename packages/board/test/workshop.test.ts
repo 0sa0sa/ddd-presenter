@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { analyzeBoard, boardToModel, boardToSvg, duplicateStickies, normalizeBoard, parseDrawio, phaseOf, sampleBoard, timelineIssues, toggleVote, validateModelText, voteRanking, votesLeft, WORKSHOP_PHASES, type Board } from "../src/index.ts";
+import { analyzeBoard, boardToModel, normalizeBoard, sampleBoard, type Board } from "../src/discovery.ts";
+import { boardToSvg, duplicateStickies, phaseOf, timelineIssues, toggleVote, voteRanking, votesLeft, WORKSHOP_PHASES } from "../src/workshop.ts";
+import { parseDrawio } from "../src/drawio.ts";
+import { validateModelText } from "@ddd/core";
 
 const ev = (id: string, text: string, x: number) => ({ id, kind: "event" as const, text, x, y: 0, w: 160, h: 100 });
 

@@ -1,4 +1,4 @@
-import { phaseOf, STICKY_KINDS, WORKSHOP_PHASES, type Board, type BoardGhost, type FacilitatorMessage } from "@ddd/core";
+import { phaseOf, STICKY_KINDS, WORKSHOP_PHASES, type Board, type BoardGhost, type FacilitatorMessage } from "@ddd/board";
 import { useEffect, useRef, useState } from "react";
 import { api, describeError } from "../../api.ts";
 import { acceptGhosts, newId, onBoard } from "../../lib/boardOps.ts";

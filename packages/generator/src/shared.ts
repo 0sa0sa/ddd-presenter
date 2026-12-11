@@ -6,7 +6,6 @@
 import {
   claimType,
   leadingLoads,
-  planQuery,
   principalAuthorize,
   queryScope,
   requiresPrincipal,
@@ -19,7 +18,6 @@ import {
   type ModelIR,
   type PolicyInfo,
   type PolicyIR,
-  type QueryPlan,
   type RelationshipIR,
   type ScenarioThenIR,
   type SecurityIR,
@@ -29,6 +27,7 @@ import {
   type Type,
   type UseCaseIR,
 } from "@ddd/core";
+import { planQuery, type QueryPlan } from "./query-plan.ts";
 
 /** What the shared functions read of a target's layout of one context. */
 export interface ContextView {
