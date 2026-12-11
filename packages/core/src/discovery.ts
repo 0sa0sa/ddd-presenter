@@ -11,6 +11,9 @@ import { analyzeModel, parseEventRef, validateModelText } from "./validate.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import type { StepIR } from "./ir.ts";
 
+// Item-level board changes live in their own module; exported from here so `@ddd/core` carries them.
+export * from "./board-ops.ts";
+
 // ---------------------------------------------------------------------------
 // Board document
 // ---------------------------------------------------------------------------

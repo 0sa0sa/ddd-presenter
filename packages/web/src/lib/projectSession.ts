@@ -3,24 +3,18 @@
  * Views come and go; the stores stay, so leaving a view or signing in again as the same person never drops an
  * unsaved edit. The sessions belong to the signed-in user: when someone else signs in, they are closed.
  */
-import type { Board } from "@ddd/core";
+import { applyBoardOps, diffBoard, type Board } from "@ddd/core";
 import { api as realApi } from "../api.ts";
 import { applyRenames, type Rename } from "./boardRenames.ts";
-import { mergeBoards, type MergeConflict } from "./boardMerge.ts";
 import { currentUser, onUserChange } from "./currentUser.ts";
 import { clearDraft, readDraft, writeDraft, type ModelDraft } from "./drafts.ts";
 import { DocSync, type Timers } from "./sync.ts";
 
 export type Positions = Record<string, { x: number; y: number }>;
-export type Api = Pick<typeof realApi, "model" | "saveModel" | "board" | "saveBoard" | "boards" | "layout" | "saveLayout" | "architectureLayout" | "saveArchitectureLayout">;
-
-export interface BoardMergeNote {
-  conflicts: MergeConflict[];
-  theirs: Board;
-}
+export type Api = Pick<typeof realApi, "model" | "saveModel" | "board" | "boardOps" | "boards" | "layout" | "saveLayout" | "architectureLayout" | "saveArchitectureLayout">;
 
 export type ModelSync = DocSync<string, Awaited<ReturnType<Api["saveModel"]>>>;
-export type BoardSync = DocSync<Board, { version: number; board: Board }, BoardMergeNote>;
+export type BoardSync = DocSync<Board, { version: number; board: Board }>;
 export type LayoutSync = DocSync<Positions>;
 
 export interface SessionOptions {
@@ -146,18 +140,24 @@ export class ProjectSession {
     let s = this.boards.get(boardId);
     if (!s) {
       const { api, id } = this;
-      s = new DocSync<Board, { version: number; board: Board }, BoardMergeNote>({
+      // The name the server signs our votes and comments with (it is not the session's user id).
+      let me = "";
+      s = new DocSync<Board, { version: number; board: Board }>({
         load: async () => {
           const r = await api.board(id, boardId);
+          me = r.user;
           return { version: r.version, value: r.board, by: r.updated_by, at: r.updated_at };
         },
-        save: (b, base) => api.saveBoard(id, b, base, boardId),
-        theirs: (body) => body.board as Board,
-        // The server signs new comments with the session user.
+        // Only what changed is sent; the server applies it to the board as it is now, so there is never a 409.
+        save: (b, _version, _label, base) => api.boardOps(id, diffBoard(base, b, me), boardId),
+        // Other people's changes and the server's stamps (comment authors) come back with the answer.
         stored: (r) => r.board,
-        merge: (base, local, theirs) => {
-          const m = mergeBoards(base, local, theirs);
-          return { value: m.board, note: m.conflicts.length ? { conflicts: m.conflicts, theirs } : undefined };
+        // Boards that differ only in key order (an element rebuilt by the canvas) have nothing to send.
+        equals: (a, b) => a === b || diffBoard(a, b, me).length === 0,
+        rebase: (sent, local, stored) => {
+          const r = applyBoardOps(stored, diffBoard(sent, local, me), me);
+          // A replay the server would refuse is sent as it is, and the server answers why.
+          return "board" in r ? r.board : local;
         },
         autosave: 800,
         poll: 4000,
@@ -188,7 +188,7 @@ export class ProjectSession {
         },
         save: (positions, base) => api.saveArchitectureLayout(id, level, positions, base),
         theirs: (body) => (body.positions ?? {}) as Positions,
-        merge: (_base, local, theirs) => ({ value: { ...theirs, ...local } }),
+        merge: (_base, local, theirs) => ({ ...theirs, ...local }),
         autosave: 400,
         timers: this.timers,
       });

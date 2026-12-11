@@ -4,6 +4,8 @@
  * The store owns the server's last known version (`base`) and what the user sees (`local`), so saving keeps working
  * after the view that edited it is gone. Saves are single-flight; a 409 is merged (or raised for the user); only
  * errors that can pass (offline, 429, 5xx) are retried; polling never replaces an edit made while it was in flight.
+ * A document whose server merges each change into its current value (boards) has no 409: `rebase` replays the edits
+ * made during a save onto what the server stored.
  */
 import { ApiError, describeError } from "../api.ts";
 
@@ -24,7 +26,7 @@ export interface SyncError {
   retrying: boolean;
 }
 
-export interface SyncState<T, N = never> {
+export interface SyncState<T> {
   /** The server's version as we last saw it. Undefined until loaded. */
   base?: Doc<T>;
   /** What the user sees and edits. */
@@ -35,8 +37,6 @@ export interface SyncState<T, N = never> {
   error?: SyncError;
   /** Someone else saved and this document is not merged automatically: the user chooses. */
   conflict?: Doc<T>;
-  /** What the last automatic merge wants the user to know (for example stickies both sides changed). */
-  note?: N;
   /** Bumped whenever the server's value replaced the local one (load, poll, taking theirs). */
   remote: { rev: number; by?: string | null; at?: string | null };
 }
@@ -53,15 +53,18 @@ const realTimers: Timers = {
   clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
 
-export interface SyncOptions<T, R extends { version: number }, N> {
+export interface SyncOptions<T, R extends { version: number }> {
   load: () => Promise<Remote<T>>;
-  save: (value: T, baseVersion: number, label?: string) => Promise<R>;
+  /** `base` is the server's value the save builds on. */
+  save: (value: T, baseVersion: number, label: string | undefined, base: T) => Promise<R>;
   /** The server's value from a 409 answer. */
   theirs?: (body: Record<string, unknown>) => T;
   /** The value the server stored, read from a save's answer (default: what was sent). */
   stored?: (response: R) => T;
   /** Automatic merge on 409. Without it a 409 becomes `conflict`. */
-  merge?: (base: T, local: T, theirs: T) => { value: T; note?: N };
+  merge?: (base: T, local: T, theirs: T) => T;
+  /** The user's edits made while `sent` was being saved, replayed onto what the server stored (default: keep the local value). */
+  rebase?: (sent: T, local: T, stored: T) => T;
   equals?: (a: T, b: T) => boolean;
   /** Debounce in ms after an edit; without it the document saves only when asked. */
   autosave?: number;
@@ -80,8 +83,8 @@ const backoff = (n: number) => Math.min(30_000, 2_000 * 2 ** n);
 
 const jsonEquals = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-export class DocSync<T, R extends { version: number } = { version: number }, N = never> {
-  private state: SyncState<T, N> = { dirty: false, saving: false, remote: { rev: 0 } };
+export class DocSync<T, R extends { version: number } = { version: number }> {
+  private state: SyncState<T> = { dirty: false, saving: false, remote: { rev: 0 } };
   private listeners = new Set<() => void>();
   private watchers = 0;
   private loading?: Promise<void>;
@@ -100,12 +103,12 @@ export class DocSync<T, R extends { version: number } = { version: number }, N =
   private readonly timers: Timers;
   private readonly equals: (a: T, b: T) => boolean;
 
-  constructor(private readonly opts: SyncOptions<T, R, N>) {
+  constructor(private readonly opts: SyncOptions<T, R>) {
     this.timers = opts.timers ?? realTimers;
     this.equals = opts.equals ?? jsonEquals;
   }
 
-  get = (): SyncState<T, N> => this.state;
+  get = (): SyncState<T> => this.state;
 
   /** Subscribing starts loading and polling; the last unsubscribe stops polling and saves what is pending now. */
   subscribe = (fn: () => void): (() => void) => {
@@ -235,10 +238,6 @@ export class DocSync<T, R extends { version: number } = { version: number }, N =
     this.set({ conflict: undefined });
   }
 
-  clearNote(): void {
-    this.set({ note: undefined });
-  }
-
   /** While held (for example a sticky's text is being typed), polling does not replace the document. */
   hold(on: boolean): void {
     this.held = on;
@@ -301,13 +300,16 @@ export class DocSync<T, R extends { version: number } = { version: number }, N =
     this.set({ saving: true });
     const claimed = this.claimBase ?? base.version;
     try {
-      const response = await this.opts.save(sent, claimed, label);
+      const response = await this.opts.save(sent, claimed, label, base.value);
       this.claimBase = undefined;
       this.retries = 0;
       this.merges = 0;
       const value = this.opts.stored?.(response) ?? sent;
-      // What the server stored (it may stamp fields) is shown unless the user edited meanwhile.
-      this.set({ saving: false, base: { version: response.version, value }, ...(this.state.local === sent ? { local: value } : {}), error: undefined });
+      const now = this.state.local;
+      const local = now === sent || now === undefined ? value : (this.opts.rebase?.(sent, now, value) ?? now);
+      // The server merged other people's changes into ours: shown as a remote change (undo would revert them).
+      const merged = !this.equals(value, sent);
+      this.set({ saving: false, base: { version: response.version, value }, local, error: undefined, ...(merged ? { remote: { rev: this.state.remote.rev + 1 } } : {}) });
       return { saved: true, version: response.version, response };
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && this.opts.theirs) return this.onConflict(sent, base, e);
@@ -337,13 +339,12 @@ export class DocSync<T, R extends { version: number } = { version: number }, N =
       return { saved: false };
     }
     // Merge against what the user has now, which may be newer than what was sent.
-    const m = merge(base.value, this.state.local ?? sent, theirs);
-    this.set({ saving: false, base: { version, value: theirs }, local: m.value, ...(m.note !== undefined ? { note: m.note } : {}) });
+    this.set({ saving: false, base: { version, value: theirs }, local: merge(base.value, this.state.local ?? sent, theirs) });
     this.again = true;
     return { saved: false };
   }
 
-  private set(patch: Partial<SyncState<T, N>>): void {
+  private set(patch: Partial<SyncState<T>>): void {
     const next = { ...this.state, ...patch };
     next.dirty = next.local !== undefined && next.base !== undefined && (this.claimBase !== undefined || !this.equals(next.local, next.base.value));
     this.state = next;

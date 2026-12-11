@@ -1,4 +1,4 @@
-import type { Board, BoardGhost, Diagnostic, FacilitatorTurn, ProofReport, Proposal, ProposalScope, RuleUsage } from "@ddd/core";
+import type { Board, BoardGhost, BoardOp, Diagnostic, FacilitatorTurn, ProofReport, Proposal, ProposalScope, RuleUsage } from "@ddd/core";
 import { setCurrentUser } from "./lib/currentUser.ts";
 import type { StoredAnswer } from "./lib/review.ts";
 
@@ -299,9 +299,11 @@ export const api = {
   saveArchitectureLayout: (id: string, level: string, positions: Record<string, { x: number; y: number }>, baseVersion: number) =>
     request<{ version: number; positions: Record<string, { x: number; y: number }> }>("PUT", `/api/projects/${id}/architecture-layout`, { level, positions, base_version: baseVersion }),
   board: (id: string, boardId = "main") =>
-    request<{ id: string; name: string; version: number; board: Board; updated_at: string | null; updated_by: string | null; role: Role }>("GET", `/api/projects/${id}/boards/${boardId}`),
+    request<{ id: string; name: string; version: number; board: Board; updated_at: string | null; updated_by: string | null; role: Role; user: string }>("GET", `/api/projects/${id}/boards/${boardId}`),
   saveBoard: (id: string, board: Board, baseVersion: number, boardId = "main") =>
     request<{ version: number; board: Board }>("PUT", `/api/projects/${id}/boards/${boardId}`, { board, base_version: baseVersion }),
+  /** Sends item-level changes; the server applies them on top of the board as it is now and returns the result. */
+  boardOps: (id: string, ops: BoardOp[], boardId = "main") => request<{ version: number; board: Board }>("POST", `/api/projects/${id}/boards/${boardId}/ops`, { ops }),
   boards: (id: string) => request<{ boards: BoardSummary[] }>("GET", `/api/projects/${id}/boards`),
   createBoard: (id: string, name: string) => request<{ id: string; name: string }>("POST", `/api/projects/${id}/boards`, { name }),
   renameBoard: (id: string, boardId: string, name: string) => request<{ id: string; name: string }>("PATCH", `/api/projects/${id}/boards/${boardId}`, { name }),

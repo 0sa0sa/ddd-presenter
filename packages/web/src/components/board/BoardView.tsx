@@ -69,7 +69,6 @@ function BoardCanvas({ projectId, sync, boardId = "main", canEdit, modelText, on
   const rf = useReactFlow();
   const s = useSync(sync);
   const board = s.local;
-  const note = s.note;
   const dirty = s.dirty;
   const [status, setStatus] = useState<string>();
   const [tool, setTool] = useState<Tool>("event");
@@ -739,37 +738,6 @@ function BoardCanvas({ projectId, sync, boardId = "main", canEdit, modelText, on
             onReflect(yaml);
           }}
         />
-      )}
-      {note && (
-        <div className="merge-note" role="status" aria-labelledby="board-conflict">
-          <strong id="board-conflict">ほかの人が同じ付箋を同時に変更しました</strong>
-          <span className="small">
-            {note.conflicts.slice(0, 5).map((c) => `「${c.label}」${c.reason === "deleted" ? "（相手は削除）" : ""}`).join("、")}
-            {note.conflicts.length > 5 ? ` ほか ${note.conflicts.length - 5} 件` : ""}。あなたの変更を残しました。ほかの変更はすべて合わせてあります。
-          </span>
-          <div className="row" style={{ gap: 6 }}>
-            <button className="small-button" onClick={() => focus(note.conflicts.map((c) => c.id))}>
-              該当する付箋を表示
-            </button>
-            <button
-              className="small-button"
-              onClick={() => {
-                const b = sync.get().local;
-                if (!b) return;
-                const ids = new Set(note.conflicts.map((c) => c.id));
-                const t = note.theirs;
-                const pick = <T extends { id: string }>(mine: T[], theirs: T[]) => [...mine.filter((x) => !ids.has(x.id)), ...theirs.filter((x) => ids.has(x.id))];
-                commit({ ...b, items: pick(b.items, t.items), frames: pick(b.frames, t.frames), connectors: pick(b.connectors, t.connectors), ...(b.lanes || t.lanes ? { lanes: pick(b.lanes ?? [], t.lanes ?? []) } : {}) });
-                sync.clearNote();
-              }}
-            >
-              相手の版に戻す
-            </button>
-            <button className="quiet small-button" onClick={() => sync.clearNote()}>
-              閉じる
-            </button>
-          </div>
-        </div>
       )}
     </div>
   );
