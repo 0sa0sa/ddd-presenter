@@ -102,8 +102,10 @@ bun run build:web && bun run start   # ビルドして 1 プロセスで配信�
 
 | パッケージ | 役割 |
 |---|---|
-| `packages/core` | YAML と複数ファイル形式 → IR、Rule 式の型検査、意味検証、記号の索引と言語サービス、構造編集、ボードの操作とモデル化、検査の計画（`OperationPlan`・`SEMANTICS`）、diff。ブラウザでも動く |
-| `packages/generator` | Python と TypeScript の生成、マニフェスト、差分プラン、破壊的変更の検出 |
+| `packages/core` | YAML と複数ファイル形式 → IR、Rule 式の型検査、意味検証、記号の索引と言語サービス、構造編集、検査の計画（`OperationPlan`・`SEMANTICS`）、証明の報告の型、diff。ブラウザでも動く |
+| `packages/board` | EventStorming のボード、操作、ワークショップ、draw.io、モデルとの同期、ボードからのモデル化、AI 進行役のプロンプト（サーバーと Web が使う） |
+| `packages/review` | PM への質問、証明の質問と Markdown、フロー図、振る舞いの差分（CLI と Web が使う） |
+| `packages/generator` | Python と TypeScript の生成、クエリの計画、マニフェスト、差分プラン、破壊的変更の検出 |
 | `packages/verify` | Z3 の証明と反例、Lean の定理（実験的） |
 | `packages/cli` | `ddd` コマンド。原子的な書き込み、lock、手編集の検知 |
 | `packages/server` | Hono + bun:sqlite。ワークスペース、権限、モデルの版、プレビュー、ボード、証明のジョブと保存、AI、監査ログ |

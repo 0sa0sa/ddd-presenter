@@ -23,6 +23,7 @@ const junit = join(mkdtempSync(join(tmpdir(), "ddd-check-")), "tests.xml");
 // The builds come first: the language-server tests run the VS Code bundle and the server tests serve the built Web UI.
 const steps: [string, string[]][] = [
   ["typecheck", ["bun", "run", "typecheck"]],
+  ["package consumers", ["bun", "scripts/consumers.ts", "--check"]],
   ["web build", ["bun", "run", "build:web"]],
   ["vscode build", ["sh", "-c", "cd packages/vscode && bun run build"]],
   ["test", ["bun", "test", "packages", "--reporter=junit", `--reporter-outfile=${junit}`]],
