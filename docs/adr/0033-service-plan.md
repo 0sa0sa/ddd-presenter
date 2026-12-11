@@ -12,7 +12,8 @@ HTTP API、Python の Connect アプリ、JWT の検証を作るかどうかを�
 
 - `generationFeatures(model, target)`（`packages/core/src/architecture.ts`）が、そのターゲットで作るもの（`httpApi`、`pythonConnect`、`jwt`）を返す。両方の生成器、アーキテクチャ図、フロー図がこれを読む。`generatesHttpApi` はなくなった。
 - `connect-plan.ts` は `packages/generator/src/service-plan.ts` になった。手続きごとに、呼べる人（`auth`）、効く rate limit、各エラーの HTTP の状態を持つ。
-- 両ターゲットは同じ流れで手続きを処理する。クライアントの IP か全体で数える rate limit、（principal の手続きなら）認証と現在のテナント、principal かテナントで数える rate limit、本文の解読、Use case かクエリ。表にあるドメインエラーはその状態で返し（表にないものは 422）、それ以外は 500（Connect は `internal`）。
+- `ServicePlan` が定める手続きの流れは、クライアントの IP か全体で数える rate limit、（principal の手続きなら）認証と現在のテナント、principal かテナントで数える rate limit、本文の解読、Use case かクエリ。表にあるドメインエラーはその状態で返し（表にないものは 422）、それ以外は 500（Connect は `internal`）。
+- TS の HTTP API はこの順で動く。Python の Connect は、principal の rpc で認証と現在のテナントを先に確かめ、そのあとで rate limit を 1 回まとめて当てる（IP や全体で数える制限も認証のあと）。どちらも本文を読む前。TS の Connect は本文を解読してから HTTP API の流れに渡す。この違いは 2026-12-11 の時点のコードのもので、揃えるかどうかは残り（docs/13 §3.5）。
 - Python は Connect だけを生成する。REST 層は作らない（既定。持ち主が変えられる）。
 
 ## 退けた案
@@ -23,7 +24,7 @@ HTTP API、Python の Connect アプリ、JWT の検証を作るかどうかを�
 ## 結果
 
 - TypeScript の出力はバイト単位で同じ。
-- Python の Connect は TypeScript と同じ流れになり、生成器は 0.3.1 になった。利用者に見える違い:
+- Python の Connect は認証と rate limit の扱いを TypeScript に合わせ、生成器は 0.3.1 になった。利用者に見える違い:
   - public の rpc は認証しない。前は不正なトークンで unauthenticated を返した。
   - principal の rpc に資格情報がなければ、本文を読む前に unauthenticated（401）を返す。前は Use case が `principal=None` を受けて、本文を読んだあとで断った。
   - テナントの rpc で、principal に現在のテナントがなければ、テナントがないことを示す challenge つきの unauthenticated を返す（TS と同じ）。

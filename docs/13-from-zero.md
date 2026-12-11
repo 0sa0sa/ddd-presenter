@@ -8,7 +8,9 @@
 |---|---|
 | **済** | wave 1 で直し、統合ブランチ `redesign-integration` に入った。main はまだ変えていない |
 | **wave 2** | 各修正報告の「Needs other areas」を配線した。共有の契約は `.audit/fix/WAVE2.md`。統合済み |
-| **残り** | この実行では手を付けない。理由は各節に書く |
+| **wave 3** | §5 の残りの手順を領域ごとに実装し、統合ブランチ `wave3-integrate` に入れた。分担は `.audit/fix/WAVE3.md`。main はまだ変えていない |
+| **既定で決めた（変えられる）** | 持ち主の決定待ちの問いに、wave 3 が既定の答えを置いた。§4 に理由と、変える場合の手順を書く |
+| **残り** | まだ手を付けていない。理由は各節に書く |
 
 ## 1. 目的と結論
 
@@ -105,7 +107,7 @@ files → syntax (yaml | split) → RawModel + SourceMap → read → ModelAst �
 
 ```
 Model ─┬─ OperationPlan ─────┬─ python/domain, typescript/domain
-       │                     ├─ python/properties, typescript/properties（declaredErrors もここから）
+       │                     ├─ python/properties, typescript/properties（宣言するエラーもここから）
        │                     ├─ verify/encode（Z3）, verify/lean
        │                     └─ review（証明の質問）
        ├─ ServicePlan ──────── 両ターゲットの transport（REST・Connect を同じハンドラの流れで）
@@ -188,10 +190,13 @@ docs/reference/      dsl（今の 10）、generated-code（docs/05 §2〜8 と d
 docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、結果）。変えるときは新しい ADR から参照する
 ```
 
-- 今の docs/09 は 900 行の時系列の記録で、今の動作が 4 つのファイルに散っている（ARCH-13）。リファレンスは「今どうなっているか」だけを書く。
+- 前の docs/09 は 900 行の時系列の記録で、今の動作が 4 つのファイルに散っている（ARCH-13）。リファレンスは「今どうなっているか」だけを書く。
 - 「確かめた事実」とテストの一覧は文章にせず、テストの名前にする。
 - `core/test/docs.test.ts` を reference のすべての DSL のコードブロックに広げる。
 - 実行時の動作が docs に依存しないようにする。今は `server/src/ai.ts` が docs/10 をシステムプロンプトとして import している。
+
+**wave 3（手順 30）**: docs/09 を ADR の索引にし、29 節を `docs/adr/0001〜0029` に 1 節 1 ファイルで移した（本文は変えず、「状態」に後の変更を足した）。wave 3 の決定と既定は ADR 0030〜0037。`docs/reference/generated-code.md` を新しく書き、README を短くした。`core/test/docs.test.ts` が、README と docs のすべての相対リンクの行き先と、reference のすべてのコードブロック（生成した例からの抜き出しで、バイト単位で一致する）を確かめる。
+**残り**: docs/10・11 を `docs/reference/` に移すこと（`server/src/ai.ts` が docs/10 のパスを import しているので、先にそれを外す）、01〜08 の `docs/product/` への移動、`cli` と `server-ops` のリファレンス。
 
 ## 3. 領域ごと
 
@@ -214,7 +219,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: `validateModelText` が `locate` を返す（Web の打鍵ごとの二重解析をなくす）。`project` の制御文字を拒む（GP-1 の core 側）。YAML の名前の変更の前後で検査する LSP・Web 側（CORE-9）。
 
-**残り**: CORE-17・18・26（どれも L の組み替えで、直接のバグはない）。`unknown-key` 以外の形のエラーは今も意味の検査を止める（要素が落ちて「unknown type」が連鎖するため）。イベントの宣言。
+**wave 3**: 解析が検査済みの式を IR の要素に載せ（`typed`）、利用側はすべてそこから読む。`ContextAnalysis.exprs` は要素から作るビューとして 1 リリースだけ残す。`exprs.get(` の利用は 0（CORE-17、ARCH-3。手順 17）。`AuthorizeIR` を `public | internal | principal` の判別共用体に、シナリオの principal と `then` も判別共用体に。読めない `when.operation` は `""` でなくシナリオごと落とす（CORE-18 の一部）。Use case・シナリオ・アクセスの検査を `steps.ts`・`scenarios.ts`・`access.ts` のパスに分けた（CORE-26 の一部）。どれも golden（796 ファイル）と診断のコーパスが変わらないことで確かめた。
+
+**残り**: CORE-18・26 の残り（手順 21 の一部。別の担当が作業中）。`unknown-key` 以外の形のエラーは今も意味の検査を止める（要素が落ちて「unknown type」が連鎖するため）。イベントの宣言。
 
 ### 3.2 複数ファイル形式と言語サービス
 
@@ -233,9 +240,11 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 - 重複の報告、`/* */` の改行、文字列内の改行、Enum 値のつづり、パラメータの説明（SPLIT-7〜10、13）。
 - ARCH-1 の暫定: 宣言の位置と違うフィールド番号は `field-number` エラー。書いた契約と生成した契約が黙ってずれることはなくなった。
 
-**済（wave 2）**: `FieldIR.number` と `connect-plan.ts` の `f.number ?? i + 1`（ARCH-1 の本体）。Web の分割ダイアログを `applySplitToYaml` に、CLI を `collectModelSources` に。
+**済（wave 2）**: `FieldIR.number` と `connect-plan.ts`（今の `service-plan.ts`）の `f.number ?? i + 1`（ARCH-1 の本体）。Web の分割ダイアログを `applySplitToYaml` に、CLI を `collectModelSources` に。
 
-**残り**: `SymbolIndex` と参照による名前の変更（今は同名があれば断る）。回復する構文解析器（今は 1 ファイルの構文エラーが、ほかのファイルの意味の診断も隠す）。`reserved` の範囲。ARCH-8。
+**wave 3**: `symbols.ts` が宣言と参照の索引を作り、`symbol-service.ts` がそれをソースの位置に置く。名前の変更・定義・ホバー・参照を両形式で同じ関数にし、同名の宣言があっても選んだ方だけを変える（SPLIT-2、15、CORE-9。手順 18、[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。`.proto`・`.domain`・`.flow` の構文解析器は構文エラーのあとも続け、読めた宣言を残す。1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断と状態機械の検査が消えない（SPLIT-12。手順 19）。
+
+**残り**: フィールド・Enum の値・Use case の名前の変更（手順 18 で外した。別の担当が作業中）。`reserved` の範囲。ARCH-8。
 
 ### 3.3 ディスカバリーボード
 
@@ -252,11 +261,13 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 - draw.io: `ddd_*` 属性での往復、id の衝突、くっついていない矢印、範囲外の文字参照（DISC-4〜6、9）。
 - AI の答えを `unknown` として読む（`placeSuggestions`、`facilitatorTurn`、`readProposalAnswer`）。付箋の案は 8 枚まで。`proposalScope` が範囲外とセキュリティの変更を返す（DISC-7、11、12、21）。
 - 過去形の判定、空き場所の探索、エスケープを 1 つずつに（DISC-8、16、19）。`operationsRunBy` が `StepIR` をたどる（DISC-15 の一部）。
-- 投票とコメントはサーバーがセッションのユーザーで検査し、違反は 403（DISC-13、`board-authorship.ts`）。
+- 投票とコメントはサーバーがセッションのユーザーで検査し、違反は 403（DISC-13。wave 1 は `board-authorship.ts`、wave 3 から `applyBoardOps`）。
 
 **済（wave 2）**: サーバーの `ai.ts` を `readProposalAnswer` に。`/assist/propose` の応答に `scope`、Web は差分の上に出す。ワークショップの判定にモデルを渡す（DISC-18）。パレットを `STICKY_KINDS` から。
 
-**残り**: 項目単位の操作（今もボード全体の JSON と 1 つの版）。`planFromBoard`/`planToEdits` の分割（DISC-15、L）。`boardToSvg` の移動。
+**wave 3**: ボードは `BoardOp[]` を `POST /boards/:id/ops` に送って保存する。サーバーが今のボードに当て、投票とコメントの作者をセッションのユーザーで刻む。409 とボードのマージ（`boardMerge.ts`）、ボード全体の `PUT`、`board-authorship.ts` はなくなった（手順 24、[ADR 0030](adr/0030-board-saves-as-operations.md)）。保存の形（ボードの JSON）は変えていない。`boardToModel` は `planFromBoard` と `planToEdits` の合成になり、112 のボードとモデルの組で出力が同じ（DISC-15。手順 25）。インラインの Use case の提案も `useCaseSkeleton` から作る。
+
+**残り**: `boardToSvg` の移動。`@ddd/board` への分割（手順 22）。
 
 ### 3.4 形式検証
 
@@ -277,7 +288,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: TS の長さが直ったので、エンコーダの過大近似と Lean の `length()` の除外を戻す。両生成で Decimal の 0 割りを ConstraintViolation に。検査器で、エンティティと VO の `construct` を含まない `check_on` をエラーに。サーバーから `verifyModel` に締め切りを渡す。
 
-**残り**: 1 つの `OperationPlan`（L）と `SEMANTICS`。証明済みの結果ごとに生成 TS へ fast-check をかける差分テスト（VER-17 の 2。テストの中で TS プロジェクトを作る仕組みが要る）。Lean のサンドボックスと定理ごとのファイル（VER-8 の 2・3）。式の強弱の判定。証明の結果をモデルのハッシュで引き SQLite に保存する。
+**wave 3**: `operationPlan` と `SEMANTICS` を core に置き、両生成・両プロパティテスト・Z3・Lean・証明の前提の文がそれを読む。`declaredErrors` はなくなった（ARCH-5、VER-18。手順 20、[ADR 0032](adr/0032-operation-plan-and-semantics.md)）。証明済みの結果ごとに生成 TS へ fast-check をかける差分テスト（`differential.test.ts`、7 モデルで 22 件。VER-17）。証明の結果を `version_artifacts` に保存し、モデルの本文のハッシュでも引く（手順 23、[ADR 0034](adr/0034-stored-proofs.md)）。証明の報告に `@ddd/verify` の版を刻み、報告が変わったのに版が同じならテストが落ちる。Lean と `--prove` は実験的（[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
+
+**残り**: Z3 が `max_digits` を見ない経路の健全性の修正（別の担当が作業中）。Lean のサンドボックスと定理ごとのファイル（VER-8 の 2・3）。式の強弱の判定。
 
 ### 3.5 Python 生成
 
@@ -300,7 +313,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: 両生成器で同じ補助関数を共有モジュールへ（GP-19、TS-10 の第 1 段）。Python の `TenantMismatch` を `Exception` に。
 
-**残り**: GP-16、GP-17、GP-19 の計画化。GP-11 の残り（DSL の `verified_by`、テナント内で 403 と 404 が存在を漏らす件。§4.6）。Python の REST 層（§4.6）。
+**wave 3**: Python のランタイムを repo の本物の `.py`（`packages/generator/src/python/templates/`）にし、出力はバイト単位で同じ。`bun run check` が ruff と mypy `--strict` をかける（GP-16。手順 29）。テストとクエリのテストの計画をデータにして両ターゲットで共有した（`test-plan.ts`、`docs.ts`。GP-19、TS-10。手順 16）。Python の Connect が TS と同じく、public の rpc を認証せず、資格情報やテナントのない principal の rpc を本文の前に断る（手順 28、[ADR 0033](adr/0033-service-plan.md)。生成器 0.3.1）。
+
+**残り**: Python の Connect で、IP と全体の rate limit を認証の前に数える（`ServicePlan` の順。今は認証のあとに 1 回まとめて当てる）。GP-17。GP-11 の残り（DSL の `verified_by`、テナント内で 403 と 404 が存在を漏らす件。§4.6）。Python の REST 層は既定で作らない（§4.6）。
 
 ### 3.6 TypeScript 生成
 
@@ -318,7 +333,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: テスト 3 件の更新（`queries.test.ts:185`、`connect.test.ts:35`・`:62`）。`GENERATOR_NAME`/`VERSION` を `output.ts` へ。メモリ内のテナントのリポジトリを `(tenant, id)` で引く。共有の補助モジュール。
 
-**残り**: 計画化（TS-10 の本体）、TS-9（§4.3）、`ServicePlan`。
+**wave 3**: `generationFeatures(model, target)` が HTTP API・JWT を決め、`ServicePlan` が手続きの認証・rate limit・エラーの状態を持つ。TS の出力はバイト単位で同じ（手順 15・28）。テストの計画を Python と共有（TS-10。手順 16）。TS-9 は `format.ts` のままを既定にした（§4.3）。
+
+**残り**: TS-9 を Prettier に替えるかどうか（持ち主の判断）。
 
 ### 3.7 サーバーと CLI
 
@@ -337,7 +354,9 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: エラーの本文の `code`（16 の値）。`GET /api/projects/:id/files?version=n`（生成するパスだけ）。`/assist/propose` の `scope`。`verifyModel` へ締め切りを渡す。CSP から Google Fonts を外す。
 
-**残り**: 汎用の `jobs.ts` と `version_artifacts`（今は生成と証明に別々のキャッシュと制限）。証明のキャッシュをモデルのハッシュで引き保存する。インライン予測用の小さいプロンプト（SC-24。受け入れ率を実際の利用者で測る必要がある）。Claude Code に OS・シェル・作業ディレクトリが渡る件（SC-1 で消せなかった。消すスイッチは OAuth のサインインも止める）。
+**wave 3**: `jobs.ts`（鍵つきの single-flight、並行数と待ちの上限、締め切り。AI の呼び出しの制限もここ）と `version_artifacts`（`generates` と `proof`）。`model_versions.generates` 列はこの表に移った（手順 23）。`/layout` と `layouts` 表を消し、マイグレーションで位置をアーキテクチャのレイアウトの `domain` 段に移した（手順 27）。ボード全体の `PUT` を消した（手順 24）。CLI のヘルプが `--lean`/`--prove` を実験的と書く（手順 31）。
+
+**残り**: インライン予測用の小さいプロンプト（SC-24。受け入れ率を実際の利用者で測る必要がある）。Claude Code に OS・シェル・作業ディレクトリが渡る件（SC-1 で消せなかった。消すスイッチは OAuth のサインインも止める）。
 
 ### 3.8 Web
 
@@ -356,16 +375,20 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 **済（wave 2）**: ログインの入力で `@`・`+`・100 文字。証明の 429 `busy` と `timeout` の表示。他人の投票を変えた保存の 403。エラーコードを `ApiError` に載せる（WEB-14。1 つのコードが複数の文言を持つため `MESSAGE_JA` は残した）。アーキテクチャ図が `files` を使う。401 のあと別のユーザーがサインインしたら保留中のストアを捨てる。
 
-**残り**: ブラウザでの操作確認（この実行では、どの修正担当もブラウザを動かせなかった）。ARCH-9。ファイルの対応表（§4.1）。
+**wave 3**: 「図」タブをなくし、ドメイン図をアーキテクチャ タブの「ドメイン」段にした。位置はアーキテクチャのレイアウトの 1 つの保存先（ARCH-9。手順 27、[ADR 0031](adr/0031-domain-diagram-as-architecture-level.md)）。ボードは操作で保存し、マージのダイアログが消えた（手順 24）。保存中の編集は保存されたボードの上にやり直す（`DocSync.rebase`）。「新しいボードとして読み込む」のあと、一覧より新しいボードを取り直してから「メイン」に戻る。
+
+**残り**: Inspector の手順を `.flow` の印字器で表示する（D7。別の担当が作業中）。ファイルの対応表（§4.1）。
 
 ## 4. 決めてほしいこと
 
 ### 4.1 正とする DSL の形式
 
-- **今**: YAML。Web は YAML だけを保存し、構造編集（ボードの同期、アーキテクチャの操作、Inspector、レビューの「シナリオとして追加」）はすべて YAML への `applyEdits`。例も 2 つとも YAML。2026-10-13 に選んだ方向は複数ファイル形式（docs/09 §24）だが、この実行は YAML を正のまま残した。Web が複数ファイルを編集できるまで切り替えられないため。
+**既定で決めた（変えられる）**: YAML を正のまま残す（[ADR 0035](adr/0035-yaml-stays-canonical.md)）。手順 26 は、持ち主が複数ファイル形式を選ばない限りすることはない。切り替えの前提だった参照による名前の変更と回復する構文解析器は wave 3 で両形式に入った。
+
+- **今**: YAML。Web は YAML だけを保存し、構造編集（ボードの同期、アーキテクチャの操作、Inspector、レビューの「シナリオとして追加」）はすべて YAML への `applyEdits`。例も 2 つとも YAML。2026-10-13 に選んだ方向は複数ファイル形式（[ADR 0024](adr/0024-multi-file-format.md)）だが、この実行は YAML を正のまま残した。Web が複数ファイルを編集できるまで切り替えられないため。
 - **両方を持ち続けるコスト**: DSL の機能ごとに 2 回実装する（YAML の読み取り・スキーマ・補完と、分割形式の字句・構文・出力・言語サービス。`split/*` は 3,784 行）。往復テストは片方にない機能しか見つけない。`generated/proto` が書いた `.proto` と別に作られる（ARCH-8）。
-- **切り替えるコスト**（L、3〜4 PR）: (a) サーバーがプロジェクトをファイルの対応表で保存し、今の YAML を 1 ファイルとして包むマイグレーション。(b) Web の編集をファイルごとの `applyEdits`/`flowedit` に。(c) 書いた `.proto` を `generated/proto` にそのまま写す。(d) 例を 1 つ分割形式に。(e) YAML の言語サービスを凍結。前提として、範囲のある名前の変更（`SymbolIndex`。今は同名があれば断る）と回復する構文解析器が要る。
-- **推奨**: 複数ファイル形式を正にし、YAML は読み込みだけにする。時期は §5 の手順 18・19 のあと。切り替えないなら、YAML を正とし、分割形式を書き出しと読み込みに下げて `split/language.ts` を凍結するのも一貫する。
+- **切り替えるコスト**（L、3〜4 PR）: (a) サーバーがプロジェクトをファイルの対応表で保存し、今の YAML を 1 ファイルとして包むマイグレーション。(b) Web の編集をファイルごとの `applyEdits`/`flowedit` に。(c) 書いた `.proto` を `generated/proto` にそのまま写す。(d) 例を 1 つ分割形式に。(e) YAML の言語サービスを凍結。前提だった範囲のある名前の変更（`SymbolIndex`）と回復する構文解析器は wave 3 で入った。
+- **推奨**: 複数ファイル形式を正にし、YAML は読み込みだけにする。時期は §5 の手順 18・19 のあと（どちらも wave 3 で済）。切り替えないなら、YAML を正とし、分割形式を書き出しと読み込みに下げて `split/language.ts` を凍結するのも一貫する。
 
 ### 4.2 String・Integer の識別子への Ref
 
@@ -375,16 +398,20 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 ### 4.3 Prettier か format.ts か
 
-- **今**: TS 生成は自前の整形 `format.ts`（1,572 行）と、出力器の約 27 の幅の分岐を使う。この実行は残し、理由を docs/09 §16 に書いた（TS-9）。
+**既定で決めた（変えられる）**: `format.ts` のまま（[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
+
+- **今**: TS 生成は自前の整形 `format.ts`（1,572 行）と、出力器の約 27 の幅の分岐を使う。この実行は残し、理由を [ADR 0016](adr/0016-typescript-best-practices.md) に書いた（TS-9）。
 - **測った理由**: 本物の Prettier 3（`printWidth: 100`）を例の生成 `.ts` 72 ファイルにかけると、冷えた状態で 285 ms、変わるファイルは 0。run suite の `prettier --check` は 15 モデルで通る。今替えても利用者に見える違いはない。
 - **替えるコスト**: `generate()` が async になる（CLI、サーバー、生成器のテスト 6 ファイル）。生成器に約 8 MB の依存が増える。**利点**: 約 1,700 行減り、テストしていないモデルでも Prettier と一致する。
-- **決めること**: 「生成は同期で依存なし」（docs/09 §16）を要件として残すか。生成を呼ぶのは CLI とサーバーだけで、どちらも async で動く。
+- **決めること**: 「生成は同期で依存なし」（[ADR 0016](adr/0016-typescript-best-practices.md)）を要件として残すか。生成を呼ぶのは CLI とサーバーだけで、どちらも async で動く。
 - **推奨**: 0 から作るなら Prettier。今は急がず、`prettier --check` に落ちるモデルが出たとき、または生成を async にするときに替える。
 
 ### 4.4 Lean と AI による証明の位置づけ（ARCH-14）
 
+**既定で決めた（変えられる）**: (a)。CLI のヘルプが `--lean`/`--prove` を実験的と書く。`bun run check` は Lean を動かすテストを「想定した飛ばし（expected skip）」として理由つきで出し、`--strict` でもそれだけでは失敗しない。ほかの飛ばしは今までどおり `--strict` で失敗する（`scripts/check.ts` の `EXPECTED_SKIPS`。[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
+
 - **今**: `verify/src/lean.ts`（503 行）と `prove.ts`（214 行）、`ddd verify --lean/--prove`。Lean のツールチェーンと Claude Code が要る。記録された実行では 6 定理のうち 4 を証明した。この環境では Lean のテストを飛ばし、prover は偽物でしか試していない。
-- **この実行で**: 証明文の宣言・メタプログラム・`IO` を拒み、`#print axioms` を完全名で読み、Claude Code を `--safe-mode` で動かす（VER-8〜10）。サンドボックスと定理ごとのファイルは残した。実験的という表示はまだない。
+- **この実行で**: 証明文の宣言・メタプログラム・`IO` を拒み、`#print axioms` を完全名で読み、Claude Code を `--safe-mode` で動かす（VER-8〜10）。サンドボックスと定理ごとのファイルは残した。
 - **選択肢**: (a) CLI のヘルプと README で実験的と書き、`check` から外す。(b) `ddd experimental prove` に移す。(c) 削除する。どれでも Z3、`changes`、プロパティテストは残す（テストがあり、製品の価値がある）。
 - **推奨**: (a)。
 
@@ -399,14 +426,14 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 | 問い | 今 | 選択肢 |
 |---|---|---|
-| Python にも REST 層を作るか（ARCH-6） | Python は Connect だけ。TS は REST の前に Connect の薄い層。セキュリティの配線が 2 通りある | 両ターゲットに同じ輸送（`ServicePlan`、L）／非対称のまま文書化 |
+| Python にも REST 層を作るか（ARCH-6） | **既定で決めた（変えられる）**: Python は Connect だけ。wave 3 で両ターゲットが `ServicePlan` から認証・rate limit・エラーの状態を読む。ただし Python の Connect は IP や全体の rate limit を認証のあとに数え、TS と順が違う（§3.5 の残り）（[ADR 0033](adr/0033-service-plan.md)） | Python に REST 層を足す（`ServicePlan` から作れる。M）／今のまま |
 | メールのクレームの検証を DSL に書けるようにするか（GP-11） | Python は `email_verified` が true でないメールを捨てる | クレームに `verified_by` を書けるようにする／固定の動作のまま |
 | テナント内の存在の漏れ（GP-11） | 読み込み後の `allow_if` の拒否は 403、存在しなければ 404 | 読み込み後の拒否を NotFound にする／今のまま |
 | `check_on` の `on none`（VER-19） | docs/10 は書けると言い、検査器は空の `check_on` を拒む | 文書と分割形式の出力から消す／検査器で受け付ける |
 
 ## 5. 移行計画
 
-各手順は単独で入れられ、`bun test` を緑に保つ。順は価値とコストの比。「済」はこの実行で入れたもの（統合ブランチにあり、main にはまだない）。
+各手順は単独で入れられ、`bun test` を緑に保つ。順は価値とコストの比。「済」は wave 1・2 で入れたもの（統合ブランチにあり、main にはまだない）。「wave 3 済」は `wave3-integrate` に入れたもの。
 
 | # | 状態 | 変えること | 確認 | 大きさ |
 |---|---|---|---|---|
@@ -418,34 +445,34 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | 6 | 済 | TS の HTTP ランタイムを 1 つに、本文の制限（TS-11、TS-4） | run suite（tsc、テスト、eslint、prettier）が 11 の組み合わせで通る | M |
 | 7 | 済 | SQL の値の表し方とテナントの主キー（TS-6、7） | PGlite の DateStyle と 2 テナントのテスト | S |
 | 8 | 済 | AI の答えの境界と提案の範囲（DISC-7、11、12） | `facilitator.test.ts`、`assist.test.ts` | S |
-| 9 | 済 | フィールド番号: 暫定の `field-number` エラー → `FieldIR.number` を `connect-plan.ts` まで → `reserved` | 番号を変えた `.proto` が `generated/proto` と `connect-schema.ts` で同じ番号になる。`fieldno.ts` | M |
+| 9 | 済 | フィールド番号: 暫定の `field-number` エラー → `FieldIR.number` を `connect-plan.ts`（今の `service-plan.ts`）まで → `reserved` | 番号を変えた `.proto` が `generated/proto` と `connect-schema.ts` で同じ番号になる。`fieldno.ts` | M |
 | 10 | 済 | 各修正報告の「Needs other areas」の配線（呼び出し側、CSP、ログインの入力、証明の表示、テストの更新）。両例を再生成 | WAVE2.md の既知の 6 件の失敗が消える。`.audit/baseline.sh` の全項目。各報告の再現スクリプト | S×多数 |
 | 11 | 済（一部） | エラーの本文の `code`、Web のコード → 文言の表、`files` エンドポイント | エラーの本文がすべて一覧のコードを持つ（`errors.test.ts`）。`MESSAGE_JA` は、1 つのコードが複数の文言を持つので残した。アーキテクチャ図がプレビューを呼ばない | S |
-| 12 | 一部済 | 検証の入口（ARCH-11）: `bun run check`（型検査、Web と VS Code のビルド、テスト、両 `verify:example*`）。スキップしたテストを名前で出し、`--strict` でスキップがあれば失敗（済）。CI は `.github/workflows/check.yml`（書いたが、まだ GitHub で走らせていない） | buf のない機械でスキップの一覧が出る。`--strict` で失敗になる | S/M |
+| 12 | 一部済 | 検証の入口（ARCH-11）: `bun run check`（型検査、Web と VS Code のビルド、テスト、両 `verify:example*`、wave 3 から Python のランタイムの ruff と mypy）。スキップしたテストを名前で出し、`--strict` で想定外のスキップがあれば失敗（済。Lean は想定した飛ばし、手順 31）。残り: CI は `.github/workflows/check.yml`（書いたが、まだ GitHub で走らせていない） | buf のない機械でスキップの一覧が出る。`--strict` で失敗になる | S/M |
 | 13 | 済 | ブラウザでの操作確認（同期ストア、`<dialog>`、遅延タブ、ボードの同期） | 済: ログイン（メール形式の名前）、保存の二重押しで PUT 1 回、ボードの自動保存、ボードを離れたあとの通信 0、証明、401 のあとの別ユーザー。409 の衝突ダイアログ（Escape で閉じ、自分の版を v3 として保存）、証明の時間切れの注意、複数ファイル形式の編集が YAML の 3 行だけを変える（コメント 23 個はそのまま）、他人の投票・コメントの保存は 403（API で）。証明の busy（429 のあと 4 秒で頼み直して結果が出る）、YAML を書き直す取り込み（取り込む前にダイアログで警告） | S |
-| 14 | 一部済 | 整理（ARCH-10）: `/board` の削除（済）、版の定数を `python/` から出す（済）、core と web のテストが `cli` のサンプルを使わない（済。`sample.ts` は `ddd init` 用に残す）、vscode → lsp の依存（済）、Inspector の手順を `.flow` の印字器で、docs のずれ（ARCH §2 の D5〜D8） | `graph.ts` でパッケージをまたぐ相対 import が 0。outline のテストに `let` | S |
-| 15 | 残り | `generationFeatures(model, target)` を 1 つ（ARCH-6 の一部） | `architecture.test.ts` がそのまま通る | S |
-| 16 | 第 1 段は済 → 残り | 生成器の共有: 同じ補助関数を共有モジュールへ（wave 2）→ テストとクエリの計画をデータで返す（GP-19、TS-10） | golden がバイト単位で同じ。`dup.ts` で同一の関数が 0 | M |
-| 17 | 残り | 式の型をノードに載せる（ARCH-3、CORE-17 の段階版）。`exprs` は 1 リリースだけ派生のビューで残す | golden が同じ。`exprs.get(` の grep が 0 | M |
-| 18 | 残り | `SymbolIndex` と 1 つの言語サービス、参照による名前の変更（SPLIT-2、15） | 文脈の違う同名の宣言を、断らずに片方だけ変える。両形式で同じテスト | L |
-| 19 | 残り | 回復する構文解析器（SPLIT-12） | 1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断が消えない | M |
-| 20 | 残り | `OperationPlan` と `SEMANTICS` を core に置き、両生成・両 `properties.ts`・`encode.ts`・`lean.ts` を移す（ARCH-5、VER-18） | golden が同じ。反例のシナリオと soundness の fixtures が通る。証明済みごとの fast-check の差分テストを足す | M〜L |
-| 21 | 残り | IR の判別共用体と、検査をパスに分ける（CORE-18、26） | 型検査。診断のコーパスが変わらない | M |
-| 22 | 残り | core を利用者で分ける（ARCH-4）: `@ddd/board`、生成だけの計画を generator へ、`@ddd/review`。1 段だけ再 export を残す | 型検査、全テスト、`vite build` の大きさの差、`consumers.ts` で各モジュールの利用者が 1 群 | M |
-| 23 | 残り | `jobs.ts` と `version_artifacts`。証明の結果をモデルのハッシュで引き保存する | 同じ内容の版が同じ証明の結果を使う。プレビューとレビューが保存した結果を読む | M |
-| 24 | 残り | ボードを項目単位の操作に（`BoardOp[]`） | 2 人が同時に投票しても 409 にならない。マージのダイアログが消える | M/L |
-| 25 | 残り | `planFromBoard`/`planToEdits`（DISC-15） | discovery のテストがそのまま通る。計画のテストを足す | M |
-| 26 | 決定待ち | 正とする形式（§4.1）。複数ファイル形式なら (a)〜(e) | 往復テスト、`verify:example*`、分割形式のプロジェクトでのボード同期をブラウザで | L |
-| 27 | 残り | ドメイン図をアーキテクチャ図の段にし、`/layout` と `layouts` 表を消す（ARCH-9） | web のテストとブラウザ。位置を移すマイグレーション | M |
-| 28 | 決定待ち | `ServicePlan`、Python も同じ輸送の流れ（ARCH-6 の残り、§4.6） | Python の Connect の相互接続テスト（buf あり）と新しい Python REST のテスト | L |
-| 29 | 残り | Python のランタイムを本物の `.py` に（GP-16） | repo の CI で ruff と mypy。golden が同じ | M |
-| 30 | 残り | docs の組み替え（ARCH-13）: docs/09 を ADR に、`reference/generated-code.md`、README を短く | docs テストを reference のすべてのコードブロックに広げる | M |
-| 31 | 決定待ち | Lean と `--prove` の扱い（§4.4）、整形（§4.3） | CLI のヘルプと `check` からの除外。Prettier なら golden が同じ | S〜M |
+| 14 | 一部済 | 整理（ARCH-10）: `/board` の削除（済）、版の定数を `python/` から出す（済）、core と web のテストが `cli` のサンプルを使わない（済。`sample.ts` は `ddd init` 用に残す）、vscode → lsp の依存（済）、docs のずれ D5・D6・D8（wave 3 済。docs/10 の手順に `create`、ADR の状態、docs/05 から reference へ）。残り: Inspector の手順を `.flow` の印字器で（D7。別の担当が作業中） | `graph.ts` でパッケージをまたぐ相対 import が 0。outline のテストに `let` | S |
+| 15 | wave 3 済 | `generationFeatures(model, target)` を 1 つ（ARCH-6 の一部） | `architecture.test.ts` がそのまま通る | S |
+| 16 | wave 3 済 | 生成器の共有: 同じ補助関数を共有モジュールへ（wave 2）→ テストとクエリの計画をデータで返す（GP-19、TS-10） | golden がバイト単位で同じ（済）。`dup.ts` で同一の関数が 0（`dup.ts` は repo にないので、この確認はしていない） | M |
+| 17 | wave 3 済 | 式の型をノードに載せる（ARCH-3、CORE-17 の段階版）。`exprs` は 1 リリースだけ派生のビューで残す | golden が同じ。`exprs.get(` の grep が 0 | M |
+| 18 | wave 3 一部済 | `SymbolIndex` と 1 つの言語サービス、参照による名前の変更（SPLIT-2、15）。済: 型・ガード・Factory・Operation・Extension を両形式で。残り: フィールド・Enum の値・Use case（別の担当が作業中） | 文脈の違う同名の宣言を、断らずに片方だけ変える。両形式で同じテスト | L |
+| 19 | wave 3 済 | 回復する構文解析器（SPLIT-12） | 1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断が消えない | M |
+| 20 | wave 3 済 | `OperationPlan` と `SEMANTICS` を core に置き、両生成・両 `properties.ts`・`encode.ts`・`lean.ts` を移す（ARCH-5、VER-18）。golden は 796 ファイルが同じ。差分テストは 22 件。残り: Z3 が `max_digits` を見ない経路（別の担当が作業中） | golden が同じ。反例のシナリオと soundness の fixtures が通る。証明済みごとの fast-check の差分テストを足す | M〜L |
+| 21 | wave 3 一部済 | IR の判別共用体と、検査をパスに分ける（CORE-18、26）。済: `AuthorizeIR`・シナリオの principal と `then`、`steps.ts`・`scenarios.ts`・`access.ts`。残り: ほかの共用体とパス（別の担当が作業中） | 型検査。診断のコーパスが変わらない | M |
+| 22 | 残り（wave 3 の最後） | core を利用者で分ける（ARCH-4）: `@ddd/board`、生成だけの計画を generator へ、`@ddd/review`。1 段だけ再 export を残す | 型検査、全テスト、`vite build` の大きさの差、`consumers.ts` で各モジュールの利用者が 1 群 | M |
+| 23 | wave 3 済 | `jobs.ts` と `version_artifacts`。証明の結果をモデルのハッシュで引き保存する | 同じ内容の版が同じ証明の結果を使う。プレビューとレビューが保存した結果を読む | M |
+| 24 | wave 3 済 | ボードを項目単位の操作に（`BoardOp[]`） | 2 人が同時に投票しても 409 にならない。マージのダイアログが消える | M/L |
+| 25 | wave 3 済 | `planFromBoard`/`planToEdits`（DISC-15） | discovery のテストがそのまま通る。計画のテストを足す | M |
+| 26 | 既定で決めた（変えられる） | 正とする形式（§4.1）。既定は YAML のままで、することはない。複数ファイル形式を選ぶなら (a)〜(e) | 往復テスト、`verify:example*`、分割形式のプロジェクトでのボード同期をブラウザで | L |
+| 27 | wave 3 済 | ドメイン図をアーキテクチャ図の段にし、`/layout` と `layouts` 表を消す（ARCH-9） | web のテストとブラウザ。位置を移すマイグレーション | M |
+| 28 | wave 3 済。REST は既定で作らない | `ServicePlan`、Python も同じ輸送の流れ（ARCH-6 の残り、§4.6）。Python は Connect だけ（既定。変えられる） | Python の Connect の相互接続テスト（buf あり）と新しい Python REST のテスト | L |
+| 29 | wave 3 済 | Python のランタイムを本物の `.py` に（GP-16） | repo の CI で ruff と mypy。golden が同じ | M |
+| 30 | wave 3 一部済 | docs の組み替え（ARCH-13）: docs/09 を ADR に、`reference/generated-code.md`、README を短く（済）。リンクの検査（済）。残り: docs/10・11 を reference に移す（§2.6） | docs テストを reference のすべてのコードブロックに広げる | M |
+| 31 | 既定で決めた（変えられる）。wave 3 済 | Lean と `--prove` の扱い（§4.4）、整形（§4.3）。既定: `format.ts` を残し、Lean と `--prove` は実験的 | CLI のヘルプと `check` からの除外。Prettier なら golden が同じ | S〜M |
 
 手順の依存:
 - 17 は 18・20・21 を楽にするが、必須ではない。
-- 26 は 18・19 のあと。サーバーのファイルの対応表は 23 と同じマイグレーションにまとめられる。
-- 20 のあと、エンコーダと Lean の過大近似（文字列の長さ、割り算）は `SEMANTICS` から作り直す。
+- 26 は 18・19 のあと（どちらも wave 3 で入った）。サーバーのファイルの対応表は、23 で入れた `version_artifacts` と同じ流儀のマイグレーションにする。
+- 20 のあと、エンコーダと Lean の過大近似（文字列の長さ、割り算）は `SEMANTICS` から作り直す（wave 3 で済）。
 
 ## 6. この見直しで変わる振る舞い（コミットの前に確かめること）
 
@@ -453,8 +480,8 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 | 対象 | 変わること |
 |---|---|
-| 生成器の版 | 0.3.0。既存のプロジェクトは再生成が要る。出力が変わったのに版を上げないと `output-stamp.test.ts` が落ちる（`UPDATE_STAMP=1` で記録） |
-| テナントの表 | 主キーが `(tenant_id, id)`。既存の DB には DDL の移行が要る（docs/09 §22） |
+| 生成器の版 | 0.3.0（wave 1・2）、0.3.1（wave 3。Python の Connect の認証の流れ）。既存のプロジェクトは再生成が要る。出力が変わったのに版を上げないと `output-stamp.test.ts` が落ちる（`UPDATE_STAMP=1` で記録） |
+| テナントの表 | 主キーが `(tenant_id, id)`。既存の DB には DDL の移行が要る（[ADR 0022](adr/0022-multi-tenancy-and-rbac.md)） |
 | `TenantMismatch` | 両 target でドメインエラーではなくなった（TS は `Error`、Python は `Exception`）。HTTP は 500、Python Connect は `internal`。TS では `details` を取らない |
 | Python の永続化 | Use case はリポジトリではなく Unit of Work の工場を受け取り、呼び出しごとに接続・トランザクション・リポジトリを持つ。冪等キーを別のコマンドに使うと `IdempotencyKeyReused` |
 | 割り算 | モデルの `/` は実行時の `divide()` を通り、0 で割ると `ConstraintViolation` |
@@ -465,3 +492,19 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | サーバー | エラーの本文は `{ error, code }`。古い `/board` の経路は削除。提案の応答に `scope`。他人の投票・コメントを変える保存は 403。証明は 429 `busy`・`timeout`・`partial` を返し、覚えるのは完了した結果だけ。CSP から Google Fonts を外した |
 | Web | 日本語の文字はシステムのフォント。下書きはユーザーごとに保存するので、以前の形式の下書きは一度だけ復元の候補に出なくなる。ログイン名に `@`・`+`（100 文字まで） |
 | 形式検証 | 「証明」が生成したコードより強いことを言わないよう、チェックの順番・リストの上限・Decimal の丸め・0 割り・大文字小文字の変換で長さが変わることを扱う。Lean 4.35 で `packages/verify` のテスト（31 件）と、`length()` を含む定理の型検査を通した |
+
+wave 3 で変わる点（`wave3-integrate`）:
+
+| 対象 | 変わること |
+|---|---|
+| ボード（サーバーの API） | ボード全体を置き換える `PUT /api/projects/:id/boards/:boardId` は削除。保存は `POST …/boards/:boardId/ops` に `BoardOp[]`（`add`・`edit`・`remove`・`vote`・`comment`・`uncomment`・`workshop`）。2 人が同時に投票・編集しても 409 にならない。`GET …/boards/:boardId` は署名に使う名前 `user` を返す。保存の形（ボードの JSON）は変えていない（[ADR 0030](adr/0030-board-saves-as-operations.md)） |
+| ボード（Web） | マージの案内と「相手の版に戻す」はなくなった。同じ付箋の同じ項目を同時に変えたら後に届いた方が残る。draw.io の「新しいボードとして」は読み込んだボードを開いたままにする |
+| ドメイン図 | 「図」タブはなくなり、アーキテクチャ タブの「ドメイン」段になった。`#/p/<id>/diagram` はこの段を開く。サーバーの `/layout` と `layouts` 表は削除。起動時のマイグレーションが保存済みの位置を `architecture_layouts` の `domain` 段の版 1 に移す（[ADR 0031](adr/0031-domain-diagram-as-architecture-level.md)） |
+| 証明（サーバー） | 完了した証明の結果を `version_artifacts` に保存し、再起動しても残る。同じ本文の版は（別のプロジェクトでも）保存した結果を使う。`model_versions.generates` 列はこの表に移った（マイグレーションあり）。`@ddd/verify` の版が変わると古い結果は使わない（[ADR 0034](adr/0034-stored-proofs.md)） |
+| `@ddd/verify` | 0.1.1。証明の前提の文の長さの 1 行が変わった（UTF-16 で数えうるという古い文を消した）。保存した 0.1.0 の結果は使われず、証明し直す |
+| 複数ファイル形式の構文エラー | 構文エラーのあとも読み続け、ファイルごとにすべての構文エラーを出す（100 件まで）。ほかのファイルの意味の診断と状態機械の検査は消えない。`ddd validate`・LSP・Web で同じ |
+| 名前の変更 | 両形式で、名前ではなく宣言への参照をたどって変える。別のコンテキストや別の集約に同名の宣言があっても断らず、選んだ方だけを変える。VS Code に「参照の一覧」が増えた（[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)） |
+| Python の Connect（生成器 0.3.1） | `public` の rpc は認証しない（前は不正なトークンで `unauthenticated`）。principal の rpc に資格情報がなければ、本文を読む前に `unauthenticated`（前は Use case が `principal=None` で断った）。テナントの rpc で現在のテナントがなければ、テナントがないことを示す `unauthenticated`。資格情報がない要求も IP のバケットからトークンを 1 つ使う。生成する `test_connect.py` が変わる（[ADR 0033](adr/0033-service-plan.md)） |
+| Python のランタイム | 出力はバイト単位で同じ。`bun run check` が ruff と mypy `--strict` をかける |
+| CLI | `ddd verify --lean/--prove` のヘルプに「実験的」。`bun run check --strict` は Lean のテストの飛ばしだけでは失敗しない |
+| 内部の名前（利用者には見えない） | `connect-plan.ts` は `service-plan.ts`。`generatesHttpApi` は `generationFeatures(model, target)`。`declaredErrors` は `operationPlan`。`board-authorship.ts`・`boardMerge.ts` は削除。docs/09 は ADR の索引（`docs/adr/`） |
