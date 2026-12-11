@@ -9,7 +9,7 @@
 | **済** | wave 1 で直し、統合ブランチ `redesign-integration` に入った。main はまだ変えていない |
 | **wave 2** | 各修正報告の「Needs other areas」を配線した。共有の契約は `.audit/fix/WAVE2.md`。統合済み |
 | **wave 3** | §5 の残りの手順を領域ごとに実装し、統合ブランチ `wave3-integrate` に入れた。分担は `.audit/fix/WAVE3.md`。main はまだ変えていない |
-| **既定で決めた（変えられる）** | 持ち主の決定待ちの問いに、wave 3 が既定の答えを置いた。§4 に理由と、変える場合の手順を書く |
+| **決めた（2026-12-11 に持ち主が確認）** | 持ち主の決定待ちの問いに wave 3 が既定の答えを置き、2026-12-11 に持ち主がそのままでよいと確認した。§4 に理由と、変える場合の手順を書く |
 | **残り** | まだ手を付けていない。理由は各節に書く |
 
 ## 1. 目的と結論
@@ -383,7 +383,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 ### 4.1 正とする DSL の形式
 
-**既定で決めた（変えられる）**: YAML を正のまま残す（[ADR 0035](adr/0035-yaml-stays-canonical.md)）。手順 26 は、持ち主が複数ファイル形式を選ばない限りすることはない。切り替えの前提だった参照による名前の変更と回復する構文解析器は wave 3 で両形式に入った。
+**決めた（2026-12-11 に持ち主が確認）**: YAML を正のまま残す（[ADR 0035](adr/0035-yaml-stays-canonical.md)）。手順 26 は、持ち主が複数ファイル形式を選ばない限りすることはない。切り替えの前提だった参照による名前の変更と回復する構文解析器は wave 3 で両形式に入った。
 
 - **今**: YAML。Web は YAML だけを保存し、構造編集（ボードの同期、アーキテクチャの操作、Inspector、レビューの「シナリオとして追加」）はすべて YAML への `applyEdits`。例も 2 つとも YAML。2026-10-13 に選んだ方向は複数ファイル形式（[ADR 0024](adr/0024-multi-file-format.md)）だが、この実行は YAML を正のまま残した。Web が複数ファイルを編集できるまで切り替えられないため。
 - **両方を持ち続けるコスト**: DSL の機能ごとに 2 回実装する（YAML の読み取り・スキーマ・補完と、分割形式の字句・構文・出力・言語サービス。`split/*` は 3,784 行）。往復テストは片方にない機能しか見つけない。`generated/proto` が書いた `.proto` と別に作られる（ARCH-8）。
@@ -398,7 +398,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 ### 4.3 Prettier か format.ts か
 
-**既定で決めた（変えられる）**: `format.ts` のまま（[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
+**決めた（2026-12-11 に持ち主が確認）**: `format.ts` のまま（[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
 
 - **今**: TS 生成は自前の整形 `format.ts`（1,572 行）と、出力器の約 27 の幅の分岐を使う。この実行は残し、理由を [ADR 0016](adr/0016-typescript-best-practices.md) に書いた（TS-9）。
 - **測った理由**: 本物の Prettier 3（`printWidth: 100`）を例の生成 `.ts` 72 ファイルにかけると、冷えた状態で 285 ms、変わるファイルは 0。run suite の `prettier --check` は 15 モデルで通る。今替えても利用者に見える違いはない。
@@ -408,7 +408,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 ### 4.4 Lean と AI による証明の位置づけ（ARCH-14）
 
-**既定で決めた（変えられる）**: (a)。CLI のヘルプが `--lean`/`--prove` を実験的と書く。`bun run check` は Lean を動かすテストを「想定した飛ばし（expected skip）」として理由つきで出し、`--strict` でもそれだけでは失敗しない。ほかの飛ばしは今までどおり `--strict` で失敗する（`scripts/check.ts` の `EXPECTED_SKIPS`。[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
+**決めた（2026-12-11 に持ち主が確認）**: (a)。CLI のヘルプが `--lean`/`--prove` を実験的と書く。`bun run check` は Lean を動かすテストを「想定した飛ばし（expected skip）」として理由つきで出し、`--strict` でもそれだけでは失敗しない。ほかの飛ばしは今までどおり `--strict` で失敗する（`scripts/check.ts` の `EXPECTED_SKIPS`。[ADR 0036](adr/0036-keep-format-ts-lean-experimental.md)）。
 
 - **今**: `verify/src/lean.ts`（503 行）と `prove.ts`（214 行）、`ddd verify --lean/--prove`。Lean のツールチェーンと Claude Code が要る。記録された実行では 6 定理のうち 4 を証明した。この環境では Lean のテストを飛ばし、prover は偽物でしか試していない。
 - **この実行で**: 証明文の宣言・メタプログラム・`IO` を拒み、`#print axioms` を完全名で読み、Claude Code を `--safe-mode` で動かす（VER-8〜10）。サンドボックスと定理ごとのファイルは残した。
@@ -426,15 +426,15 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 | 問い | 今 | 選択肢 |
 |---|---|---|
-| Python にも REST 層を作るか（ARCH-6） | **既定で決めた（変えられる）**: Python は Connect だけ。wave 3 で両ターゲットが `ServicePlan` から認証・rate limit・エラーの状態を読み、rate limit を数える順も同じ（[ADR 0033](adr/0033-service-plan.md)） | Python に REST 層を足す（`ServicePlan` から作れる。M）／今のまま |
+| Python にも REST 層を作るか（ARCH-6） | **決めた（2026-12-11 に持ち主が確認）**: Python は Connect だけ。wave 3 で両ターゲットが `ServicePlan` から認証・rate limit・エラーの状態を読み、rate limit を数える順も同じ（[ADR 0033](adr/0033-service-plan.md)） | Python に REST 層を足す（`ServicePlan` から作れる。M）／今のまま |
 | メールのクレームの検証を DSL に書けるようにするか（GP-11） | Python は `email_verified` が true でないメールを捨てる | クレームに `verified_by` を書けるようにする／固定の動作のまま |
 | テナント内の存在の漏れ（GP-11） | 読み込み後の `allow_if` の拒否は 403、存在しなければ 404 | 読み込み後の拒否を NotFound にする／今のまま |
 | `check_on` の `on none`（VER-19） | `docs/reference/dsl.md` は書けると言い、検査器は空の `check_on` を拒む | 文書と分割形式の出力から消す／検査器で受け付ける |
-| Integer の範囲 | **既定で決めた（変えられる）**: 両ターゲットとも安全な整数 ±(2^53−1)（`SEMANTICS.integer`）。TS は Zod の `int()`、Python はランタイムの `Integer` 型で範囲外を断る。Z3 と Lean も同じ範囲を仮定する（生成器 0.3.2、`@ddd/verify` 0.1.3） | TS で `bigint` を使い、上限をなくす（Python の `int` はもともと上限がない。証明から範囲の仮定を外す） |
-| 認証に失敗した要求と IP のバケット | **既定で決めた（変えられる）**: Python も TS と同じく、認証の失敗を IP のバケットに数えない。IP と全体の rate limit は認証の前に、principal とテナントの rate limit は認証のあとに数える（生成器 0.3.3） | 認証の失敗を IP のバケットに数える盾を両ターゲットに足す |
-| `@ddd/core` の非推奨の再 export | **既定で決めた（変えられる）**: `@ddd/board`・`@ddd/review` に移した名前を、`@ddd/core` から非推奨の再 export として 1 リリース残す | すぐ消す／もっと長く残す |
-| Web のバンドルの大きさ | **既定で決めた（変えられる）**: パッケージの分割で、全体は 1.5 kB 増え、遅延読み込みのページはそれぞれ 66〜254 kB 減った。この交換を受け入れる | `@ddd/*` を 1 つのチャンクにまとめる（全体は戻るが、各ページが要らないコードも読む） |
-| `max_digits` と `decimal_places` が等しいときの 0 | **既定で決めた（変えられる）**: TS と証明はどの 0 も断る（整数部に 1 桁も使えないため）。Pydantic は `0.0` を受ける。この 1 点だけ両ターゲットが食い違う | Python のランタイムでも 0 を断る／TS と証明で 0 を受ける |
+| Integer の範囲 | **決めた（2026-12-11 に持ち主が確認）**: 両ターゲットとも安全な整数 ±(2^53−1)（`SEMANTICS.integer`）。TS は Zod の `int()`、Python はランタイムの `Integer` 型で範囲外を断る。Z3 と Lean も同じ範囲を仮定する（生成器 0.3.2、`@ddd/verify` 0.1.3） | TS で `bigint` を使い、上限をなくす（Python の `int` はもともと上限がない。証明から範囲の仮定を外す） |
+| 認証に失敗した要求と IP のバケット | **決めた（2026-12-11 に持ち主が確認）**: Python も TS と同じく、認証の失敗を IP のバケットに数えない。IP と全体の rate limit は認証の前に、principal とテナントの rate limit は認証のあとに数える（生成器 0.3.3） | 認証の失敗を IP のバケットに数える盾を両ターゲットに足す |
+| `@ddd/core` の非推奨の再 export | **決めた（2026-12-11 に持ち主が確認）**: `@ddd/board`・`@ddd/review` に移した名前を、`@ddd/core` から非推奨の再 export として 1 リリース残す | すぐ消す／もっと長く残す |
+| Web のバンドルの大きさ | **決めた（2026-12-11 に持ち主が確認）**: パッケージの分割で、全体は 1.5 kB 増え、遅延読み込みのページはそれぞれ 66〜254 kB 減った。この交換を受け入れる | `@ddd/*` を 1 つのチャンクにまとめる（全体は戻るが、各ページが要らないコードも読む） |
+| `max_digits` と `decimal_places` が等しいときの 0 | **決めた（2026-12-11 に持ち主が確認）**: TS と証明はどの 0 も断る（整数部に 1 桁も使えないため）。Pydantic は `0.0` を受ける。この 1 点だけ両ターゲットが食い違う | Python のランタイムでも 0 を断る／TS と証明で 0 を受ける |
 
 ## 5. 移行計画
 
@@ -467,12 +467,12 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | 23 | wave 3 済 | `jobs.ts` と `version_artifacts`。証明の結果をモデルのハッシュで引き保存する（3d2b3ee、9aefa3c） | 同じ内容の版が同じ証明の結果を使う。プレビューとレビューが保存した結果を読む | M |
 | 24 | wave 3 済 | ボードを項目単位の操作に（`BoardOp[]`。279f2d7、0404603、6eb978c） | 2 人が同時に投票しても 409 にならない。マージのダイアログが消える | M/L |
 | 25 | wave 3 済 | `planFromBoard`/`planToEdits`（DISC-15。5d025ea、0788fa2） | discovery のテストがそのまま通る。計画のテストを足す | M |
-| 26 | 既定で決めた（変えられる） | 正とする形式（§4.1）。既定は YAML のままで、することはない。複数ファイル形式を選ぶなら (a)〜(e) | 往復テスト、`verify:example*`、分割形式のプロジェクトでのボード同期をブラウザで | L |
+| 26 | 決めた（2026-12-11 に持ち主が確認） | 正とする形式（§4.1）。既定は YAML のままで、することはない。複数ファイル形式を選ぶなら (a)〜(e) | 往復テスト、`verify:example*`、分割形式のプロジェクトでのボード同期をブラウザで | L |
 | 27 | wave 3 済 | ドメイン図をアーキテクチャ図の段にし、`/layout` と `layouts` 表を消す（ARCH-9。621c4de、3d2b3ee） | web のテストとブラウザ。位置を移すマイグレーション | M |
-| 28 | wave 3 済。REST は既定で作らない | `ServicePlan`、Python も同じ輸送の流れ（ARCH-6 の残り、§4.6。e0e1a6b）。Python の Connect も IP と全体の rate limit を認証の前に数える（85e6aed、468ccef）。Python は Connect だけ（既定。変えられる） | Python の Connect の相互接続テスト（buf あり）。同じ匿名の要求の連打で TS と Python が同じ順に断る | L |
+| 28 | wave 3 済。REST は既定で作らない | `ServicePlan`、Python も同じ輸送の流れ（ARCH-6 の残り、§4.6。e0e1a6b）。Python の Connect も IP と全体の rate limit を認証の前に数える（85e6aed、468ccef）。Python は Connect だけ（持ち主が確認） | Python の Connect の相互接続テスト（buf あり）。同じ匿名の要求の連打で TS と Python が同じ順に断る | L |
 | 29 | wave 3 済 | Python のランタイムを本物の `.py` に（GP-16。fb095ae、55c5050、493b426） | `bun run check` で ruff と mypy `--strict`。golden が同じ | M |
 | 30 | wave 3 済 | docs の組み替え（ARCH-13）: docs/09 を ADR に（48b9d88）、`reference/` の `generated-code`・`cli`・`server-ops`、README を短く、リンクとコードブロックの検査（c44796e）。docs/10・11 を `docs/reference/` の `dsl.md`・`discovery-and-editing.md` に、01〜08 を `docs/product/` に移し、参照をすべて直した（65d27f7） | docs テストを reference のすべてのコードブロックに広げる（済） | M |
-| 31 | wave 3 済。既定で決めた（変えられる） | Lean と `--prove` の扱い（§4.4）、整形（§4.3）。既定: `format.ts` を残し、Lean と `--prove` は実験的（9212fb7） | CLI のヘルプと `check` からの除外。Prettier なら golden が同じ | S〜M |
+| 31 | wave 3 済。決めた（2026-12-11 に持ち主が確認） | Lean と `--prove` の扱い（§4.4）、整形（§4.3）。既定: `format.ts` を残し、Lean と `--prove` は実験的（9212fb7） | CLI のヘルプと `check` からの除外。Prettier なら golden が同じ | S〜M |
 
 手順の依存:
 - 17 は 18・20・21 を楽にするが、必須ではない。

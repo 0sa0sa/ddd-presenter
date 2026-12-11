@@ -42,8 +42,8 @@
 |  | [ADR 0032](adr/0032-operation-plan-and-semantics.md) | 検査の順と値の意味を core の 1 か所に置く（`OperationPlan` と `SEMANTICS`） | 2026-12-11 | 採用 |
 |  | [ADR 0033](adr/0033-service-plan.md) | 生成するものを 1 か所で決め、両ターゲットの輸送を 1 つの計画から作る | 2026-12-11 | 採用 |
 |  | [ADR 0034](adr/0034-stored-proofs.md) | 重い処理はジョブにし、証明の結果を版ごとに保存する | 2026-12-11 | 採用 |
-|  | [ADR 0035](adr/0035-yaml-stays-canonical.md) | 正とする DSL の形式は YAML のまま（既定。変えられる） | 2026-12-11 | 既定で決めた |
-|  | [ADR 0036](adr/0036-keep-format-ts-lean-experimental.md) | TS の整形は `format.ts` のまま、Lean と `--prove` は実験的（既定。変えられる） | 2026-12-11 | 既定で決めた |
+|  | [ADR 0035](adr/0035-yaml-stays-canonical.md) | 正とする DSL の形式は YAML のまま（持ち主が確認） | 2026-12-11 | 決めた（持ち主が確認） |
+|  | [ADR 0036](adr/0036-keep-format-ts-lean-experimental.md) | TS の整形は `format.ts` のまま、Lean と `--prove` は実験的（持ち主が確認） | 2026-12-11 | 決めた（持ち主が確認） |
 |  | [ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md) | 名前の変更は記号の索引で、複数ファイル形式の構文解析は回復する | 2026-12-11 | 採用 |
 |  | [ADR 0038](adr/0038-proof-constraints-from-semantics.md) | 証明のフィールドの制約は `SEMANTICS` から作り、制約の種類ごとに漏れなく書く | 2026-12-11 | 採用 |
 |  | [ADR 0039](adr/0039-safe-integers.md) | Integer は両方のターゲットと証明で ±(2^53 − 1) の安全な整数 | 2026-12-11 | 採用 |
