@@ -8,6 +8,7 @@ import type { TsLayout } from "./layout.ts";
 import { camel, ident, pascal, prop, toSnake } from "./names.ts";
 import { rolesLiteral } from "./security.ts";
 import { tsType } from "./types.ts";
+import { stepLines } from "../docs.ts";
 import { bindings, requirementText, useCaseAuthorization, type UseCaseAuthorization } from "../shared.ts";
 
 export function repoName(aggregate: string): string {
@@ -135,47 +136,12 @@ export function useCasesFile(L: TsLayout): TsFile {
   return file(L, mod, `Use cases (application services) of the ${L.ca.ir.name} context.`, imp, c.toString());
 }
 
-export function describeSteps(steps: StepIR[], indent = "  ", counter = { n: 0 }): string[] {
-  const out: string[] = [];
-  for (const s of steps) {
-    const n = ++counter.n;
-    const p = `${indent}${n}. `;
-    switch (s.kind) {
-      case "load":
-        out.push(`${p}load ${s.aggregate} by ${s.by} as ${s.as}${s.notFound ? ` (not found: ${s.notFound})` : ""}`);
-        break;
-      case "create":
-        out.push(`${p}create ${s.aggregate} via ${s.factory}(${Object.entries(s.args).map(([k, v]) => `${k}=${v}`).join(", ")}) as ${s.as}`);
-        break;
-      case "invoke":
-        out.push(`${p}${s.target}.${s.operation}(${Object.entries(s.args).map(([k, v]) => `${k}=${v}`).join(", ")})`);
-        break;
-      case "save":
-        out.push(`${p}save ${s.target}`);
-        break;
-      case "publish":
-        out.push(`${p}publish ${s.event}${s.afterCommit ? " after commit" : " immediately"}`);
-        break;
-      case "fail":
-        out.push(`${p}fail with ${s.error}`);
-        break;
-      case "return":
-        out.push(`${p}return ${s.value}`);
-        break;
-      case "let":
-        out.push(`${p}let ${s.name} = ${s.value}`);
-        break;
-      case "if":
-        out.push(`${p}if ${s.condition}:`);
-        out.push(...describeSteps(s.then, indent + "  ", counter));
-        if (s.else.length) {
-          out.push(`${indent}  else:`);
-          out.push(...describeSteps(s.else, indent + "  ", counter));
-        }
-        break;
-    }
-  }
-  return out;
+/** The use case steps for its doc comment, numbered and indented by nesting. */
+function describeSteps(steps: StepIR[]): string[] {
+  return stepLines(steps).map((l) => {
+    const indent = "  ".repeat(l.depth + 1);
+    return l.number === undefined ? `${indent}  else:` : `${indent}${l.number}. ${l.text}`;
+  });
 }
 
 function walkSteps(steps: StepIR[], fn: (s: StepIR) => void): void {
