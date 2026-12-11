@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, describeError, type BoardSummary } from "../../api.ts";
 import { askConfirm, askText } from "../Modal.tsx";
 
@@ -21,12 +21,20 @@ export function BoardTabs({ projectId, current, canEdit, onSelect, refreshKey = 
     void load();
   }, [load]);
   // Keep the selection valid (a deleted board falls back to main) and its name current (after a rename).
+  // A board missing from the list may just be newer than the list (created elsewhere a moment ago):
+  // fetch once more and fall back only if the fresh list lacks it too.
+  const recheckedFor = useRef<string>(undefined);
   useEffect(() => {
     if (!boards) return;
     const cur = boards.find((b) => b.id === current);
-    if (!cur) onSelect("main", boards.find((b) => b.id === "main")?.name ?? "メイン");
-    else onSelect(cur.id, cur.name);
-  }, [boards, current, onSelect]);
+    if (cur) {
+      recheckedFor.current = undefined;
+      onSelect(cur.id, cur.name);
+    } else if (recheckedFor.current !== current) {
+      recheckedFor.current = current;
+      void load();
+    } else onSelect("main", boards.find((b) => b.id === "main")?.name ?? "メイン");
+  }, [boards, current, onSelect, load]);
 
   const create = async () => {
     const name = await askText("新しいボードの名前（例: 支払いの流れ・9/27 ワークショップ）");
