@@ -4,11 +4,10 @@
  * signed with the public key), the token bucket with a fake clock, the RateLimit headers, the client's typed errors
  * and the recommended retry policy.
  */
-import { DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
+import { DEFAULT_TENANT_IDS, generationFeatures, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
 import { contextKey } from "./api.ts";
 import { Code, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
-import { usesJwt } from "./security.ts";
 import type { TsLayout } from "./layout.ts";
 import { prop } from "./names.ts";
 import { principalLiteral, testFile } from "./tests.ts";
@@ -28,11 +27,12 @@ function literal(v: unknown): string {
 
 export function securityTestFile(Ls: TsLayout[]): TsFile | undefined {
   const L = Ls[0];
-  if (!L?.model.security || !L.model.generation.typescript.api) return undefined;
+  const features = L && generationFeatures(L.model, "typescript");
+  if (!L?.model.security || !features?.httpApi) return undefined;
   const module = [L.model.generation.testsDir, "generated", "security.test"].filter((p) => p && p !== ".").join("/");
   const imp = new TsImports(module);
   const c = new Code();
-  if (usesJwt(L.model)) jwtTests(L, c, imp);
+  if (features.jwt) jwtTests(L, c, imp);
   rateLimitTests(L, c, imp);
   clientTests(Ls, c, imp);
   return testFile(L, module, "Security of the HTTP API: bearer JWT authentication, token-bucket rate limiting, the client's typed errors and retry policy.", imp, c.toString());

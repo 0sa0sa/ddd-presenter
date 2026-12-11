@@ -1,4 +1,4 @@
-import { architectureMarkdown, deriveArchitecture, protoFiles, type Analysis, type GenerationTarget } from "@ddd/core";
+import { architectureMarkdown, deriveArchitecture, generationFeatures, protoFiles, type Analysis, type GenerationTarget } from "@ddd/core";
 import { connectPlan } from "./connect-plan.ts";
 import { pyConnectFiles, pyConnectTestFile } from "./python/connect.ts";
 import { portsFile, resolveReturn, useCasesFile } from "./python/application.ts";
@@ -114,7 +114,7 @@ export function generatePython(analysis: Analysis, modelText: string): Generatio
       withQueries = true;
     }
   }
-  if (model.generation.python?.connect) {
+  if (generationFeatures(model, "python").pythonConnect) {
     // The Connect protocol as a WSGI application, and the protobuf contract it serves (docs/09 §25).
     const cplan = connectPlan(analysis);
     for (const f of pyConnectFiles(model, cplan)) gen(f.path, f.content);
