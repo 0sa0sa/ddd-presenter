@@ -37,7 +37,7 @@ function method(c: Code, name: string, params: string[], result: string, body: (
   c.block(`): ${result}`, body);
 }
 import { canonicalInstant, expectEqual, inputValue, record } from "./values.ts";
-import { contextQueryPlans, contextTables, protectedQuery, requirementText, scopeMembers, valueKind } from "../shared.ts";
+import { contextQueryPlans, contextTables, protectedQuery, requirementText, rowLines, rowTree, scopeMembers, valueKind } from "../shared.ts";
 import { queryTestPlan, sampleAggregates, type QueryCall, type QueryRefusals } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
@@ -365,24 +365,6 @@ function columnDecode(c: ColumnIR, imp: TsImports, L: TsLayout): string {
   return cell;
 }
 
-/** `{ field: <decoded>, … }` for the top-level `fields` of a table (value objects rebuilt from their columns). */
-function rowObject(table: TableIR, fields: string[], imp: TsImports, L: TsLayout): string[] {
-  const build = (prefix: string[], indent: string, only?: string[]): string[] => {
-    const lines: string[] = [];
-    const seen = new Set<string>();
-    for (const c of table.columns) {
-      if (!(c.path.length > prefix.length && prefix.every((p, i) => c.path[i] === p))) continue;
-      const name = c.path[prefix.length]!;
-      if (seen.has(name) || (only && !only.includes(name))) continue;
-      seen.add(name);
-      if (c.path.length === prefix.length + 1) lines.push(`${indent}${prop(name)}: ${columnDecode(c, imp, L)},`);
-      else lines.push(`${indent}${prop(name)}: {`, ...build([...prefix, name], `${indent}  `), `${indent}},`);
-    }
-    return lines;
-  };
-  return build([], "", fields);
-}
-
 export function rowsFile(L: TsLayout): TsFile {
   const mod = L.rows;
   const imp = new TsImports(mod);
@@ -413,7 +395,7 @@ export function rowsFile(L: TsLayout): TsFile {
     c.line();
     c.doc(`The ${ag} of a row, validated like any new instance (schemas, normalization, construct-time invariants).`);
     c.block(`export function ${fromRowName(ag)}(row: SqlRow): ${ag}`, () => {
-      const lines = [...(t.tenant ? [`tenantId: row.${t.tenant.name},`] : []), ...rowObject(t, [...L.fieldTypes(ag).keys()], imp, L)];
+      const lines = [...(t.tenant ? [`tenantId: row.${t.tenant.name},`] : []), ...rowLines(rowTree(t, [...L.fieldTypes(ag).keys()]), prop, (c) => columnDecode(c, imp, L), "  ")];
       // The input is validated by `from`; `as never` only skips the static check of the untyped row values.
       c.line(`return ${ag}.from({`);
       c.indent(() => c.lines_(lines));
@@ -453,7 +435,7 @@ export function rowsFile(L: TsLayout): TsFile {
       c.indent(() => {
         c.line(`${itemName(plan)}Schema,`);
         c.line("{");
-        c.indent(() => c.lines_(rowObject(plan.table, plan.returns, imp, L)));
+        c.indent(() => c.lines_(rowLines(rowTree(plan.table, plan.returns), prop, (c) => columnDecode(c, imp, L), "  ")));
         c.line("},");
         c.line(`${tsString(itemName(plan))},`);
       });

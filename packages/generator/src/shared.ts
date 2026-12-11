@@ -151,6 +151,34 @@ export function contextTables(L: ContextView): TableIR[] {
   return L.ca.ir.aggregates.map((a) => tableOf(L.ca.ir, L.ca.fieldTypes, a, L.model.security));
 }
 
+/** A row read back as the object it stores: a leaf is one column, a branch the columns of a value object. */
+export type RowNode = { readonly name: string; readonly column: ColumnIR } | { readonly name: string; readonly children: RowNode[] };
+
+/** The top-level `fields` of a table as a tree, in column order (value objects rebuilt from their columns). */
+export function rowTree(table: TableIR, fields: string[]): RowNode[] {
+  const build = (prefix: string[], only?: string[]): RowNode[] => {
+    const nodes: RowNode[] = [];
+    const seen = new Set<string>();
+    for (const c of table.columns) {
+      if (!(c.path.length > prefix.length && prefix.every((p, i) => c.path[i] === p))) continue;
+      const name = c.path[prefix.length]!;
+      if (seen.has(name) || (only && !only.includes(name))) continue;
+      seen.add(name);
+      nodes.push(c.path.length === prefix.length + 1 ? { name, column: c } : { name, children: build([...prefix, name]) });
+    }
+    return nodes;
+  };
+  return build([], fields);
+}
+
+/** Lines of a row tree as a nested literal, `key: value,` per column and `key: {` … `},` per value object: the
+ * braces are the same in a Python dict and a TypeScript object; the keys, the decoding and the indent are the target's. */
+export function rowLines(nodes: RowNode[], key: (name: string) => string, value: (c: ColumnIR) => string, step: string, indent = ""): string[] {
+  return nodes.flatMap((n) =>
+    "column" in n ? [`${indent}${key(n.name)}: ${value(n.column)},`] : [`${indent}${key(n.name)}: {`, ...rowLines(n.children, key, value, step, indent + step), `${indent}},`],
+  );
+}
+
 /** How a column's values are read back (the in-memory readers compare by this kind). */
 export function valueKind(c: ColumnIR): string {
   return ({ text: "text", bigint: "integer", numeric: "decimal", boolean: "boolean", uuid: "uuid", timestamptz: "instant", date: "date", jsonb: "text" } as const)[c.sql];

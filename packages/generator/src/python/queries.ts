@@ -15,7 +15,7 @@ import { fieldLines, type PyFile } from "./domain.ts";
 import { repoAttr } from "./application.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, toSnake, type ValueContext } from "./support.ts";
-import { contextQueryPlans, contextTables, protectedQuery, requirementText, scopeMembers, valueKind } from "../shared.ts";
+import { contextQueryPlans, contextTables, protectedQuery, requirementText, rowLines, rowTree, scopeMembers, valueKind } from "../shared.ts";
 import { queryTestPlan, sampleAggregates, type QueryCall } from "../test-plan.ts";
 
 
@@ -275,24 +275,6 @@ function decode(c: ColumnIR): string {
   return c.sql === "jsonb" ? `sql_json(row[${pyString(c.name)}])` : `row[${pyString(c.name)}]`;
 }
 
-/** `{"field": <decoded>, …}` lines for the top-level `fields` (value objects rebuilt from their columns). */
-function rowDict(table: TableIR, fields: string[]): string[] {
-  const build = (prefix: string[], indent: string, only?: string[]): string[] => {
-    const lines: string[] = [];
-    const seen = new Set<string>();
-    for (const c of table.columns) {
-      if (!(c.path.length > prefix.length && prefix.every((p, i) => c.path[i] === p))) continue;
-      const name = c.path[prefix.length]!;
-      if (seen.has(name) || (only && !only.includes(name))) continue;
-      seen.add(name);
-      if (c.path.length === prefix.length + 1) lines.push(`${indent}${pyString(name)}: ${decode(c)},`);
-      else lines.push(`${indent}${pyString(name)}: {`, ...build([...prefix, name], `${indent}    `), `${indent}},`);
-    }
-    return lines;
-  };
-  return build([], "", fields);
-}
-
 export function pyRowsFile(L: Layout): PyFile {
   const mod = L.rows;
   const imp = new ModuleImports(mod);
@@ -337,7 +319,7 @@ export function pyRowsFile(L: Layout): PyFile {
       c.line(`return ${ag}.model_validate(`);
       c.indent(() => {
         c.line("{");
-        c.indent(() => c.lines_([...(t.tenant ? [`${pyString(t.tenant.name)}: row[${pyString(t.tenant.name)}],`] : []), ...rowDict(t, [...L.fieldTypes(ag).keys()])]));
+        c.indent(() => c.lines_([...(t.tenant ? [`${pyString(t.tenant.name)}: row[${pyString(t.tenant.name)}],`] : []), ...rowLines(rowTree(t, [...L.fieldTypes(ag).keys()]), pyString, decode, "    ")]));
         c.line("}");
       });
       c.line(")");
@@ -353,7 +335,7 @@ export function pyRowsFile(L: Layout): PyFile {
       c.line(`return ${itemName(plan)}.model_validate(`);
       c.indent(() => {
         c.line("{");
-        c.indent(() => c.lines_(rowDict(plan.table, plan.returns)));
+        c.indent(() => c.lines_(rowLines(rowTree(plan.table, plan.returns), pyString, decode, "    ")));
         c.line("}");
       });
       c.line(")");
