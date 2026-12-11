@@ -9,7 +9,7 @@ import { camel, ident, pascal, prop, toSnake } from "./names.ts";
 import { rolesLiteral } from "./security.ts";
 import { tsType } from "./types.ts";
 import { stepLines } from "../docs.ts";
-import { bindings, requirementText, useCaseAuthorization, type UseCaseAuthorization } from "../shared.ts";
+import { bindings, paramTypes, requirementText, useCaseAuthorization, type UseCaseAuthorization } from "../shared.ts";
 
 export function repoName(aggregate: string): string {
   return `${camel(toSnake(aggregate))}Repository`;
@@ -79,7 +79,7 @@ export function portsFile(L: TsLayout): TsFile {
 
 /** `isBlockedEmail(email: EmailAddress)` */
 export function extensionSignature(L: TsLayout, x: { name: string; parameters: { name: string; type: string; required: boolean }[] }, imp: TsImports): string {
-  const types = L.paramTypes(undefined, x.parameters as never);
+  const types = paramTypes(L, undefined, x.parameters as never);
   return `${prop(x.name)}(${x.parameters.map((p) => `${ident(p.name)}: ${tsType(types.get(p.name)!, imp, L)}`).join(", ")})`;
 }
 
@@ -368,7 +368,7 @@ function emitSteps(
   /** `{ name: value, … }` for the aggregate parameters the step sets (coerced to the parameter types). */
   const argsObject = (owner: string, params: { name: string; type: string; required: boolean }[], args: Record<string, string>, typed: Record<string, TExpr> | undefined, path: (string | number)[]) => {
     const ag = L.aggregate(owner)!;
-    const types = L.paramTypes(ag, params as never);
+    const types = paramTypes(L, ag, params as never);
     const set = params.filter((p) => args[p.name] !== undefined);
     // A tenant-scoped aggregate is created in the use case's tenant (never one from the input).
     const tenantArg = tenant && ag.factories.some((f) => f.parameters === params) && L.tenantScoped(ag) ? [`tenantId: ${tenant}`] : [];

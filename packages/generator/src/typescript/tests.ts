@@ -26,7 +26,7 @@ import { prop } from "./names.ts";
 import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
-import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
+import { describeThen, paramTypes, scenarioDoc, useCaseAuthorization } from "../shared.ts";
 import { otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
@@ -237,7 +237,7 @@ function aggregateScenario(L: TsLayout, c: Code, ag: AggregateIR, sc: AggregateS
     if (w.kind === "construct") call = build(L, ag.name, "aggregate", w.fields, imp);
     else {
       const member = w.kind === "operation" ? ag.operations.find((o) => o.name === w.operation)! : ag.factories.find((f) => f.name === w.factory)!;
-      const types = L.paramTypes(ag, member.parameters);
+      const types = paramTypes(L, ag, member.parameters);
       const set = member.parameters.filter((p) => p.name in w.args);
       // A factory of a tenant-scoped aggregate takes the tenant it creates the aggregate in.
       const tenantArg = w.kind === "factory" && L.tenantScoped(ag) ? [`tenantId: ${tenantLiteral(L, imp, defaultTenant(L))}`] : [];

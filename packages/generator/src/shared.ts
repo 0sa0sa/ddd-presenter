@@ -9,6 +9,7 @@ import {
   principalAuthorize,
   queryScope,
   requiresPrincipal,
+  resolveType,
   SEMANTICS,
   tableOf,
   walkExpr,
@@ -38,6 +39,17 @@ export interface ContextView {
 // ---------------------------------------------------------------------------
 // The model
 // ---------------------------------------------------------------------------
+
+/** Types of a member's parameters, an optional one wrapped (the model must be validated before generation). */
+export function paramTypes(L: ContextView, owner: AggregateIR | undefined, params: { name: string; type: string; required: boolean }[]): Map<string, Type> {
+  const m = new Map<string, Type>();
+  for (const p of params) {
+    const r = resolveType(p.type, { context: L.ca.ir, aggregate: owner?.name });
+    if (!r.ok) throw new Error(`unresolved type ${p.type} (model must be validated before generation)`);
+    m.set(p.name, p.required ? r.type : { k: "optional", inner: r.type });
+  }
+  return m;
+}
 
 export function isDecimal(t: Type | undefined): boolean {
   if (t?.k === "optional") return isDecimal(t.inner);

@@ -156,16 +156,6 @@ export class TsLayout extends TsPaths {
     return this.ca.ir.aggregates.find((a) => a.name === name);
   }
 
-  paramTypes(owner: AggregateIR | undefined, params: { name: string; type: string; required: boolean }[]): Map<string, Type> {
-    const m = new Map<string, Type>();
-    for (const p of params) {
-      const r = resolveType(p.type, { context: this.ca.ir, aggregate: owner?.name });
-      if (!r.ok) throw new Error(`unresolved type ${p.type} (model must be validated before generation)`);
-      m.set(p.name, p.required ? r.type : { k: "optional", inner: r.type });
-    }
-    return m;
-  }
-
   /** Whether rows of the aggregate belong to one tenant (`security.tenancy`, docs/09 §22). */
   tenantScoped(ag: Pick<AggregateIR, "tenancy">): boolean {
     return isTenantScoped(this.model.security, ag);

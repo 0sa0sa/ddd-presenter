@@ -10,6 +10,7 @@ import type { TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
 import { prop } from "./names.ts";
 import { defaultTenant, importError, tenantLiteral, testFile } from "./tests.ts";
+import { paramTypes } from "../shared.ts";
 
 type Lits = { ints: number[]; strings: string[] };
 
@@ -173,7 +174,7 @@ export function aggregateCalls(L: TsLayout, ag: AggregateIR, imp: TsImports): Ag
   const cases: { name: string; lines: string[] }[] = [];
   const declared: string[] = [];
   for (const { kind, member: x, errors } of operationPlans(L.ca, ag)) {
-    const types = L.paramTypes(ag, x.parameters);
+    const types = paramTypes(L, ag, x.parameters);
     const args = x.parameters.map((p) => ({ p, arb: arbitrary(L, types.get(p.name)!, imp, lits, "typed") }));
     for (const e of errors) importError(L, imp, e);
     steps.push(`fc.record({ kind: fc.constant(${tsString(x.name)} as const), args: fc.record({ ${args.map(({ p, arb }) => `${prop(p.name)}: ${arb.expr}`).join(", ")} }) })`);

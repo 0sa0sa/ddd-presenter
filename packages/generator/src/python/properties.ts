@@ -6,7 +6,8 @@
  */
 import { aggregateLiterals, operationPlans, TRICKY_STRINGS, type AggregateIR, type Constraints, type Type } from "@ddd/core";
 
-import { paramTypes, type PyFile } from "./domain.ts";
+import type { PyFile } from "./domain.ts";
+import { paramTypes } from "../shared.ts";
 import { assemble, type Layout } from "./layout.ts";
 import { securityModule } from "./security.ts";
 import { Code, Imports, pascal, pyString } from "./support.ts";

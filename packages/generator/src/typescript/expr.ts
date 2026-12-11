@@ -4,7 +4,7 @@ import { tsString, type TsImports } from "./code.ts";
 import type { TsLayout } from "./layout.ts";
 import { ident, prop } from "./names.ts";
 import { isPrim, strip } from "./types.ts";
-import { isDecimal, ROUND } from "../shared.ts";
+import { isDecimal, paramTypes, ROUND } from "../shared.ts";
 
 /**
  * TypeScript emission of typed rule expressions.
@@ -335,7 +335,7 @@ function emit(e: TExpr, ctx: ExprContext): Out {
       const recv = e.receiver ? wrap(emit(e.receiver, ctx), P.atom) : ctx.self;
       const ag = ctx.L.aggregate(e.aggregate);
       const g = ag?.stateGuards.find((x) => x.name === e.guard);
-      const types = g && ag ? ctx.L.paramTypes(ag, g.parameters) : new Map<string, Type>();
+      const types = g && ag ? paramTypes(ctx.L, ag, g.parameters) : new Map<string, Type>();
       const args = e.args.map((a, i) => emitAs(a, g ? types.get(g.parameters[i]!.name) : undefined, ctx)).join(", ");
       return [`${recv}.${prop(e.guard)}(${args}).${ctx.guardMode ?? "checks"}()`, P.atom];
     }
@@ -344,7 +344,7 @@ function emit(e: TExpr, ctx: ExprContext): Out {
     case "extension": {
       if (!ctx.ports) throw new Error("extensions are not available in this context");
       const x = ctx.L.ca.ir.extensionPoints.find((p) => p.name === e.name);
-      const types = x ? ctx.L.paramTypes(undefined, x.parameters) : new Map<string, Type>();
+      const types = x ? paramTypes(ctx.L, undefined, x.parameters) : new Map<string, Type>();
       const args = e.args.map((a, i) => emitAs(a, x ? types.get(x.parameters[i]!.name) : undefined, ctx)).join(", ");
       return [`(await ${ctx.ports.extensions}.${prop(e.name)}(${args}))`, P.atom];
     }

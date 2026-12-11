@@ -1,11 +1,11 @@
 import { expectTyped, principalAuthorize, resolveType, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
-import { paramTypes, type PyFile } from "./domain.ts";
+import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, EXIT_PARAMS, comment, emitAs, emitExpr, MAX_LINE, pascal, pyString, pyType, toSnake, type ExprContext, type Imports } from "./support.ts";
 
 import { accessCtx, requirementKwargs, rolesTuple, securityModule } from "./security.ts";
 import { stepLines } from "../docs.ts";
-import { bindings, requirementText, useCaseAuthorization } from "../shared.ts";
+import { bindings, paramTypes, requirementText, useCaseAuthorization } from "../shared.ts";
 
 export function repoAttr(aggregate: string): string {
   return `${toSnake(aggregate)}_repository`;

@@ -3,7 +3,7 @@
  * `src/typescript`, scored by the token similarity of their bodies. A pair that scores high is one decision written
  * twice; the shared part belongs in a plan both targets render.
  *
- *   bun packages/generator/scripts/near.ts [--top N] [--min-tokens N] [--fail-above X]
+ *   bun packages/generator/scripts/near.ts [--top N] [--min-tokens N] [--fail-above X] [--src DIR]
  *
  * Functions are `function` declarations and block-bodied arrows bound by `const`, nested ones included. Each string
  * and each template chunk is one token with its text, numbers become NUM, comments are dropped. Score = 2 * LCS / (|a| + |b|) over the body tokens, the ratio of Python's difflib. Functions
@@ -13,8 +13,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const SRC = join(import.meta.dir, "../src");
 const args = process.argv.slice(2);
+const SRC = args.includes("--src") ? args[args.indexOf("--src") + 1]! : join(import.meta.dir, "../src");
 const opt = (name: string, fallback: number) => {
   const i = args.indexOf(name);
   return i >= 0 ? Number(args[i + 1]) : fallback;

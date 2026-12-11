@@ -19,11 +19,11 @@ import {
 
 import { depParams, repoAttr, resolveReturn, useCaseDeps } from "./application.ts";
 import { securityModule } from "./security.ts";
-import { paramTypes, type PyFile } from "./domain.ts";
+import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { pyInMemoryReaders } from "./queries.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
-import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
+import { describeThen, paramTypes, scenarioDoc, useCaseAuthorization } from "../shared.ts";
 import { otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
