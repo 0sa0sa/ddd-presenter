@@ -140,7 +140,7 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
     const newText = applyLspEdits(SAMPLE, r.result.changes[URI]);
     expect(newText).not.toContain("InvitationAlreadyClosed");
     expect(newText.split("\n").length).toBe(SAMPLE.split("\n").length);
-    const bad = await client.request("textDocument/prepareRename", { textDocument: { uri: URI }, position: positionOf(SAMPLE, "expression: expires_at", 14) });
+    const bad = await client.request("textDocument/prepareRename", { textDocument: { uri: URI }, position: positionOf(SAMPLE, "name: search_invitations", 8) });
     expect(bad.error.message).toContain("型");
   });
 

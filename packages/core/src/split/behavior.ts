@@ -131,6 +131,8 @@ export interface Filter {
   principal?: string;
   value?: unknown;
   hasValue: boolean;
+  /** The literal when it is one bare word (an enum value). */
+  valueTok?: Tok;
   tok: Tok;
 }
 
@@ -141,10 +143,11 @@ export interface Query extends Documented {
   fromTok: Tok;
   authorize?: Expr;
   where: Filter[];
-  search?: { param: string; fields: string[]; mode: string; minSimilarity?: number; tok: Tok };
+  search?: { param: string; fields: string[]; fieldToks: Tok[]; mode: string; minSimilarity?: number; tok: Tok };
   orderBy: { field: string; direction?: string; tok: Tok }[];
   page?: { size: number; maxSize?: number; tok: Tok };
   returns?: string[];
+  returnToks?: Tok[];
 }
 
 export interface Policy extends Documented {
@@ -153,6 +156,7 @@ export interface Policy extends Documented {
   event: string;
   eventTok: Tok;
   run: string;
+  runTok: Tok;
   args: Entry[];
 }
 
@@ -656,6 +660,9 @@ function filters(c: Cursor): Filter[] {
         throw new SplitSyntaxError(`The literal ${v.text} could not be read`, v.tok, 'Compare with :param, principal.<member>, or a literal such as "text", 3 or true');
       }
       filter.hasValue = true;
+      if (v.tok.k === "id" && v.tok.v === v.text) filter.valueTok = v.tok;
+      // `"left"`: the word inside the quotes.
+      if (v.tok.k === "str" && v.tok.e - v.tok.s === v.text.length && v.text === JSON.stringify(v.tok.v)) filter.valueTok = { ...v.tok, s: v.tok.s + 1, e: v.tok.e - 1 };
     }
     out.push(filter);
   } while (separator(c, "and"));
@@ -702,8 +709,12 @@ export function parseFlow(src: string): Parsed<FlowFile | undefined> {
           const param = c.ident("the search parameter");
           c.expect("on", `after search ${param.v}`);
           const fields: string[] = [];
-          do fields.push(c.dotted("a field to search").v);
-          while (separator(c));
+          const fieldToks: Tok[] = [];
+          do {
+            const f = c.dotted("a field to search");
+            fields.push(f.v);
+            fieldToks.push(f.tok);
+          } while (separator(c));
           const mode = c.ident("the match mode (trigram, prefix or exact)");
           let minSimilarity: number | undefined;
           if (c.accept(">=")) {
@@ -711,7 +722,7 @@ export function parseFlow(src: string): Parsed<FlowFile | undefined> {
             if (n.k !== "num") throw new SplitSyntaxError("Expected the minimum similarity (a number)", n);
             minSimilarity = Number(n.v);
           }
-          q.search = { param: param.v, fields, mode: mode.v, ...(minSimilarity !== undefined ? { minSimilarity } : {}), tok: k };
+          q.search = { param: param.v, fields, fieldToks, mode: mode.v, ...(minSimilarity !== undefined ? { minSimilarity } : {}), tok: k };
         } else if (c.accept("order")) {
           c.expect("by", "(order by field [asc|desc], ...)");
           do {
@@ -731,8 +742,12 @@ export function parseFlow(src: string): Parsed<FlowFile | undefined> {
           q.page = { size: Number(n.v), ...(maxSize !== undefined ? { maxSize } : {}), tok: k };
         } else if (c.accept("returns")) {
           q.returns = [];
-          do q.returns.push(c.ident("a field to return").v);
-          while (separator(c));
+          q.returnToks = [];
+          do {
+            const f = c.ident("a field to return");
+            q.returns.push(f.v);
+            q.returnToks.push(f);
+          } while (separator(c));
         } else throw new SplitSyntaxError(`Unexpected ${describe(k)} in query ${name.v}`, k, "Expected authorize, where, search, order by, page or returns");
         endStatement(c, "the query clause");
       });
@@ -756,7 +771,7 @@ export function parseFlow(src: string): Parsed<FlowFile | undefined> {
       });
       if (!run) throw new SplitSyntaxError(`policy ${name.v} does not run a use case`, name, "Write run <use_case>(input: value, ...)");
       endStatement(c, `policy ${name.v}`);
-      file.policies.push({ name: name.v, nameTok: name, event: ev.v, eventTok: ev.tok, run: run.v, args, doc: t.doc, comments: t.comments, tok: t });
+      file.policies.push({ name: name.v, nameTok: name, event: ev.v, eventTok: ev.tok, run: run.v, runTok: run, args, doc: t.doc, comments: t.comments, tok: t });
       return;
     }
     throw new SplitSyntaxError(`Unexpected ${describe(t)} in a .flow file`, t, "Expected flow, query or policy");

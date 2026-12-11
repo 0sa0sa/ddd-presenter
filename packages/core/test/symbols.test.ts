@@ -205,6 +205,63 @@ for (const f of FORMATS) {
       expect(steps(m, "Sales", "close_both").flatMap((s) => (s.kind === "invoke" ? [`${s.target}.${s.operation}`] : []))).toEqual(["order.close", "cart.shut"]);
     });
 
+    test("one of two fields named alike: its rules, data keys and scenario values follow, the other aggregate's stay", () => {
+      const m = rename("Sales", "field", "status", "state", "Order");
+      const order = agg(m, "Sales", "Order");
+      expect(order.fields.map((x) => x.name)).toEqual(["id", "state"]);
+      expect(order.stateGuards[0]!.expression).toBe("state == Status.open");
+      expect(Object.keys(order.factories[0]!.fields)).toEqual(["id", "state"]);
+      expect(Object.keys(order.operations[0]!.changes)).toEqual(["state"]);
+      expect(order.scenarios[0]!.given!.aggregate).toMatchObject({ state: "open" });
+      expect(order.scenarios[0]!.then.state).toEqual({ state: "done" });
+      const cart = agg(m, "Sales", "Cart");
+      expect(cart.fields.map((x) => x.name)).toEqual(["id", "status"]);
+      expect(cart.stateGuards[0]!.expression).toBe("status == Status.open");
+    });
+
+    test("a field written by shorthand (`new { id }`) keeps the value it copies", () => {
+      const m = rename("Sales", "field", "id", "ident", "Order");
+      const order = agg(m, "Sales", "Order");
+      expect(order.identity).toBe("ident");
+      expect(order.factories[0]!.fields).toMatchObject({ ident: "id" });
+      // The event copies the factory's parameter `id`, which is not the field.
+      expect(order.factories[0]!.emits[0]!.fields.map((x) => x.name)).toEqual(["id"]);
+      expect(steps(m, "Sales", "start_order")[3]).toMatchObject({ kind: "return", value: "order.ident" });
+      expect(agg(m, "Billing", "Order").fields.map((x) => x.name)).toEqual(["id"]);
+    });
+
+    test("an enum value: qualified and bare uses, and scenario data", () => {
+      const m = rename("Sales", "enumValue", "open", "active", "Status");
+      expect(ctx(m, "Sales").enums[0]!.values).toEqual(["active", "done"]);
+      const order = agg(m, "Sales", "Order");
+      expect(order.stateGuards[0]!.expression).toBe("status == Status.active");
+      expect(order.factories[0]!.fields).toMatchObject({ status: "Status.active" });
+      expect(order.scenarios[0]!.given!.aggregate).toMatchObject({ status: "active" });
+      expect(agg(m, "Sales", "Cart").stateGuards[0]!.expression).toBe("status == Status.active");
+    });
+
+    test("a use case and the command named after it are one name: renaming either renames both", () => {
+      const byUseCase = rename("Sales", "useCase", "close_both", "finish_both");
+      expect(ctx(byUseCase, "Sales").useCases.map((u) => [u.name, u.command])).toEqual([
+        ["finish_both", "FinishBoth"],
+        ["start_order", "StartOrder"],
+      ]);
+      const byCommand = rename("Billing", "command", "OpenBill", "StartBill");
+      expect(ctx(byCommand, "Billing").useCases.map((u) => [u.name, u.command])).toEqual([
+        ["start_bill", "StartBill"],
+        ["find_bill", "FindBill"],
+      ]);
+      // The policy that runs it follows.
+      expect(ctx(byCommand, "Billing").policies[0]!.run).toBe("start_bill");
+    });
+
+    test("a use case or command name already taken is refused", () => {
+      expect(renameSymbol(f.src, symbolId("Sales", "useCase", "close_both"), "start_order")).toMatchObject({ ok: false, error: "start_order はコンテキスト Sales ですでに使われています" });
+      // A command is generated as a class: it shares the names of the context's types.
+      expect(renameSymbol(f.src, symbolId("Sales", "command", "CloseBoth"), "Cart")).toMatchObject({ ok: false, error: "Cart はコンテキスト Sales ですでに使われています" });
+      expect(renameSymbol(f.src, symbolId("Sales", "field", "status", "Order"), "id")).toMatchObject({ ok: false, error: "id はコンテキスト Sales ですでに使われています" });
+    });
+
     test("from a cursor on a reference", () => {
       const [file, offset] = f.cursor("cart.is_open", "cart.".length + 2);
       const r = renameAt(f.src, file, offset, "still_open");
@@ -234,6 +291,11 @@ for (const f of FORMATS) {
         ["guard", "is_open", "still_open", "Order"],
         ["factory", "start", "begin", "Order"],
         ["enum", "Status", "State"],
+        ["field", "status", "state", "Order"],
+        ["field", "id", "ident", "Order"],
+        ["enumValue", "open", "active", "Status"],
+        ["useCase", "close_both", "finish_both"],
+        ["command", "StartOrder", "BeginOrder"],
       ] as const) {
         const there = renameSymbol(f.src, symbolId("Sales", kind, name, owner), to);
         if (!there.ok) throw new Error(there.error);
@@ -259,6 +321,9 @@ test("a rename in YAML and the same rename in the multi-file form give the same 
     ["error", "Gone", "Missing"],
     ["event", "Placed", "Ordered"],
     ["operation", "close", "shut", "Cart"],
+    ["field", "status", "state", "Order"],
+    ["enumValue", "open", "active", "Status"],
+    ["useCase", "close_both", "finish_both"],
   ] as const) {
     const yaml = renameSymbol(FORMATS[0]!.src, symbolId("Sales", kind, name, owner), to);
     const split = renameSymbol(FORMATS[1]!.src, symbolId("Sales", kind, name, owner), to);

@@ -1526,11 +1526,11 @@ export function blocksAnalysis(diagnostics: readonly Diagnostic[]): boolean {
 
 /**
  * The errors of `after` that `before` does not have, for refusing an edit that breaks the model. With `renamed`, an
- * error that differs only by spelling the new name instead of the old one is not new.
+ * error that differs only by spelling the new names instead of the old ones is not new.
  */
-export function addedErrors(before: readonly Diagnostic[], after: readonly Diagnostic[], renamed?: { from: string; to: string }): Diagnostic[] {
-  const key = (d: Diagnostic, rename?: { from: string; to: string }) =>
-    `${d.code}\u0000${rename ? d.message.replace(new RegExp(`\\b${rename.to}\\b`, "g"), rename.from) : d.message}`;
+export function addedErrors(before: readonly Diagnostic[], after: readonly Diagnostic[], renamed: readonly { from: string; to: string }[] = []): Diagnostic[] {
+  const key = (d: Diagnostic, renames: readonly { from: string; to: string }[] = []) =>
+    `${d.code}\u0000${renames.reduce((m, r) => m.replace(new RegExp(`\\b${r.to}\\b`, "g"), r.from), d.message)}`;
   const had = new Set(before.filter((d) => d.severity === "error").map((d) => key(d)));
   return after.filter((d) => d.severity === "error" && !had.has(key(d, renamed)));
 }

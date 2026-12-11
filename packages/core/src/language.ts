@@ -1792,6 +1792,7 @@ export function describeSymbol(ix: Indexed, decl: SymbolDecl): string | undefine
     case "aggregate":
     case "entity":
     case "event":
+    case "command":
       ref = { kind: "type", ctx, name: decl.name };
       break;
     case "guard": {

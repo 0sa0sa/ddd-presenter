@@ -3,13 +3,13 @@
  * model. A rename rewrites the ranges that name the symbol, so a name another context (or another aggregate)
  * declares too is left alone. It is refused when the model would have errors it did not have (CORE-9).
  */
-import { isNode, parseDocument } from "yaml";
+import { isAlias, isNode, parseDocument } from "yaml";
 import type { Diagnostic, Path } from "./diagnostics.ts";
 import type { ModelIR } from "./ir.ts";
-import { PASCAL, SNAKE } from "./names.ts";
+import { pascal, PASCAL, SNAKE, toSnake } from "./names.ts";
 import { validateModelFiles } from "./split/assemble.ts";
-import { splitRanges, yamlSiteRange, type DerivedSpelling, type SourceRange, type SourceRef } from "./split/spans.ts";
-import { indexModel, type SymbolDecl, type SymbolId, type SymbolIndex, type SymbolKind } from "./symbols.ts";
+import { splitRanges, yamlSiteRange, type DerivedSpelling, type PlacedRange, type SourceRange, type SourceRef } from "./split/spans.ts";
+import { indexModel, symbolId, type SymbolDecl, type SymbolId, type SymbolIndex, type SymbolKind } from "./symbols.ts";
 import { addedErrors, validateModelText, type Analysis } from "./validate.ts";
 
 /** A model as its sources: one YAML text, or the files of a multi-file model (relative path → text). */
@@ -60,22 +60,32 @@ export function indexSource(src: ModelSource): Indexed {
     };
     return place({ ...base, model: v.model, analysis: v.analysis, diagnostics: v.diagnostics, index }, (site) => {
       const r = node(site.path, site.key);
-      if (!r) return undefined;
+      // Data reached through an alias (`aggregates: *invitations`) is renamed where its anchor is.
+      if (!r) return site.path.some((_, i) => isAlias(doc.getIn(site.path.slice(0, i + 1), true))) ? "skip" : undefined;
       const s = yamlSiteRange(src.text, r[0], r[1], site, index.decls.get(site.id)!.name);
-      return s === "alias" ? "skip" : s && { file: YAML_FILE, from: s[0], to: s[1] };
+      if (s === "alias") return "skip";
+      const old = index.decls.get(site.id)!.name;
+      // `{ name: id, value: ident }` renamed back to `id` is written `id` again.
+      const entry = site.collapses && s ? node(site.path.slice(0, -1)) : undefined;
+      if (s && entry && src.text[entry[0]] === "{" && src.text[entry[1] - 1] === "}" && src.text.slice(s[0], s[1]) === old) {
+        const head = src.text.slice(entry[0], s[0]);
+        const tail = src.text.slice(s[1], entry[1]);
+        return { file: YAML_FILE, from: entry[0], to: entry[1], spell: (n: string) => (n === site.collapses ? n : head + n + tail) };
+      }
+      return s && { file: YAML_FILE, from: s[0], to: s[1], ...(site.copies ? { spell: (n: string) => `{ name: ${old}, value: ${n} }` } : {}) };
     });
   }
   const v = validateModelFiles(src.files);
   if (!v.model || !v.parsed.data) return { ...base, model: v.model, diagnostics: v.diagnostics };
   const index = indexModel(v.model, v.parsed.data);
-  const split = splitRanges(src.files, v.parsed, index);
+  const split = splitRanges(src.files, v.parsed, index, v.model);
   const out = place({ ...base, model: v.model, analysis: v.analysis, diagnostics: v.diagnostics, index }, split.range);
   out.refs.push(...split.extras);
   out.derived.push(...split.derived);
   return out;
 }
 
-function place(ix: Indexed, range: (site: SymbolIndex["sites"][number]) => SourceRange | "skip" | undefined): Indexed {
+function place(ix: Indexed, range: (site: SymbolIndex["sites"][number]) => PlacedRange | "skip" | undefined): Indexed {
   const index = ix.index!;
   for (const site of index.sites) {
     const r = range(site);
@@ -126,16 +136,22 @@ const RENAMABLE: Partial<Record<SymbolKind, "pascal" | "snake">> = {
   aggregate: "pascal",
   entity: "pascal",
   event: "pascal",
+  command: "pascal",
   guard: "snake",
   factory: "snake",
   operation: "snake",
   extension: "snake",
+  field: "snake",
+  enumValue: "snake",
+  useCase: "snake",
 };
 
-const TYPE_KINDS = new Set<SymbolKind>(["error", "enum", "valueObject", "aggregate", "entity", "event"]);
+/** Kinds that share a context's namespace of type names (a use case's command is generated as a class too). */
+const TYPE_KINDS = new Set<SymbolKind>(["error", "enum", "valueObject", "aggregate", "entity", "event", "command"]);
 const MEMBER_KINDS = new Set<SymbolKind>(["guard", "factory", "operation"]);
 
-export const RENAME_SCOPE = "名前の一括変更に対応しているのは型（Aggregate / Entity / Value object / Enum / Error / Event）と State guard・Factory・Operation・Extension です";
+export const RENAME_SCOPE =
+  "名前の一括変更に対応しているのは型（Aggregate / Entity / Value object / Enum / Error / Event）、フィールド、Enum の値、State guard・Factory・Operation・Extension、Use case とその Command です";
 
 export type PrepareRename = { ok: true; id: SymbolId; name: string; range: SourceRange } | { ok: false; error: string };
 
@@ -153,41 +169,71 @@ export function prepareRenameAt(ix: Indexed, file: string, offset: number): Prep
 
 export type RenameResult = { ok: true; files: Record<string, string>; edits: TextEdit[]; changed: string[] } | { ok: false; error: string };
 
+/** One symbol renamed by a rename: the one asked for, and the command or use case named after it. */
+interface Renaming {
+  decl: SymbolDecl;
+  to: string;
+}
+
+/**
+ * A use case and its command are one name in two spellings when the command is the use case's name in PascalCase
+ * (`place_order` / `PlaceOrder`, the multi-file form's default: the rpc names the flow): renaming one renames both.
+ */
+function companion(ix: Indexed, decl: SymbolDecl, to: string): Renaming | undefined {
+  if (decl.kind !== "useCase" && decl.kind !== "command") return undefined;
+  const ctx = ix.model?.contexts.find((c) => c.name === decl.context);
+  const u = ctx?.useCases.find((x) => (decl.kind === "useCase" ? x.name : x.command) === decl.name);
+  if (!u || toSnake(u.command) !== u.name) return undefined;
+  const other = ix.index!.decls.get(symbolId(decl.context, decl.kind === "useCase" ? "command" : "useCase", decl.kind === "useCase" ? u.command : u.name));
+  return other && { decl: other, to: decl.kind === "useCase" ? pascal(to) : toSnake(to) };
+}
+
+function refused(ix: Indexed, { decl, to }: Renaming): string | undefined {
+  const style = RENAMABLE[decl.kind];
+  if (!style) return RENAME_SCOPE;
+  if (to === decl.name) return "名前が変わっていません";
+  if (!(style === "pascal" ? PASCAL : SNAKE).test(to)) return `${to} は ${style === "pascal" ? "PascalCase" : "snake_case"} で書いてください`;
+  const taken = [...ix.index!.decls.values()].find(
+    (d) =>
+      d.context === decl.context &&
+      d.name === to &&
+      (TYPE_KINDS.has(decl.kind) ? TYPE_KINDS.has(d.kind) : MEMBER_KINDS.has(decl.kind) ? MEMBER_KINDS.has(d.kind) && d.owner === decl.owner : d.kind === decl.kind && d.owner === decl.owner),
+  );
+  if (taken) return `${to} はコンテキスト ${decl.context} ですでに使われています`;
+  const unplaced = ix.unplaced.find((u) => u.id === decl.id);
+  if (unplaced) return `${decl.name} の参照の位置がわからないため、名前を変更できません（${unplaced.path.join(".")}）`;
+  const amb = ix.ambiguous.find((a) => a.candidates.includes(decl.id));
+  if (amb) return `${decl.name} を指すか決められない参照があります（${amb.file || "model"} の ${amb.from} 文字目）。手で書き換えてください`;
+  return undefined;
+}
+
 /** Renames a symbol and every reference to it. */
 export function renameSymbol(src: ModelSource, id: SymbolId, newName: string, ix: Indexed = indexSource(src)): RenameResult {
   const decl = ix.index?.decls.get(id);
   if (!decl) return { ok: false, error: ix.index ? `${id} は宣言されていません` : "モデルを読めないため、名前を変更できません。構文エラーを先に直してください" };
-  const style = RENAMABLE[decl.kind];
-  if (!style) return { ok: false, error: RENAME_SCOPE };
-  if (newName === decl.name) return { ok: false, error: "名前が変わっていません" };
-  if (!(style === "pascal" ? PASCAL : SNAKE).test(newName)) return { ok: false, error: `${newName} は ${style === "pascal" ? "PascalCase" : "snake_case"} で書いてください` };
-  const taken = [...ix.index!.decls.values()].find(
-    (d) =>
-      d.context === decl.context &&
-      d.name === newName &&
-      (TYPE_KINDS.has(decl.kind) ? TYPE_KINDS.has(d.kind) : MEMBER_KINDS.has(decl.kind) ? MEMBER_KINDS.has(d.kind) && d.owner === decl.owner : d.kind === decl.kind),
-  );
-  const command = TYPE_KINDS.has(decl.kind) && ix.model?.contexts.find((c) => c.name === decl.context)?.useCases.some((u) => u.command === newName);
-  if (taken || command) return { ok: false, error: `${newName} はコンテキスト ${decl.context} ですでに使われています` };
-  const unplaced = ix.unplaced.find((u) => u.id === id);
-  if (unplaced) return { ok: false, error: `${decl.name} の参照の位置がわからないため、名前を変更できません（${unplaced.path.join(".")}）` };
-  const amb = ix.ambiguous.find((a) => a.candidates.includes(id));
-  if (amb) return { ok: false, error: `${decl.name} を指すか決められない参照があります（${amb.file || "model"} の ${amb.from} 文字目）。手で書き換えてください` };
+  const renamings = [{ decl, to: newName }];
+  const pair = companion(ix, decl, newName);
+  if (pair) renamings.push(pair);
+  for (const r of renamings) {
+    const error = refused(ix, r);
+    if (error) return { ok: false, error };
+  }
 
-  const refs = references(ix, id);
-  const edits: TextEdit[] = [
-    ...refs.map((r) => ({ file: r.file, from: r.from, to: r.to, text: newName })),
-    ...ix.derived.filter((d) => d.id === id).map((d) => ({ file: d.file, from: d.from, to: d.to, text: d.spell(newName) })),
-  ];
+  const edits: TextEdit[] = renamings.flatMap(({ decl: d, to }) => [
+    ...references(ix, d.id).map((r) => ({ file: r.file, from: r.from, to: r.to, text: r.spell ? r.spell(to) : to })),
+    ...ix.derived.filter((x) => x.id === d.id).map((x) => ({ file: x.file, from: x.from, to: x.to, text: x.spell(to) })),
+  ]);
   const files = applyTextEdits(ix.files, edits);
   if (!files) return { ok: false, error: "書き換える範囲が重なっています" };
   const next: ModelSource = src.format === "yaml" ? { format: "yaml", text: files[YAML_FILE]! } : { format: "split", files };
   const after = indexSource(next);
-  const added = addedErrors(ix.diagnostics, after.diagnostics, { from: decl.name, to: newName });
+  const added = addedErrors(ix.diagnostics, after.diagnostics, renamings.map((r) => ({ from: r.decl.name, to: r.to })));
   if (added.length) return { ok: false, error: `名前を変えるとエラーになります: ${added[0]!.message}` };
   // Every name of the symbol was rewritten: the renamed symbol has as many references as the old one had.
-  const renamed = [...(after.index?.decls.values() ?? [])].find((d) => d.kind === decl.kind && d.context === decl.context && d.owner === decl.owner && d.name === newName);
-  if (!renamed || references(after, renamed.id).length !== refs.length) return { ok: false, error: `${decl.name} の参照をすべては書き換えられませんでした` };
+  for (const { decl: d, to } of renamings) {
+    const renamed = after.index?.decls.get(symbolId(d.context, d.kind, to, d.owner));
+    if (!renamed || references(after, renamed.id).length !== references(ix, d.id).length) return { ok: false, error: `${d.name} の参照をすべては書き換えられませんでした` };
+  }
   const changed = Object.keys(files).filter((f) => files[f] !== ix.files[f]);
   return { ok: true, files, edits, changed };
 }

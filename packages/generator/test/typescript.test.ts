@@ -84,7 +84,9 @@ const gen = (text = MODEL) => generateTypeScript(analyze(text), text);
 
 describe("TypeScript target: selection", () => {
   test("generation.target defaults to python; typescript and the test runner are read from the model", () => {
-    expect(analyze(PY_MODEL).model.generation).toMatchObject({ target: "python", typescript: { testRunner: "vitest" } });
+    // A Python model has no TypeScript settings unless it writes them.
+    expect(analyze(PY_MODEL).model.generation).toMatchObject({ target: "python" });
+    expect(analyze(PY_MODEL).model.generation.typescript).toBeUndefined();
     expect(analyze(MODEL).model.generation).toMatchObject({ target: "typescript", typescript: { testRunner: "vitest" } });
     expect(analyze(asTypeScript(MODEL, "bun")).model.generation.typescript?.testRunner).toBe("bun");
   });

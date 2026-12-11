@@ -10,7 +10,7 @@ import { exprChildren, type TExpr } from "./checker.ts";
 import { formatPath, type Path } from "./diagnostics.ts";
 import { principalAuthorize, type AggregateIR, type AuthorizeIR, type ContextIR, type EventEmissionIR, type InvariantIR, type ModelIR, type ParameterIR, type StepIR } from "./ir.ts";
 import { contextExprs } from "./typed.ts";
-import { nonOptional, type Type } from "./types.ts";
+import { nonOptional, typeToString, type Type } from "./types.ts";
 
 export type SymbolKind =
   | "context"
@@ -27,6 +27,8 @@ export type SymbolKind =
   | "operation"
   | "extension"
   | "useCase"
+  /** The command (input type) of a use case; in the multi-file form, its rpc. */
+  | "command"
   | "query"
   | "policy";
 
@@ -67,6 +69,16 @@ export interface SymbolSite {
   key?: true;
   /** The site that declares the symbol. */
   decl?: true;
+  /**
+   * An event field written by name alone (`fields: [status]`) that copies the field being named: a rename keeps the
+   * event field's name and writes the field as its value.
+   */
+  copies?: true;
+  /**
+   * The value of an event field that copies a field under another name (`{ name: id, value: ident }`): renaming the
+   * field to the event field's name writes the event field by name alone again (`id`).
+   */
+  collapses?: string;
 }
 
 /** A name that could mean more than one symbol (two aggregates' guards of the same name, an unchecked receiver). */
@@ -91,6 +103,8 @@ export interface IdentToken {
   member: boolean;
   /** Followed by `(` (a call). */
   call: boolean;
+  /** Followed by `=` but not `==`: a field named in `Money(amount=x)` or `with(item, quantity=q)`. */
+  assign: boolean;
 }
 
 /** The identifiers of a rule, a type or a name, outside string literals. */
@@ -117,7 +131,7 @@ export function identTokens(text: string): IdentToken[] {
       while (i < text.length && /[A-Za-z0-9_]/.test(text[i]!)) i++;
       let j = i;
       while (j < text.length && /\s/.test(text[j]!)) j++;
-      out.push({ v: text.slice(s, i), s, e: i, member: prev === ".", call: text[j] === "(" });
+      out.push({ v: text.slice(s, i), s, e: i, member: prev === ".", call: text[j] === "(", assign: text[j] === "=" && text[j + 1] !== "=" });
       prev = "a";
       continue;
     }
@@ -228,7 +242,10 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
       for (const o of a.operations) declare(ctx, "operation", o.name, o.path, [...o.path, "name"], a.name);
     }
     for (const x of c.extensionPoints) declare(ctx, "extension", x.name, x.path, [...x.path, "name"]);
-    for (const u of c.useCases) declare(ctx, "useCase", u.name, u.path, [...u.path, "name"]);
+    for (const u of c.useCases) {
+      declare(ctx, "useCase", u.name, u.path, [...u.path, "name"]);
+      declare(ctx, "command", u.command, u.path, [...u.path, "command"]);
+    }
     for (const q of c.queries) declare(ctx, "query", q.name, q.path, [...q.path, "name"]);
     for (const p of c.policies) declare(ctx, "policy", p.name, p.path, [...p.path, "name"]);
   }
@@ -237,6 +254,8 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
     for (const a of c.aggregates) for (const m of [...a.factories, ...a.operations]) for (const em of m.emits) declare(c.name, "event", em.name, em.path, [...em.path, "name"]);
   }
 
+  /** Per context, what policy arguments of any context need: event payloads, and the types their paths go through. */
+  const scopes = new Map<string, { eventFields: Map<string, Map<string, string>>; fieldPath: (path: Path, from: string, skip?: number) => void; data: (path: Path, type: string | undefined) => void; record: (path: Path, keys: Iterable<string>, aggregate: undefined) => void }>();
   for (const c of model.contexts) {
     const ctx = c.name;
     const typeIds = types.get(ctx) ?? new Map<string, SymbolId>();
@@ -255,6 +274,80 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
     };
     const extensionId = (name: string) => (decls.has(symbolId(ctx, "extension", name)) ? symbolId(ctx, "extension", name) : undefined);
     const typed = new Map([...contextExprs(c)].map(([p, e]) => [formatPath(p), e]));
+    const known = (id: SymbolId) => (decls.has(id) ? id : undefined);
+    const fieldId = (owner: string, name: string) => known(symbolId(ctx, "field", name, owner));
+    const enumValueId = (enumName: string, value: string) => known(symbolId(ctx, "enumValue", value, enumName));
+    /** The declared fields of each type that has fields (aggregates, entities, value objects, errors) → field → type text. */
+    const fieldTypes = new Map<string, Map<string, string>>();
+    for (const o of [...c.errors.map((e) => ({ name: e.name, fields: e.details })), ...c.valueObjects, ...c.aggregates, ...c.aggregates.flatMap((a) => a.entities)]) {
+      fieldTypes.set(o.name, new Map(o.fields.map((f) => [f.name, f.type])));
+    }
+    const enumNames = new Set(c.enums.map((e) => e.name));
+    /** Each event's payload field → its type: a value's checked type, else the parameter or field it copies. */
+    const eventFields = new Map<string, Map<string, string>>();
+    for (const a of c.aggregates) {
+      for (const m of [...a.factories, ...a.operations]) {
+        for (const em of m.emits) {
+          const payload = eventFields.get(em.name) ?? new Map<string, string>();
+          for (const f of em.fields) {
+            const checked = f.value !== undefined ? typed.get(formatPath([...f.path, "value"]))?.type : undefined;
+            const type = checked ? typeToString(checked) : (m.parameters.find((p) => p.name === f.name)?.type ?? fieldTypes.get(a.name)?.get(f.name));
+            if (type && !payload.has(f.name)) payload.set(f.name, type);
+          }
+          eventFields.set(em.name, payload);
+        }
+      }
+    }
+    /** What values of a type written as text hold: an enum's values, or a type's fields (`Ref[X]` is an id, neither). */
+    const valueKind = (type: string | undefined): { enum: string } | { owner: string } | undefined => {
+      const tokens = type === undefined ? [] : identTokens(type);
+      if (tokens[0]?.v === "Ref") return undefined;
+      for (const t of [...tokens].reverse()) {
+        if (enumNames.has(t.v)) return { enum: t.v };
+        if (fieldTypes.has(t.v)) return { owner: t.v };
+      }
+      return undefined;
+    };
+    /** Literal data (scenario values) of a type: the enum values it names and the field names its maps use as keys. */
+    const data = (path: Path, type: string | undefined) => {
+      const kind = valueKind(type);
+      const v = at(path);
+      if (!kind) return;
+      if (Array.isArray(v)) return v.forEach((_, i) => data([...path, i], type));
+      if ("enum" in kind) return void (typeof v === "string" && named(enumValueId(kind.enum, v), path));
+      dataRecord(path, kind.owner);
+    };
+    /** A map whose keys are fields of `owner` (scenario state, `fields:` of a factory), and the data under them. */
+    const dataRecord = (path: Path, owner: string) => {
+      const v = at(path);
+      if (v === null || typeof v !== "object" || Array.isArray(v)) return;
+      for (const k of Object.keys(v)) {
+        const id = fieldId(owner, k);
+        if (!id) continue;
+        sites.push({ id, path: [...path, k], text: k, nth: 0, key: true });
+        data([...path, k], fieldTypes.get(owner)!.get(k));
+      }
+    };
+    /** Data keyed by parameter names (`when.args`, `when.input`): only the values name symbols. */
+    const dataArgs = (path: Path, list: { name: string; type: string }[]) => {
+      const v = at(path);
+      if (v === null || typeof v !== "object" || Array.isArray(v)) return;
+      for (const k of Object.keys(v)) data([...path, k], list.find((p) => p.name === k)?.type);
+    };
+    /** A field path of a query (`status`, `email.value`): each segment is a field of the type before it. */
+    /** `skip`: leading segments that are not fields of `from` (`event.email` before `.value`). */
+    const fieldPath = (path: Path, from: string, skip = 0) => {
+      const v = at(path);
+      if (typeof v !== "string") return;
+      let owner: string | undefined = from;
+      identTokens(v).forEach((t, i, all) => {
+        if (i < skip) return;
+        const id = owner ? fieldId(owner, t.v) : undefined;
+        if (id) site(id, path, v, occurrence(all, i));
+        const next = valueKind(owner ? fieldTypes.get(owner)?.get(t.v) : undefined);
+        owner = next && "owner" in next ? next.owner : undefined;
+      });
+    };
 
     /** A type written as text (`List[LineItem]`, `Ref[Order]`, `Money?`). */
     const typeText = (path: Path) => {
@@ -293,13 +386,26 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
           for (const k of [e.guard, ...(receiver !== undefined ? [`${receiver}.${e.guard}`] : [])]) guards.set(k, (guards.get(k) ?? new Set()).add(e.aggregate));
         }
         if (e.t === "extension") extensions.add(e.name);
+        // `Money(amount=x)`, `with(item, quantity=q)`: the fields of the type built or copied.
+        const built = e.t === "construct" ? e.name : e.t === "with" ? ownerType(e.target.type) : undefined;
+        if (built && (e.t === "construct" || e.t === "with")) for (const f of e.fields) assigned.set(f.name, (assigned.get(f.name) ?? new Set()).add(built));
+        // A value written without its enum (`status == open`).
+        if (e.t === "enumValue") enumValues.set(e.value, (enumValues.get(e.value) ?? new Set()).add(e.enumName));
         exprChildren(e).forEach(walk);
       };
+      const assigned = new Map<string, Set<string>>();
+      const enumValues = new Map<string, Set<string>>();
       if (t) walk(t);
       const tokens = identTokens(src);
       tokens.forEach((tok, i) => {
         const nth = occurrence(tokens, i);
         const prev = tokens[i - 1];
+        if (tok.assign && !tok.member) {
+          const owners = assigned.get(tok.v);
+          const id = owners?.size === 1 ? fieldId([...owners][0]!, tok.v) : undefined;
+          if (id) site(id, path, src, nth);
+          return;
+        }
         if (tok.member) {
           // `Status.open`: a value of an enum of this context.
           const en = prev && !prev.member ? typeOf("enum")(prev.v) : undefined;
@@ -334,8 +440,11 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
         const ext = extensionId(tok.v);
         if (ext && (t ? extensions.has(tok.v) : tok.call)) return void site(ext, path, src, nth);
         const fieldOwner = fields.get(tok.v);
-        const field = fieldOwner && symbolId(ctx, "field", tok.v, fieldOwner);
-        if (field && decls.has(field)) site(field, path, src, nth);
+        const field = fieldOwner && fieldId(fieldOwner, tok.v);
+        if (field) return void site(field, path, src, nth);
+        const enums = enumValues.get(tok.v);
+        const value = enums?.size === 1 ? enumValueId([...enums][0]!, tok.v) : undefined;
+        if (value) site(value, path, src, nth);
       });
     };
     const invariants = (list: InvariantIR[], aggregate: AggregateIR | undefined, self: string | undefined) => {
@@ -363,18 +472,43 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
       }
     };
     const fields = (list: { path: Path }[]) => list.forEach((f) => typeText([...f.path, "type"]));
+    /** Mapping keys that name fields of `owner` (`fields:` of a factory, `changes:` of an operation). */
+    const fieldKeys = (path: Path, keys: Iterable<string>, owner: string) => {
+      for (const k of keys) {
+        const id = fieldId(owner, k);
+        if (id) sites.push({ id, path: [...path, k], text: k, nth: 0, key: true });
+      }
+    };
+    /** Event fields written by name alone copy a parameter or, when no parameter has the name, a field. */
+    const copies = (list: EventEmissionIR[], a: AggregateIR, parameters: ParameterIR[]) => {
+      for (const em of list) {
+        for (const f of em.fields) {
+          const id = f.value === undefined && !parameters.some((p) => p.name === f.name) ? fieldId(a.name, f.name) : undefined;
+          if (id) sites.push({ id, path: f.path, text: f.name, nth: 0, copies: true });
+          const value = f.value?.trim();
+          if (value && /^[a-z_][a-z0-9_]*$/.test(value) && value !== f.name && !parameters.some((p) => p.name === value)) {
+            const valuePath = formatPath([...f.path, "value"]);
+            const site = sites.find((s) => s.id === fieldId(a.name, value) && formatPath(s.path) === valuePath);
+            if (site) site.collapses = f.name;
+          }
+        }
+      }
+    };
 
     for (const e of c.errors) fields(e.details);
     for (const v of c.valueObjects) {
       fields(v.fields);
       invariants(v.invariants, undefined, v.name);
+      fieldKeys([...v.path, "normalize"], Object.keys(v.normalize), v.name);
     }
     for (const a of c.aggregates) {
       fields(a.fields);
       invariants(a.invariants, a, a.name);
+      named(fieldId(a.name, a.identity), [...a.path, "identity"]);
       for (const en of a.entities) {
         fields(en.fields);
         invariants(en.invariants, a, en.name);
+        named(fieldId(en.name, en.identity), [...en.path, "identity"]);
       }
       for (const g of a.stateGuards) {
         params(g.parameters);
@@ -385,19 +519,31 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
         params(f.parameters);
         requires(f.path, f.require, a);
         record([...f.path, "fields"], Object.keys(f.fields), a);
+        fieldKeys([...f.path, "fields"], Object.keys(f.fields), a.name);
         emissions(f.emits, a);
+        copies(f.emits, a, f.parameters);
       }
       for (const o of a.operations) {
         params(o.parameters);
         requires(o.path, o.require, a);
         record([...o.path, "changes"], Object.keys(o.changes), a);
+        fieldKeys([...o.path, "changes"], Object.keys(o.changes), a.name);
         emissions(o.emits, a);
+        copies(o.emits, a, o.parameters);
       }
       authorize(a.authorize, a);
       for (const s of a.scenarios) {
+        if (s.given) dataRecord(s.given.path, a.name);
         if (s.when.kind === "operation") named(member("operation", a.name, s.when.operation), [...s.when.path, "operation"]);
         if (s.when.kind === "factory") named(member("factory", a.name, s.when.factory), [...s.when.path, "factory"]);
+        const when = s.when;
+        if (when.kind === "construct") dataRecord(when.path, a.name);
+        else {
+          const m = when.kind === "operation" ? a.operations.find((o) => o.name === when.operation) : a.factories.find((f) => f.name === when.factory);
+          dataArgs([...when.path, "args"], m?.parameters ?? []);
+        }
         scenarioThen(s.then);
+        if (s.then.state) dataRecord([...s.then.path, "state"], a.name);
       }
     }
     for (const x of c.extensionPoints) {
@@ -407,7 +553,11 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
 
     function scenarioThen(then: { path: Path; raises?: string; emits?: { event: string; path: Path }[]; state?: unknown }) {
       if (then.raises) named(errorId(then.raises), [...then.path, "raises"]);
-      for (const e of then.emits ?? []) named(eventId(e.event), typeof at(e.path) === "string" ? e.path : [...e.path, "event"]);
+      for (const e of then.emits ?? []) {
+        named(eventId(e.event), typeof at(e.path) === "string" ? e.path : [...e.path, "event"]);
+        const payload = eventFields.get(e.event);
+        if (payload) dataArgs([...e.path, "fields"], [...payload].map(([name, type]) => ({ name, type })));
+      }
       if (Array.isArray(then.state)) for (const st of then.state as { aggregate: string; path: Path }[]) named(aggregateId(st.aggregate), [...st.path, "aggregate"]);
     }
 
@@ -458,24 +608,75 @@ export function indexModel(model: ModelIR, data: unknown): SymbolIndex {
         }
       };
       steps(u.steps, bound);
+      // The type of what the use case returns (`then.returns` of its scenarios is a value of it).
+      const flat = (list: StepIR[]): StepIR[] => list.flatMap((s) => (s.kind === "if" ? [s, ...flat(s.then), ...flat(s.else)] : [s]));
+      const returned = flat(u.steps).flatMap((s) => (s.kind === "return" ? [typed.get(formatPath(s.path))?.type] : [])).find((t) => t !== undefined);
       for (const s of u.scenarios) {
-        for (const g of s.given.aggregates) named(aggregateId(g.type), [...g.path.slice(0, -1), "type"]);
+        for (const g of s.given.aggregates) {
+          named(aggregateId(g.type), [...g.path.slice(0, -1), "type"]);
+          dataRecord(g.path, g.type);
+        }
         for (const name of Object.keys(s.given.extensions)) {
           const id = extensionId(name);
           if (id) sites.push({ id, path: [...s.given.path, "extensions", name], text: name, nth: 0, key: true });
+          data([...s.given.path, "extensions", name], c.extensionPoints.find((x) => x.name === name)?.returns);
         }
+        dataArgs(s.when.path, u.input);
         scenarioThen(s.then);
+        for (const st of s.then.state ?? []) dataRecord([...st.path, "fields"], st.aggregate);
+        if (s.then.returns && returned) data([...s.then.path, "returns"], typeToString(returned));
       }
     }
     for (const q of c.queries) {
       named(aggregateId(q.from), [...q.path, "from"]);
       fields(q.params);
       authorize(q.authorize, undefined);
-      for (const s of q.scenarios) for (const g of s.given.aggregates) if (g.type) named(aggregateId(g.type), [...g.path.slice(0, -1), "type"]);
+      q.where.forEach((w, i) => {
+        fieldPath([...q.path, "where", i, "field"], q.from);
+        // A literal compared with the field (`value: left`) is data of the field's type.
+        let type: string | undefined = q.from;
+        for (const seg of w.field.split(".")) {
+          const k: ReturnType<typeof valueKind> = valueKind(type);
+          type = k && "owner" in k ? fieldTypes.get(k.owner)?.get(seg.trim()) : undefined;
+        }
+        if (w.value !== undefined) data([...q.path, "where", i, "value"], type);
+      });
+      q.search?.fields.forEach((_, i) => fieldPath([...q.path, "search", "fields", i], q.from));
+      q.orderBy.forEach((_, i) => fieldPath(typeof at([...q.path, "order_by", i]) === "string" ? [...q.path, "order_by", i] : [...q.path, "order_by", i, "field"], q.from));
+      q.returns?.forEach((_, i) => fieldPath([...q.path, "returns", i], q.from));
+      for (const s of q.scenarios) {
+        for (const g of s.given.aggregates) {
+          if (g.type) named(aggregateId(g.type), [...g.path.slice(0, -1), "type"]);
+          dataRecord(g.path, g.type ?? q.from);
+        }
+        dataArgs([...s.when.path, "params"], q.params);
+        s.then.items?.forEach((_, i) => dataRecord([...s.then.path, "items", i], q.from));
+      }
     }
+    scopes.set(ctx, { eventFields, fieldPath, data, record });
+  }
+  for (const c of model.contexts) {
+    const ctx = c.name;
+    const own = scopes.get(ctx)!;
     for (const p of c.policies) {
-      record([...p.path, "args"], Object.keys(p.args), undefined);
+      const run = symbolId(ctx, "useCase", p.run);
+      if (decls.has(run)) named(run, [...p.path, "run"]);
+      own.record([...p.path, "args"], Object.keys(p.args), undefined);
       eventRef([...p.path, "when"], ctx);
+      // `event.email.value`: a payload field of the event, then fields of the event's context; a bare name is a value of the input's enum.
+      const when = p.when.split(".");
+      const evCtx = when.length === 2 ? when[0]! : ctx;
+      const payload = scopes.get(evCtx)?.eventFields.get(when[when.length - 1]!);
+      const input = c.useCases.find((u) => u.name === p.run)?.input ?? [];
+      for (const [k, src] of Object.entries(p.args)) {
+        const path = [...p.path, "args", k];
+        const segs = /^\s*event\s*\./.test(src) ? identTokens(src) : [];
+        const first = segs[1] && payload?.get(segs[1].v);
+        if (first) {
+          const owner = identTokens(first).pop()?.v;
+          if (owner) scopes.get(evCtx)!.fieldPath(path, owner, 2);
+        } else if (/^[a-z_][a-z0-9_]*$/.test(src.trim())) own.data(path, input.find((f) => f.name === k)?.type);
+      }
     }
   }
 
