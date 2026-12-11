@@ -48,7 +48,7 @@ const pref = {
 const MODEL_LABEL = { yes: "はい", no: "いいえ", undefined: "モデルにない" } as const;
 
 /**
- * The product manager's review (docs/11 §11): yes/no questions read from the saved model. Answers are shared with
+ * The product manager's review (docs/reference/discovery-and-editing.md §11): yes/no questions read from the saved model. Answers are shared with
  * the project; an answer that differs from the model (or a yes to something the model has no place for) is a change
  * to make. The model's own answers stay hidden until asked for, so they do not lead the reviewer.
  */

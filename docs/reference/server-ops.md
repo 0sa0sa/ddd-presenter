@@ -1,6 +1,6 @@
 # サーバーの運用（Web）
 
-Web のサーバー（`packages/server`）を動かすときの設定。使い方は [11-discovery-and-editing.md](../11-discovery-and-editing.md)、決定の理由は [ADR 0011](../adr/0011-security-hardening.md)。
+Web のサーバー（`packages/server`）を動かすときの設定。使い方は [discovery-and-editing.md](discovery-and-editing.md)、決定の理由は [ADR 0011](../adr/0011-security-hardening.md)。
 
 ## 起動
 
@@ -10,7 +10,7 @@ Web のサーバー（`packages/server`）を動かすときの設定。使い�
 
 ログインはユーザー名とパスワード。サーバーは既定で `127.0.0.1` だけで待ち受け、パスワードを持つアカウントがまだない間は、ユーザー名だけで入れる「開発用の簡易ログイン」も使える（最初のパスワード付きアカウントができると自動で無効になる）。アカウントを作ると個人ワークスペースができる。データは `packages/server/data/ddd.sqlite`（`DDD_DB` で変更可）。
 
-AI の予測・提案を使うには、サーバーのマシンで Claude Code（`claude`）か Codex CLI（`codex`）にログインしておくか、`ANTHROPIC_API_KEY=... bun run dev:server` で起動し、ワークスペースの「設定」タブで使う AI を選んで有効にする（既定はオフ。オフでもローカルの予測は使える。docs/11 §3）。
+AI の予測・提案を使うには、サーバーのマシンで Claude Code（`claude`）か Codex CLI（`codex`）にログインしておくか、`ANTHROPIC_API_KEY=... bun run dev:server` で起動し、ワークスペースの「設定」タブで使う AI を選んで有効にする（既定はオフ。オフでもローカルの予測は使える。docs/reference/discovery-and-editing.md §3）。
 
 ## セキュアに動かす
 

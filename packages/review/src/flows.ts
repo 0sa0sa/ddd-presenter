@@ -1,5 +1,5 @@
 /**
- * Flow diagrams for a human review (docs/11 §12): what each use case and query does, on which part of the generated
+ * Flow diagrams for a human review (docs/reference/discovery-and-editing.md §12): what each use case and query does, on which part of the generated
  * system (API, application, domain, PostgreSQL, event dispatch), in which order and where it stops; and how events
  * chain use cases across contexts. Derived from the model only, as data the Web editor draws (SVG) and the CLI writes
  * (Mermaid). Pure, no Node APIs.

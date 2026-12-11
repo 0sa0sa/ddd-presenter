@@ -522,7 +522,7 @@ export interface KnownPrincipalIR extends Located {
 }
 
 // ---------------------------------------------------------------------------
-// Queries: the read side of a context (`queries:`; docs/09 §19, docs/10 §10)
+// Queries: the read side of a context (`queries:`; docs/09 §19, docs/reference/dsl.md §10)
 // ---------------------------------------------------------------------------
 
 /** Comparison of a filter: `field <op> param` (or a literal `value`). */

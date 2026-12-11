@@ -6,7 +6,7 @@ generation:
   package: cleaning_platform        # TypeScript では src の下のディレクトリ名
   src_dir: src
   tests_dir: tests
-  # Aggregate のプロパティテスト（docs/11 §13）: ランダムな操作の列が、宣言したエラー以外を出さないこと
+  # Aggregate のプロパティテスト（docs/reference/discovery-and-editing.md §13）: ランダムな操作の列が、宣言したエラー以外を出さないこと
   property_tests: true
   typescript:
     test_runner: vitest             # vitest（既定）| bun
@@ -456,7 +456,7 @@ contexts:
               returns: pending
 
     # 読み取り（一覧・検索・ページング）。宣言すると PostgreSQL のスキーマ（sql/cleaning_staff.sql）・
-    # リポジトリ・リーダーも生成する（docs/10 §10）
+    # リポジトリ・リーダーも生成する（docs/reference/dsl.md §10）
     queries:
       - name: search_invitations
         description: 招待をメールアドレスで探す（似ている順）。状態と作成日時で絞り込める

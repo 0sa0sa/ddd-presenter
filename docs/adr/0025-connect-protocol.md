@@ -4,7 +4,7 @@
 - 状態: 一部置き換え。`connect-plan.ts` は `service-plan.ts` になり、Python の Connect も同じ流れ（[ADR 0033](0033-service-plan.md)）
 - 元: docs/09 §25。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
-§24 の `.proto` の契約を、生成するサーバーで実際に出せるようにした。設定と動きは docs/10 §1.2 にある。
+§24 の `.proto` の契約を、生成するサーバーで実際に出せるようにした。設定と動きは docs/reference/dsl.md §1.2 にある。
 
 ## 決定
 

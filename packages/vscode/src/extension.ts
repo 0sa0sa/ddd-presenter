@@ -14,7 +14,7 @@ export function activate(context: ExtensionContext): void {
     documentSelector: [
       { scheme: "file", language: "ddd-yaml" },
       { scheme: "untitled", language: "ddd-yaml" },
-      // Multi-file models (docs/10 §12): the server validates them when a ddd.yaml is above them.
+      // Multi-file models (docs/reference/dsl.md §12): the server validates them when a ddd.yaml is above them.
       { scheme: "file", language: "ddd-domain" },
       { scheme: "file", language: "ddd-flow" },
       { scheme: "file", pattern: "**/*.proto" },

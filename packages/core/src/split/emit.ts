@@ -1,5 +1,5 @@
 /**
- * YAML model → the multi-file format (`ddd migrate --split`, docs/10 §12). The output reads back into the same IR
+ * YAML model → the multi-file format (`ddd migrate --split`, docs/reference/dsl.md §12). The output reads back into the same IR
  * (the round-trip tests check it for every sample model), keeps YAML comments (scenario and settings files keep
  * them in place, the other files carry them as plain comments), and ships the option definitions it uses.
  */

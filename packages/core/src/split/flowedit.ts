@@ -1,5 +1,5 @@
 /**
- * Editing one .flow block (a use case, query or policy) of a YAML model (docs/11 §12): the block is shown as the
+ * Editing one .flow block (a use case, query or policy) of a YAML model (docs/reference/discovery-and-editing.md §12): the block is shown as the
  * .flow file writes it, and the edited block is read back through the multi-file assembler, so it means exactly
  * what it would in a .flow file. Only the keys a .flow block owns are written back into the YAML document; the
  * rest of the file (comments, order, the declarations of the .proto side) is left as it was.

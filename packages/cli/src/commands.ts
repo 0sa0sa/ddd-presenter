@@ -419,7 +419,7 @@ export function cmdMigrate(io: Io, opts: CommonOpts & { split?: boolean; force?:
   return EXIT.failed;
 }
 
-/** `ddd migrate --split`: writes the multi-file format (docs/10 §12) next to the YAML model (or into --out). */
+/** `ddd migrate --split`: writes the multi-file format (docs/reference/dsl.md §12) next to the YAML model (or into --out). */
 function migrateToSplit(io: Io, path: string, text: string, opts: CommonOpts & { force?: boolean }): number {
   const out = splitModelText(text);
   if (!Object.keys(out.files).length) {
@@ -503,7 +503,7 @@ export function cmdRules(io: Io, opts: CommonOpts): number {
 }
 
 /**
- * Yes/no questions for a product manager (docs/11 §11): the sheet without the model's answers, the key with them,
+ * Yes/no questions for a product manager (docs/reference/discovery-and-editing.md §11): the sheet without the model's answers, the key with them,
  * an answers file to fill in, or — with `--answers` — the answers that mean the model has to change.
  */
 export function cmdReview(io: Io, opts: CommonOpts & { key: boolean; template: boolean; answers?: string; flows?: boolean; proofs?: boolean }): number | Promise<number> {
@@ -515,7 +515,7 @@ export function cmdReview(io: Io, opts: CommonOpts & { key: boolean; template: b
     return EXIT.failed;
   }
   if (opts.flows) {
-    // The flow diagrams (docs/11 §12): Mermaid in Markdown, or the diagram data as JSON.
+    // The flow diagrams (docs/reference/discovery-and-editing.md §12): Mermaid in Markdown, or the diagram data as JSON.
     const model = m.result.analysis.model;
     io.out(opts.format === "json" ? JSON.stringify(flowDiagrams(model, m.result.analysis), (k, v: unknown) => (k === "path" ? undefined : v), 2) : flowsMarkdown(model, m.result.analysis));
     return EXIT.ok;

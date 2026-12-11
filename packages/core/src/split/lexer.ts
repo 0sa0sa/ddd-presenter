@@ -1,5 +1,5 @@
 /**
- * Tokenizer shared by the .proto, .domain and .flow sources (docs/10 §12). Newlines are tokens because the
+ * Tokenizer shared by the .proto, .domain and .flow sources (docs/reference/dsl.md §12). Newlines are tokens because the
  * .domain / .flow grammar ends statements at the end of a line; the .proto parser skips them.
  *
  * A comment block directly above a declaration (no blank line in between) is its description, as in protobuf:

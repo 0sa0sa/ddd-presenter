@@ -8,7 +8,7 @@
  * - L3 components per context: aggregates, use cases, queries, policies, ports and the generated adapters.
  *
  * The conditions mirror the generators exactly (a generator test keeps them in step). Pure, no Node APIs: the Web
- * bundle uses it. Design and sources: docs/09 §23; contract of ARCHITECTURE.md: docs/05.
+ * bundle uses it. Design and sources: docs/09 §23; contract of ARCHITECTURE.md: docs/product/05-generation-and-architecture.md.
  */
 import { typescriptSettings } from "./ir.ts";
 import type { Path } from "./diagnostics.ts";

@@ -3,7 +3,7 @@
  * typescript/queries.ts): application/queries.py, persistence/{rows,postgres}.py, in-memory readers (testing.py) and
  * generated tests. The SQL text comes from the shared emitter (../sql.ts) with psycopg placeholders.
  *
- * Contract: docs/05 §9; decisions: docs/09 §19.
+ * Contract: docs/product/05-generation-and-architecture.md §9; decisions: docs/09 §19.
  */
 import { principalAuthorize, queryParamsOwner, type ColumnIR, type QueryScenarioIR, type TableIR, type Type, usesPermissions } from "@ddd/core";
 import type { QueryPlan } from "../query-plan.ts";

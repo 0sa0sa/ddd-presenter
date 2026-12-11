@@ -4,7 +4,7 @@
 - 状態: 採用
 - 元: docs/09 §19。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
-一覧・検索・ページングを DSL（コンテキストの `queries:`、docs/10 §10）から両 target に生成するようにした。読み取りは書き込み（Use case）と分けた Query（CQRS）で、1つの Aggregate を読み、型付きのパラメータで絞り込み、pg_trgm の trigram で検索し、OFFSET を使わないキーセット方式で1ページずつ返す。次のページは不透明な署名付きトークン（カーソル）で指す。生成物と SQL の契約は docs/05 §9。
+一覧・検索・ページングを DSL（コンテキストの `queries:`、docs/reference/dsl.md §10）から両 target に生成するようにした。読み取りは書き込み（Use case）と分けた Query（CQRS）で、1つの Aggregate を読み、型付きのパラメータで絞り込み、pg_trgm の trigram で検索し、OFFSET を使わないキーセット方式で1ページずつ返す。次のページは不透明な署名付きトークン（カーソル）で指す。生成物と SQL の契約は docs/product/05-generation-and-architecture.md §9。
 
 動かすために永続化まで生成する: PostgreSQL の望ましいスキーマ（`sql/<context>.sql`）、生成したリポジトリのポートの PostgreSQL 実装（楽観ロック）、クエリのリーダー（キーセットと trigram の SQL）、同じ意味論のインメモリのリーダー（テスト用）。SQL は共通の生成器（`packages/generator/src/sql.ts`）が作り、TypeScript と Python は同じ文を埋め込む（Python はプレースホルダを `%(pN)s` にしただけ。生成器のテストが両方の文の一致を確かめる）。TypeScript の生成物は PGlite（WebAssembly の PostgreSQL 18 と pg_trgm）で実際に動かして確かめる。
 
@@ -45,11 +45,11 @@
 | `where:` を Rule 式で書く | 式の任意の形を SQL とインメモリと両言語に翻訳し、さらに「省略可能なパラメータなら条件を外す」意味を与えるのは大きく、型検査も難しい。フィールド・演算子・パラメータ（またはリテラル）の宣言的なリストにした（`in` や OR は今は書けない） |
 | `set_limit()` / `SET pg_trgm.similarity_threshold` で閾値を合わせる | セッション単位の設定で、プールした接続では別の要求に漏れる。`SET LOCAL` はトランザクションが要り、1文の `query(text, values)` では送れない。明示の `similarity() >=` を決め手にし、`%` は閾値が既定以上のときの絞り込みにだけ使う |
 | スコアを丸めて（`round(similarity, 4)`）キーにする | 丸めた値と DB の並び（丸める前の値）の順が一致しない場合があり、境界で重複・欠けが起きる |
-| カーソルの暗号化（AES-GCM など） | キーは並び順の値で秘密ではない。必要なのは改ざん防止で、署名で足りる。並び順に秘密の値を使うモデルは避ける（docs/05 §9） |
+| カーソルの暗号化（AES-GCM など） | キーは並び順の値で秘密ではない。必要なのは改ざん防止で、署名で足りる。並び順に秘密の値を使うモデルは避ける（docs/product/05-generation-and-architecture.md §9） |
 | 言語をまたいで使えるカーソル | パラメータの正規化（Decimal・日時の文字列の形、プロパティ名）が言語で違う。同じサービスの中で発行・検証するのが普通なので、発行した実装の中でだけ有効とした |
 | OFFSET・総件数（`count(*)`）を返す | OFFSET は上の理由で使わない。総件数は大きなテーブルで全件を数えるので、無限スクロールのページングには返さない（Slack / Stripe も `has_more` / `next_cursor` だけ） |
 | 永続化を常に生成する（クエリがなくても） | クエリのないモデルの生成物をバイト単位で変えないため。PostgreSQL のリポジトリだけが欲しいコンテキストは、今はクエリを1つ宣言する（下の「制限」） |
-| GiST の trigram インデックスと `<->` での並べ替え | KNN（上位 n 件）は速いが、閾値つきの絞り込みとキーセットの組み合わせでは GIN の `%` が素直。読み取りが多い用途で GIN を既定にした（docs/05 §9 の助言） |
+| GiST の trigram インデックスと `<->` での並べ替え | KNN（上位 n 件）は速いが、閾値つきの絞り込みとキーセットの組み合わせでは GIN の `%` が素直。読み取りが多い用途で GIN を既定にした（docs/product/05-generation-and-architecture.md §9 の助言） |
 
 ## 制限
 
@@ -59,4 +59,4 @@
 - trigram と非 ASCII: 単語の区切りと `lower()` はデータベースのロケールに従う。日本語のように分かち書きしない言語には向かない（pg_bigm や全文検索を検討）。インメモリの実装は Unicode の文字・数字を単語とする。
 - `%` の絞り込みは `pg_trgm.similarity_threshold` が `min_similarity` 以下であることに依存する（既定のままなら正しい。DDL のコメントに明記）。
 - マイグレーションは生成しない（望ましいスキーマだけ）。
-- psycopg の準備済みの文（5回目から）は汎用の計画になりうる（docs/05 §9 の注意）。
+- psycopg の準備済みの文（5回目から）は汎用の計画になりうる（docs/product/05-generation-and-architecture.md §9 の注意）。

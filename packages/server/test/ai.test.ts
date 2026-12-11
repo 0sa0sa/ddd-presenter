@@ -251,7 +251,7 @@ describe("Claude request shape", () => {
     expect(req.fallbacks).toBe("default");
     expect(req.output_config.effort).toBe("low");
     expect(req.system[0].cache_control).toEqual({ type: "ephemeral" });
-    expect(req.system[0].text).toContain("<dsl_reference>");
+    expect(req.system[0].text).toContain("<dsl_reference>\n# Model DSL Reference");
     expect(req.messages[0].content).toContain("a: 1\n<cursor/>");
   });
 

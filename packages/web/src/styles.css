@@ -2777,7 +2777,7 @@ input[aria-invalid="true"] {
   }
 }
 
-/* ------------------------------------------------------------------ review: flow diagrams (docs/11 §12) */
+/* ------------------------------------------------------------------ review: flow diagrams (docs/reference/discovery-and-editing.md §12) */
 
 .review-modes {
   margin-bottom: 8px;
@@ -3068,7 +3068,7 @@ input[aria-invalid="true"] {
   margin-bottom: 10px;
 }
 
-/* -- proofs (Z3, docs/11 §13) ------------------------------------------------ */
+/* -- proofs (Z3, docs/reference/discovery-and-editing.md §13) ------------------------------------------------ */
 .proof-assumptions {
   margin: 6px 0 2px;
   color: var(--ink-soft);
@@ -3128,7 +3128,7 @@ input[aria-invalid="true"] {
   margin-top: 6px;
 }
 
-/* -- behaviour changes of a proposal (docs/11 §13) ------------------------------ */
+/* -- behaviour changes of a proposal (docs/reference/discovery-and-editing.md §13) ------------------------------ */
 .behavior-changes ul {
   margin: 4px 0 0;
   padding-left: 20px;

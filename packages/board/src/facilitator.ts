@@ -1,5 +1,5 @@
 /**
- * Ghost stickies on the discovery board and the AI facilitator of an EventStorming workshop (docs/11 §3-4,
+ * Ghost stickies on the discovery board and the AI facilitator of an EventStorming workshop (docs/reference/discovery-and-editing.md §3-4,
  * docs/09 §26): the stickies the board's structure predicts, how an LLM's sticky suggestions are placed (one
  * free-spot search for both), and what the facilitator is told about the board (the workshop step, its checks,
  * the board's findings). Nothing here changes the board; people accept the ghosts.

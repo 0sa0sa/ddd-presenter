@@ -1,5 +1,5 @@
 /**
- * Layout of the flow diagrams (docs/11 §12) for SVG: a sequence diagram (columns, rows, blocks) and the event chain
+ * Layout of the flow diagrams (docs/reference/discovery-and-editing.md §12) for SVG: a sequence diagram (columns, rows, blocks) and the event chain
  * (layers left to right). Pure and deterministic; text widths are estimated (CJK characters count double), so the
  * same model always draws the same picture.
  */

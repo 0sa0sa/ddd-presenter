@@ -1,5 +1,5 @@
 /**
- * Parser of the .domain (aggregate rules) and .flow (use-case steps, queries, policies) sources (docs/10 §12).
+ * Parser of the .domain (aggregate rules) and .flow (use-case steps, queries, policies) sources (docs/reference/dsl.md §12).
  * Expressions are kept as source text: the existing expression checker reads them exactly as it reads the YAML
  * strings, so the rules mean the same in both formats.
  */

@@ -2,7 +2,7 @@
  * Validation of the read side of a bounded context (`queries:`): list / search / paging over one aggregate.
  * The IR is in ir.ts, the reader in parse.ts and the relational mapping in sql.ts.
  *
- * Design and sources: docs/09 §19; DSL: docs/10 §10; contract: docs/05 §9.
+ * Design and sources: docs/09 §19; DSL: docs/reference/dsl.md §10; contract: docs/product/05-generation-and-architecture.md §9.
  */
 import type { Path } from "./diagnostics.ts";
 import {

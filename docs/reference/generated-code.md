@@ -2,7 +2,7 @@
 
 `ddd generate` が今出すものを書く。版は `packages/generator/package.json` の `version` で、この文書はその 0.3.3 に合わせてある。
 
-- モデルの書き方は [DSL リファレンス](../10-dsl-reference.md) にある。
+- モデルの書き方は [DSL リファレンス](dsl.md) にある。
 - なぜそうしたかは各節の ADR にある。生成契約の全体は [ADR 0003](../adr/0003-generation-contract.md)。
 - 実物は 2 つの例にある。Python は `examples/cleaning-platform`、TypeScript は `examples/cleaning-platform-ts`。同じモデルから作り、生成器のテストが毎回作り直して比べる。
 

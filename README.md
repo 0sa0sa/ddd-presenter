@@ -13,7 +13,7 @@ Entity / Value Object / Aggregate、名前付きの不変条件（Invariant）�
 
 > **はじめての方へ:** DDD の考え方とこのツールの使い方は [チュートリアル（docs/12）](docs/12-tutorial.md) にまとめています。アプリでは右上の「使い方」から、確認クイズつきの説明と、手順ガイドつきのハンズオンを始められます。
 
-> 実装状況: 要件の Phase 1（ローカル CLI の MVP）と Phase 2（Web 編集・チームレビュー）に加え、ディスカバリーボード、言語サービス（Web・VS Code）、複数ファイル形式、形式検証。生成器は 0.3.3。決定は [ADR の索引（docs/09）](docs/09-implementation-decisions.md)、DSL は [docs/10](docs/10-dsl-reference.md)、生成されるコードは [docs/reference/generated-code.md](docs/reference/generated-code.md)。
+> 実装状況: 要件の Phase 1（ローカル CLI の MVP）と Phase 2（Web 編集・チームレビュー）に加え、ディスカバリーボード、言語サービス（Web・VS Code）、複数ファイル形式、形式検証。生成器は 0.3.3。決定は [ADR の索引（docs/09）](docs/09-implementation-decisions.md)、DSL は [docs/reference/dsl.md](docs/reference/dsl.md)、生成されるコードは [docs/reference/generated-code.md](docs/reference/generated-code.md)。
 
 ## クイックスタート
 
@@ -63,7 +63,7 @@ generation:
     api: { base_path: /api, client: tanstack-query, connect: true }   # HTTP API・TanStack Query・Connect（オプトイン）
 ```
 
-HTTP API、TanStack Query のクライアント、Connect、認証・認可・レート制限（`security`）、マルチテナント、クエリと PostgreSQL の使い方は [docs/05 §8・§9](docs/05-generation-and-architecture.md) に例がある。生成されるファイルと契約は [docs/reference/generated-code.md](docs/reference/generated-code.md)。Python は `generation.python: { connect: true }` で Connect の WSGI アプリを生成する（REST の層は作らない）。
+HTTP API、TanStack Query のクライアント、Connect、認証・認可・レート制限（`security`）、マルチテナント、クエリと PostgreSQL の使い方は [docs/product/05-generation-and-architecture.md §8・§9](docs/product/05-generation-and-architecture.md) に例がある。生成されるファイルと契約は [docs/reference/generated-code.md](docs/reference/generated-code.md)。Python は `generation.python: { connect: true }` で Connect の WSGI アプリを生成する（REST の層は作らない）。
 
 ### VS Code 拡張
 
@@ -72,7 +72,7 @@ bun run build:vscode
 code --install-extension packages/vscode/ddd-presenter-0.1.0.vsix
 ```
 
-`*.ddd.yaml` と複数ファイル形式（`ddd.yaml` と `.proto` / `.domain` / `.flow`）で、補完・ホバー・定義へ移動・参照・名前の一括変更・診断が使える。名前の変更は宣言への参照をたどる。使い方は [docs/11 §2](docs/11-discovery-and-editing.md)。
+`*.ddd.yaml` と複数ファイル形式（`ddd.yaml` と `.proto` / `.domain` / `.flow`）で、補完・ホバー・定義へ移動・参照・名前の一括変更・診断が使える。名前の変更は宣言への参照をたどる。使い方は [docs/reference/discovery-and-editing.md §2](docs/reference/discovery-and-editing.md)。
 
 ### Web
 
@@ -82,18 +82,18 @@ bun run dev:web          # http://localhost:5173
 bun run build:web && bun run start   # ビルドして 1 プロセスで配信（http://localhost:4870）
 ```
 
-ディスカバリーボード、YAML エディタ、アーキテクチャ図（ドメイン図を含む）、PM のレビュー、フロー図、Z3 の証明の使い方は [docs/11](docs/11-discovery-and-editing.md)。チームで動かすときの設定（HTTPS の裏、登録、SSO、AI、環境変数）は [docs/reference/server-ops.md](docs/reference/server-ops.md)。
+ディスカバリーボード、YAML エディタ、アーキテクチャ図（ドメイン図を含む）、PM のレビュー、フロー図、Z3 の証明の使い方は [docs/reference/discovery-and-editing.md](docs/reference/discovery-and-editing.md)。チームで動かすときの設定（HTTPS の裏、登録、SSO、AI、環境変数）は [docs/reference/server-ops.md](docs/reference/server-ops.md)。
 
 ## 文書
 
 | 文書 | 内容 |
 |---|---|
-| [01](docs/01-product-brief.md)〜[08](docs/08-roadmap-risks-and-decisions.md) | 要件: 製品の概要、利用者、機能要件、DSL の意味論、生成の設計、非機能要件、事業の検証、ロードマップ |
+| [product/01](docs/product/01-product-brief.md)〜[08](docs/product/08-roadmap-risks-and-decisions.md) | 要件: 製品の概要、利用者、機能要件、DSL の意味論、生成の設計、非機能要件、事業の検証、ロードマップ（08 は履歴） |
 | [09-implementation-decisions.md](docs/09-implementation-decisions.md) | ADR の索引。決定は `docs/adr/` に 1 ファイル 1 決定 |
-| [10-dsl-reference.md](docs/10-dsl-reference.md) | モデル DSL のリファレンス（YAML と複数ファイル形式） |
-| [11-discovery-and-editing.md](docs/11-discovery-and-editing.md) | Web とエディタの使い方: ボード、ワークショップ、補完と AI の提案、アーキテクチャ図、レビュー、フロー図、証明 |
 | [12-tutorial.md](docs/12-tutorial.md) | チュートリアル: DDD の基本から、画面での作成、CLI での生成・テストまで |
 | [13-from-zero.md](docs/13-from-zero.md) | 0 から作るとしたら: 目標の設計、直したこと、移行計画の状態、決めてほしいこと |
+| [reference/dsl.md](docs/reference/dsl.md) | モデル DSL のリファレンス（YAML と複数ファイル形式） |
+| [reference/discovery-and-editing.md](docs/reference/discovery-and-editing.md) | Web とエディタの使い方: ボード、ワークショップ、補完と AI の提案、アーキテクチャ図、レビュー、フロー図、証明 |
 | [reference/generated-code.md](docs/reference/generated-code.md) | 生成されるファイル、契約、生成するテスト（今の状態） |
 | [reference/cli.md](docs/reference/cli.md) | `ddd` のコマンド、オプション、終了コード |
 | [reference/server-ops.md](docs/reference/server-ops.md) | サーバーの起動、セキュアな運用、環境変数 |
@@ -127,7 +127,7 @@ bun run build:web && bun run start   # ビルドして 1 プロセスで配信�
 - 認証はパスワード（argon2id）か認証プロキシのヘッダー。多要素認証・パスワードの再設定メールはない（SSO が必要なら認証プロキシを前に置く）。インターネットに公開するときは HTTPS と `DDD_SECURE_COOKIES=1` が必要。
 - 課金（FR-042）、Git 連携（FR-041）、シミュレーション（FR-022）は Phase 3 以降として未実装。
 - 生成対象は Python（Pydantic v2）と TypeScript（Zod v4）。TypeScript 版の違い（日時はミリ秒精度の ISO 文字列 `Instant`、文字列の長さの数え方など）は [ADR 0014](docs/adr/0014-typescript-zod.md)・[ADR 0017](docs/adr/0017-datetime-as-instant.md)。Outbox などの確実なイベント配信は EventPublisher アダプタ側の責務。
-- TypeScript の HTTP API（`typescript.api`）は Use case の POST、ID による Aggregate の GET、`queries:` に書いたクエリの GET（キーセットのページング）。それ以外の一覧は生成しない（`queries.<context>.<aggregate>.lists()` のキーを接頭辞に手で書くと、生成したミューテーションの無効化に乗る）。認証・認可・レート制限はモデルに `security` を書いたときだけ生成する（書かなければハンドラの前に置く）。ポリシーが後で別のコンテキストを変える影響（結果整合）は無効化しない（docs/05 §8）。
+- TypeScript の HTTP API（`typescript.api`）は Use case の POST、ID による Aggregate の GET、`queries:` に書いたクエリの GET（キーセットのページング）。それ以外の一覧は生成しない（`queries.<context>.<aggregate>.lists()` のキーを接頭辞に手で書くと、生成したミューテーションの無効化に乗る）。認証・認可・レート制限はモデルに `security` を書いたときだけ生成する（書かなければハンドラの前に置く）。ポリシーが後で別のコンテキストを変える影響（結果整合）は無効化しない（docs/product/05-generation-and-architecture.md §8）。
 - 生成する認可はロール（any-of。マップ形式なら継承と権限）と `allow_if`（入力と先頭の `load` だけを読む）。クエリの行は `where` の `principal:`（呼び出し元の id かクレームとの比較）で絞る（行ごとの `allow_if` はない）。トークンの失効・リフレッシュ、複数のエンドポイントをまとめたレート制限はない。インメモリのレート制限のストアは1プロセス用（[ADR 0020](docs/adr/0020-auth-and-rate-limits.md)）。
 - マルチテナントは共有スキーマ + `tenant_id` 列（+ RLS）だけ。テナントごとのスキーマ・データベース、テナントの退会（データの削除・エクスポート）、テナントごとの暗号鍵、既存のテーブルにテナントを足すマイグレーションは生成しない。1つのトークンは1つのアクティブなテナントだけを持つ（[ADR 0022](docs/adr/0022-multi-tenancy-and-rbac.md)）。
 - Web のフォーム編集は主要な操作（追加・名前変更・式・エラー・削除）に限る。細かい編集は同じ画面の YAML で行う（どちらも同じモデルを編集する）。

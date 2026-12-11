@@ -1,7 +1,7 @@
 # ADR 0002. DSL（schema_version: 1）の決定
 
 - 日付: 2026-09-27
-- 状態: 採用。Use case の手順には後から `create` も加わった（[docs/10 §6](../10-dsl-reference.md)）
+- 状態: 採用。Use case の手順には後から `create` も加わった（[docs/reference/dsl.md §6](../reference/dsl.md)）
 - 元: docs/09 §2。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 - **Use Case手順は構造化オブジェクト**: `load / invoke / save / publish / publish_after_commit / if / let / fail / return`。文字列ミニ文法を使わない。

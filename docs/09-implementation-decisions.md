@@ -2,7 +2,7 @@
 
 実装で決めたことは `docs/adr/` に 1 ファイル 1 決定で書く。ADR は書いたあと変えない。決定を変えるときは新しい ADR を書き、古い ADR の「状態」から新しい ADR を指す。
 
-今どう動くかは ADR ではなくリファレンスに書く。DSL は [10-dsl-reference.md](10-dsl-reference.md)、生成されるコードは [reference/generated-code.md](reference/generated-code.md)、Web とボードの使い方は [11-discovery-and-editing.md](11-discovery-and-editing.md)。
+今どう動くかは ADR ではなくリファレンスに書く。DSL は [reference/dsl.md](reference/dsl.md)、生成されるコードは [reference/generated-code.md](reference/generated-code.md)、Web とボードの使い方は [reference/discovery-and-editing.md](reference/discovery-and-editing.md)。
 
 このファイルは以前、時系列の決定の記録だった（29 節）。コードのコメントや古い文書の「docs/09 §n」は、次の表の §n の ADR を指す。ADR 0001〜0029 は元の節の本文をそのまま移し、「状態」に後の変更を足した。ADR 0030 からは 2026-12 の見直しでの決定。
 

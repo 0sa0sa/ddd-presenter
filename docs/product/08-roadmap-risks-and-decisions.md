@@ -1,5 +1,7 @@
 # 08. Roadmap, Risks, and Open Decisions
 
+> 最初の計画の記録（履歴）で、更新しない。今の決定は [ADR の索引](../09-implementation-decisions.md)、見直しと移行の状態は [docs/13](../13-from-zero.md) にある。
+
 ## 1. 段階的ロードマップ
 
 ロードマップは日程約束ではなく、次段階へ進むための証拠で定義する。

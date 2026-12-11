@@ -1,7 +1,7 @@
 /**
  * HTTP API of the TypeScript target (`generation.typescript.api`): a framework-agnostic contract, a Web-standard
  * server handler, a typed client and TanStack Query (v5) query factories (keys + queryOptions) and mutationOptions. Design notes and the
- * TkDodo rules the client follows: docs/09 §18; contract: docs/05 §8.
+ * TkDodo rules the client follows: docs/09 §18; contract: docs/product/05-generation-and-architecture.md §8.
  */
 import { typescriptSettings, aggregateScope, type AccessScope, servedOverHttp, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
 import { useCaseClass } from "./application.ts";

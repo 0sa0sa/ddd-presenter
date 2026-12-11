@@ -8,7 +8,7 @@ import type { StoredAnswer } from "../lib/review.ts";
 const OUTCOME = { proven: "証明", counterexample: "反例", unknown: "不明" } as const;
 
 /**
- * The proofs of the saved model (docs/11 §13): for every factory and operation, whether each check that can reject it
+ * The proofs of the saved model (docs/reference/discovery-and-editing.md §13): for every factory and operation, whether each check that can reject it
  * can fail once its guards hold. A counterexample comes with the values, the steps that reach it (when found), the
  * question "is it right to refuse here?", and a button that adds it to the model as a scenario.
  */

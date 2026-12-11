@@ -3,7 +3,7 @@
  * generated repositories and query readers. The TypeScript and Python code embed the same statement text (Python
  * with psycopg placeholders), so the PGlite tests of the TypeScript output exercise the SQL of both.
  *
- * Conventions (docs/05 §9, decisions docs/09 §19):
+ * Conventions (docs/product/05-generation-and-architecture.md §9, decisions docs/09 §19):
  * - every placeholder carries an explicit cast (`$1::uuid`), so untyped drivers (node-postgres, PGlite, psycopg's
  *   unknown-typed strings) behave the same;
  * - text order is `COLLATE "C"` in ORDER BY, keyset predicates and indexes: code point order, which the in-memory

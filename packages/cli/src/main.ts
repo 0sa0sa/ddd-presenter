@@ -53,7 +53,7 @@ Options:
 Each command accepts only its own options; any other option, or an extra argument, is a usage error.
 
 The model defaults to ./model.ddd.yaml, else ./ddd.yaml. A model is a YAML file, or a directory holding
-ddd.yaml and the .proto / .domain / .flow / .scenarios.yaml sources (docs/10 §12).
+ddd.yaml and the .proto / .domain / .flow / .scenarios.yaml sources (docs/reference/dsl.md §12).
 Only ddd verify --prove uses the network (it runs Claude Code); ddd verify itself runs Z3 in-process.
 
 Exit codes: 0 = success, 1 = model errors, conflicts or a failed --check, 2 = usage error or ddd.lock mismatch,

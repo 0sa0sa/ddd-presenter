@@ -1,6 +1,6 @@
 /**
  * Language Server for DDD Presenter models: a YAML model (*.ddd.yaml), or a multi-file model (ddd.yaml with
- * .proto / .domain / .flow / .scenarios.yaml sources, docs/10 §12), validated as one project.
+ * .proto / .domain / .flow / .scenarios.yaml sources, docs/reference/dsl.md §12), validated as one project.
  * Same parser, validator and language service as the CLI and the Web editor.
  */
 import {

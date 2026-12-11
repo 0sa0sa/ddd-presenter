@@ -17,7 +17,7 @@ describe("tutorial documentation", () => {
 
 describe("DSL reference §12 (multi-file format)", () => {
   test("the .proto, .domain, .flow and scenario examples form a valid model", () => {
-    const md = docs("10-dsl-reference.md").split("## 12. 複数ファイル形式")[1]!;
+    const md = docs("reference/dsl.md").split("## 12. 複数ファイル形式")[1]!;
     const block = (lang: string) => md.split("```" + lang + "\n")[1]!.split("```")[0]!;
     const r = validateModelFiles({
       "ddd.yaml": "schema_version: 1\nproject: shop\nsecurity: { roles: [clerk] }\ncontexts: [Ordering]\n",
@@ -30,7 +30,7 @@ describe("DSL reference §12 (multi-file format)", () => {
   });
 
   test("the query and policy example parses", () => {
-    const md = docs("10-dsl-reference.md").split("## 12. 複数ファイル形式")[1]!;
+    const md = docs("reference/dsl.md").split("## 12. 複数ファイル形式")[1]!;
     const second = md.split("```ddd-flow\n")[2]!.split("```")[0]!;
     const f = parseFlow(`context CleaningStaff\n${second}`).ast!;
     expect(f.queries[0]).toMatchObject({ name: "search_invitations", from: "Invitation", returns: ["id", "email", "status"] });
@@ -63,9 +63,12 @@ describe("documentation links", () => {
   });
 });
 
+/** Their code blocks are hand-written model and shell examples, not excerpts; dsl.md §12 is checked by the tests above. */
+const authoredExamples = new Set(["dsl.md", "discovery-and-editing.md"]);
+
 describe("reference documentation (docs/reference)", () => {
   test("every code block is an excerpt, byte for byte, of the file its excerpt comment names", () => {
-    const files = readdirSync(join(repo, "docs/reference")).filter((f) => f.endsWith(".md"));
+    const files = readdirSync(join(repo, "docs/reference")).filter((f) => f.endsWith(".md") && !authoredExamples.has(f));
     expect(files.length).toBeGreaterThan(0);
     const problems: string[] = [];
     let blocks = 0;

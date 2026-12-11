@@ -95,7 +95,7 @@ function value(e: TExpr, names: Names = {}): string {
 class Unsupported extends Error {}
 
 /**
- * A condition of the model in words (the flow diagrams' branches, docs/11 §12): the checked expression `e`, or
+ * A condition of the model in words (the flow diagrams' branches, docs/reference/discovery-and-editing.md §12): the checked expression `e`, or
  * `source` as written when there is none or it uses something not put into words.
  */
 export function conditionWords(e: TExpr | undefined, source: string, locals?: Record<string, string>): string {

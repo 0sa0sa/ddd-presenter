@@ -4,7 +4,7 @@
 - 状態: 採用
 - 元: docs/09 §17。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
-TypeScript target の DSL `DateTime` を、JavaScript の `Date` から、UTC に正規化したミリ秒付きの ISO 8601 文字列のブランド型 `Instant`（`"2026-01-08T10:00:00.000Z"`）に変えた。Python の出力は変えていない。移行は docs/05 §8 の「移行メモ（DateTime を Instant に）」。
+TypeScript target の DSL `DateTime` を、JavaScript の `Date` から、UTC に正規化したミリ秒付きの ISO 8601 文字列のブランド型 `Instant`（`"2026-01-08T10:00:00.000Z"`）に変えた。Python の出力は変えていない。移行は docs/product/05-generation-and-architecture.md §8 の「移行メモ（DateTime を Instant に）」。
 
 ```ts
 export const InstantSchema = z

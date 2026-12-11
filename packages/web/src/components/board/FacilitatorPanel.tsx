@@ -14,7 +14,7 @@ const storage = (): Storage | undefined => {
 };
 
 /**
- * The AI facilitator of the workshop (docs/11 §4): a chat that leads the group through the steps, asks about what
+ * The AI facilitator of the workshop (docs/reference/discovery-and-editing.md §4): a chat that leads the group through the steps, asks about what
  * the board is missing, and proposes stickies and the next step. Nothing changes on the board until someone adds
  * a sticky or moves to the next step.
  */

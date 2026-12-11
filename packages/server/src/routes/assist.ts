@@ -117,7 +117,7 @@ export function assistRoutes(app: Hono<Env>, deps: Deps): void {
   });
 
   /**
-   * One turn of the AI facilitator of an EventStorming workshop (docs/11 §4). The transcript lives in the browser and
+   * One turn of the AI facilitator of an EventStorming workshop (docs/reference/discovery-and-editing.md §4). The transcript lives in the browser and
    * comes with each turn; the answer is checked against the board (known steps and stickies, placed ghosts). The
    * facilitator never changes the board: its stickies and its next step are proposals people accept.
    */

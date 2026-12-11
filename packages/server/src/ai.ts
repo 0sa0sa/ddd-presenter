@@ -10,7 +10,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import dslReference from "../../../docs/10-dsl-reference.md" with { type: "text" };
+import dslReference from "../../../docs/reference/dsl.md" with { type: "text" };
 import type { AiConfig } from "./config.ts";
 import { limiter } from "./jobs.ts";
 

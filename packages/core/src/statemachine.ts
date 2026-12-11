@@ -174,7 +174,7 @@ function stateValue(e: TExpr, field: string, state: string): string | undefined 
   return undefined;
 }
 
-/** Warnings for states nothing reaches and operations that can never run (docs/10 §3). */
+/** Warnings for states nothing reaches and operations that can never run (docs/reference/dsl.md §3). */
 export function stateMachineDiagnostics(analysis: Analysis): Diagnostic[] {
   const out: Diagnostic[] = [];
   for (const sm of stateMachines(analysis)) {

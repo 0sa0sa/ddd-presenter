@@ -933,7 +933,7 @@ function automationQuestions(model: ModelIR, ca: ContextAnalysis, add: Add): voi
 
 // -- flows ---------------------------------------------------------------------------
 
-/** One question per flow diagram (docs/11 §12): its id carries a fingerprint, so a changed flow is asked again. */
+/** One question per flow diagram (docs/reference/discovery-and-editing.md §12): its id carries a fingerprint, so a changed flow is asked again. */
 function flowQuestions(analysis: Analysis, add: Add): void {
   for (const t of flowReviewTargets(analysis.model, flowDiagrams(analysis.model, analysis))) {
     if (t.diagram === "events") {

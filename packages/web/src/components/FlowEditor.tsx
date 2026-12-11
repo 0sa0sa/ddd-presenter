@@ -9,7 +9,7 @@ import { highlight, theme } from "./YamlEditor.tsx";
 
 const KEYWORDS = new Set(["flow", "let", "load", "else", "fail", "if", "save", "publish", "after", "commit", "return", "authorize", "query", "from", "where", "search", "on", "order", "by", "page", "max", "returns", "policy", "run", "and", "or", "not", "trigram", "prefix", "exact", "asc", "desc"]);
 
-/** Colours of the .flow syntax (docs/10 §12.4): keywords, comments, strings, numbers, `:parameters`. */
+/** Colours of the .flow syntax (docs/reference/dsl.md §12.4): keywords, comments, strings, numbers, `:parameters`. */
 const flowLanguage = StreamLanguage.define<null>({
   token(stream) {
     if (stream.eatSpace()) return null;

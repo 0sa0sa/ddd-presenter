@@ -119,7 +119,7 @@ export function windowSeconds(limit: RateLimitIR): number {
   return RATE_LIMIT_UNIT_SECONDS[limit.per];
 }
 
-/** The principal a scenario runs as: `given.principal`, completed with defaults (docs/10 §7). */
+/** The principal a scenario runs as: `given.principal`, completed with defaults (docs/reference/dsl.md §7). */
 export interface ResolvedPrincipal {
   anonymous: boolean;
   id: string;

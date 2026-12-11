@@ -1,5 +1,5 @@
 /**
- * The multi-file model format (docs/10 §12): `ddd.yaml` (project settings), and per bounded context a `.proto`
+ * The multi-file model format (docs/reference/dsl.md §12): `ddd.yaml` (project settings), and per bounded context a `.proto`
  * (data shapes and contracts), a `.domain` (aggregate rules), a `.flow` (use-case steps, queries, policies) and a
  * `.scenarios.yaml` (scenario tests). They are assembled into the same data the YAML format reads, so the IR, the
  * validator and the generators are shared; a source map points every model path back at the file and line.

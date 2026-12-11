@@ -4,7 +4,7 @@
 - 状態: 採用。整形は `format.ts` のまま（[ADR 0036](0036-keep-format-ts-lean-experimental.md)）
 - 元: docs/09 §16。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
-生成した TypeScript（サンプルと `packages/generator/test/fixtures/*.ddd.yaml`）を、公式ドキュメントと著名なエンジニアの推奨に照らしてファイルごとに見直した。判定は「採用」（今回変えた）・「済」（もともと従っていた）・「不採用」（理由つきで従わない）。生成 API の破壊的変更と移行は docs/05 §8 の「移行メモ（2026-10-03）」。
+生成した TypeScript（サンプルと `packages/generator/test/fixtures/*.ddd.yaml`）を、公式ドキュメントと著名なエンジニアの推奨に照らしてファイルごとに見直した。判定は「採用」（今回変えた）・「済」（もともと従っていた）・「不採用」（理由つきで従わない）。生成 API の破壊的変更と移行は docs/product/05-generation-and-architecture.md §8 の「移行メモ（2026-10-03）」。
 
 ## 確認した方針と判定
 

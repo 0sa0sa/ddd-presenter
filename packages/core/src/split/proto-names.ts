@@ -1,6 +1,6 @@
 /**
  * Names of the model's protobuf contract, shared by the .proto writer (`ddd migrate --split`, `generated/proto/`)
- * and the generated Connect handler, so both always agree (docs/10 §12, docs/09 §25).
+ * and the generated Connect handler, so both always agree (docs/reference/dsl.md §12, docs/09 §25).
  */
 import type { ContextIR, UseCaseIR } from "../ir.ts";
 import type { QueryIR } from "../ir.ts";

@@ -1,5 +1,5 @@
 /**
- * Parser for the subset of proto3 the model's .proto files use (docs/10 §12.2): syntax, package, import, file /
+ * Parser for the subset of proto3 the model's .proto files use (docs/reference/dsl.md §12.2): syntax, package, import, file /
  * message / field / enum value / method options (text-format values), messages (nested), enums and services.
  * It reads what protoc and buf read; it does not resolve imports or check types (the assembler does what matters).
  */

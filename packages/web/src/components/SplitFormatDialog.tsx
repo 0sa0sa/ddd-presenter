@@ -33,7 +33,7 @@ async function readChosen(list: FileList): Promise<Record<string, string>> {
 
 const where = (d: Diagnostic) => `${d.file ?? "ddd.yaml"}${d.line ? `:${d.line}` : ""}`;
 
-/** The model in the multi-file format (docs/10 §12): download it as a ZIP, or bring such files into the editor as YAML. */
+/** The model in the multi-file format (docs/reference/dsl.md §12): download it as a ZIP, or bring such files into the editor as YAML. */
 export function SplitFormatDialog({ text, project, canEdit, onClose, onImport }: { text: string; project: string; canEdit: boolean; onClose: () => void; onImport: (yaml: string, message: string) => void }) {
   const out = useMemo(() => splitModelText(text), [text]);
   /** The files as edited in this dialog (undefined until the first edit). */

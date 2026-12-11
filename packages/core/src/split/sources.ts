@@ -1,6 +1,6 @@
 /**
  * The sources of a multi-file model on disk (or any tree): one walker for the CLI, the language server and the
- * Web import, so they agree on which files are the model's (docs/10 §12).
+ * Web import, so they agree on which files are the model's (docs/reference/dsl.md §12).
  */
 import { isModelSource, MANIFEST_FILE, sourceKind } from "./assemble.ts";
 

@@ -3,7 +3,7 @@
   "generator_version": "0.3.3",
   "schema_version": 1,
   "project": "cleaning-platform",
-  "model_sha256": "e78d8de2474e73bc624be8c3700db7e72b093bc2f5e894a347f640ae9e545d46",
+  "model_sha256": "91ef067ee6666a70b7f8cf2c6e23c525ff03a384d8dabdbe91331211873f832e",
   "files": [
     {
       "path": "sql/cleaning_staff.sql",

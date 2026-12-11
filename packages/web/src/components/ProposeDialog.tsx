@@ -61,7 +61,7 @@ export function ProposeDialog({
   }, []);
 
   const diff = useMemo(() => (proposal && proposal.yaml !== text ? unifiedDiff("model.ddd.yaml", text, proposal.yaml) : ""), [proposal, text]);
-  // What the proposal changes in behaviour (docs/11 §13): checks it loosens come first.
+  // What the proposal changes in behaviour (docs/reference/discovery-and-editing.md §13): checks it loosens come first.
   const changes = useMemo(() => {
     if (!proposal || proposal.yaml === text) return [];
     const before = validateModelText(text);

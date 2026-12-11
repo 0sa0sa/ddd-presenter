@@ -415,7 +415,7 @@ describe("pruning removes directories it leaves empty", () => {
   });
 });
 
-describe("ddd CLI: multi-file models (docs/10 §12)", () => {
+describe("ddd CLI: multi-file models (docs/reference/dsl.md §12)", () => {
   test("migrate --split → validate → generate leaves the generated code as it was", () => {
     const { dir, model } = project();
     expect(cli(["generate", model]).code).toBe(0);
