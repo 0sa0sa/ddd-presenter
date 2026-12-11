@@ -10,9 +10,10 @@ import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, ClassVar, Generic, Self, TypeAlias, TypeVar
+from typing import Annotated, Any, ClassVar, Generic, Self, TypeAlias, TypeVar
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     ModelWrapValidatorHandler,
@@ -32,6 +33,7 @@ __all__ = [
     "Entity",
     "EventHandler",
     "IdempotencyKeyReused",
+    "Integer",
     "StateGuard",
     "Transition",
     "ValueObject",
@@ -98,6 +100,20 @@ def idempotency_key(*parts: object) -> str:
 def command_sha256(command: BaseModel) -> str:
     """What a recorded result is bound to: a repeated key must come with the same command."""
     return hashlib.sha256(command.model_dump_json().encode()).hexdigest()
+
+
+_INTEGER_MAX = 9007199254740991
+
+
+def _safe_integer(value: int) -> int:
+    if not -_INTEGER_MAX <= value <= _INTEGER_MAX:
+        raise ValueError(f"Input should be between -{_INTEGER_MAX} and {_INTEGER_MAX}")
+    return value
+
+
+Integer: TypeAlias = Annotated[int, AfterValidator(_safe_integer)]
+"""The model's Integer: a safe integer, ±(2^53 - 1), the values JavaScript numbers hold exactly
+(the TypeScript target refuses the others too)."""
 
 
 def divide(dividend: Decimal | int, divisor: Decimal | int) -> Decimal:
