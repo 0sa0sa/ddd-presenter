@@ -84,8 +84,8 @@ describe("error bodies carry a stable code", () => {
     expect(await codeOf(await send("POST", `/api/projects/${s.project}/assist/inline`, { cookie: s.cookie, body: { yaml: SAMPLE, offset: 0 } }))).toBe("ai_disabled");
     await s.json("PUT", `/api/projects/${s.project}/model`, { yaml: "schema_version: 1\nproject: x\ncontexts: 5\n", base_version: 1 });
     expect(await codeOf(await send("GET", `/api/projects/${s.project}/preview`, { cookie: s.cookie }))).toBe("invalid_model");
-    const tooMany = { version: 1, frames: [], connectors: [], items: Array.from({ length: 3001 }, (_, i) => ({ id: `i${i}`, kind: "event", text: "x", x: 0, y: 0, w: 1, h: 1 })) };
-    expect(await codeOf(await send("PUT", `/api/projects/${s.project}/boards/main`, { cookie: s.cookie, body: { base_version: 0, board: tooMany } }))).toBe("board_limit");
+    const tooMany = Array.from({ length: 3001 }, (_, i) => ({ kind: "add", coll: "items", value: { id: `i${i}`, kind: "event", text: "x", x: 0, y: 0, w: 1, h: 1 } }));
+    expect(await codeOf(await send("POST", `/api/projects/${s.project}/boards/main/ops`, { cookie: s.cookie, body: { ops: tooMany } }))).toBe("board_limit");
   });
 
   test("every fail() call in the server names a code from the list", () => {

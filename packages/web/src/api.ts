@@ -78,7 +78,6 @@ const MESSAGE_JA: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
   [/^The main board cannot be deleted$/, "メインのボードは削除できません"],
   [/^Too many sign-in attempts from this address/, "このアドレスからのログインが多すぎます。少し待ってからやり直してください"],
   [/^This action requires the (\w+) role$/, (m) => `この操作には ${ROLE_JA[m[1]!] ?? m[1]} の権限が必要です`],
-  [/^Only (.+) can change their own votes$/, (m) => `${m[1]} さんの投票は本人しか変えられません。ボードを読み込み直してください`],
   [/^Only (.+) can (change|remove) their comment$/, (m) => `${m[1]} さんのコメントは本人しか${m[2] === "change" ? "変えられません" : "消せません"}。ボードを読み込み直してください`],
   [/^Each person may place up to (\d+) votes$/, (m) => `投票は 1 人 ${m[1]} 票までです`],
   [/^The AI is busy with other requests/, "AI がほかのリクエストを処理しています。少し待ってからやり直してください"],
@@ -298,8 +297,6 @@ export const api = {
     request<{ version: number; positions: Record<string, { x: number; y: number }> }>("PUT", `/api/projects/${id}/architecture-layout`, { level, positions, base_version: baseVersion }),
   board: (id: string, boardId = "main") =>
     request<{ id: string; name: string; version: number; board: Board; updated_at: string | null; updated_by: string | null; role: Role; user: string }>("GET", `/api/projects/${id}/boards/${boardId}`),
-  saveBoard: (id: string, board: Board, baseVersion: number, boardId = "main") =>
-    request<{ version: number; board: Board }>("PUT", `/api/projects/${id}/boards/${boardId}`, { board, base_version: baseVersion }),
   /** Sends item-level changes; the server applies them on top of the board as it is now and returns the result. */
   boardOps: (id: string, ops: BoardOp[], boardId = "main") => request<{ version: number; board: Board }>("POST", `/api/projects/${id}/boards/${boardId}/ops`, { ops }),
   boards: (id: string) => request<{ boards: BoardSummary[] }>("GET", `/api/projects/${id}/boards`),

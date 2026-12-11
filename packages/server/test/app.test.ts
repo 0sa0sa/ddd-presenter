@@ -636,18 +636,19 @@ describe("health", () => {
 });
 
 describe("discovery board", () => {
-  const board = (text: string) => ({ version: 1, frames: [], connectors: [], items: [{ id: "e1", kind: "event", text, x: 10, y: 20, w: 160, h: 100 }] });
+  const sticky = (text: string, extra: Record<string, unknown> = {}) => ({ id: "e1", kind: "event", text, x: 10, y: 20, w: 160, h: 100, ...extra });
+  const add = (value: unknown) => ({ kind: "add", coll: "items", value });
 
   test("a project can hold several boards; the main one always exists and cannot be deleted", async () => {
     const s = await login("multi");
     const project = await newProject(s);
     expect((await s.json("GET", `/api/projects/${project}/boards`)).body.boards).toEqual([expect.objectContaining({ id: "main", name: "メイン", stickies: 0 })]);
-    await s.json("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: board("招待が送られた") });
+    await s.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("招待が送られた"))] });
     const created = await s.json("POST", `/api/projects/${project}/boards`, { name: "支払いワークショップ" });
     expect(created.status).toBe(201);
     const id = created.body.id as string;
     expect((await s.json("GET", `/api/projects/${project}/boards/${id}`)).body).toMatchObject({ id, name: "支払いワークショップ", version: 0, board: { items: [] } });
-    const saved = await s.json("PUT", `/api/projects/${project}/boards/${id}`, { base_version: 0, board: board("支払われた") });
+    const saved = await s.json("POST", `/api/projects/${project}/boards/${id}/ops`, { ops: [add(sticky("支払われた"))] });
     expect(saved.body.version).toBe(1);
     expect((await s.json("GET", `/api/projects/${project}/boards/main`)).body.board.items[0].text).toBe("招待が送られた"); // boards are independent
     expect((await s.json("PATCH", `/api/projects/${project}/boards/${id}`, { name: "支払い" })).body.name).toBe("支払い");
@@ -656,23 +657,19 @@ describe("discovery board", () => {
     expect((await s.json("DELETE", `/api/projects/${project}/boards/main`)).status).toBe(400);
     expect((await s.json("DELETE", `/api/projects/${project}/boards/${id}`)).status).toBe(200);
     expect((await s.json("GET", `/api/projects/${project}/boards/${id}`)).status).toBe(404);
-    expect((await s.json("PUT", `/api/projects/${project}/boards/nope`, { base_version: 0, board: board("x") })).status).toBe(404);
+    expect((await s.json("POST", `/api/projects/${project}/boards/nope/ops`, { ops: [add(sticky("x"))] })).status).toBe(404);
     const stranger = await login("stranger2");
     expect((await stranger.json("GET", `/api/projects/${project}/boards`)).status).toBe(404);
   });
 
-  test("starts empty, saves with optimistic concurrency and normalizes input", async () => {
+  test("starts empty, applies changes and normalizes input", async () => {
     const s = await login("alice");
     const project = await newProject(s);
     const first = await s.json("GET", `/api/projects/${project}/boards/main`);
     expect(first.body).toMatchObject({ version: 0, board: { items: [], frames: [], connectors: [] } });
-    const saved = await s.json("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: { ...board("招待が送られた"), junk: 1, items: [...board("招待が送られた").items, { id: "x", kind: "bogus" }] } });
+    const saved = await s.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add({ ...sticky("招待が送られた"), junk: 1 }), add({ id: "x", kind: "bogus" })] });
     expect(saved.body.version).toBe(1);
-    expect(saved.body.board.items).toHaveLength(1);
-    const conflict = await s.json("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: board("上書き") });
-    expect(conflict.status).toBe(409);
-    expect(conflict.body.current_version).toBe(1);
-    expect(conflict.body.board.items[0].text).toBe("招待が送られた");
+    expect(saved.body.board.items).toEqual([sticky("招待が送られた")]);
     const again = await s.json("GET", `/api/projects/${project}/boards/main`);
     expect(again.body.updated_by).toBe("alice");
     // Saving the board never touches the model.
@@ -687,9 +684,9 @@ describe("discovery board", () => {
     await owner.json("POST", `/api/workspaces/${ws}/members`, { username: "viewer", role: "viewer" });
     const project = await newProject(owner, ws);
     expect((await viewer.call("GET", `/api/projects/${project}/boards/main`)).status).toBe(200);
-    expect((await viewer.call("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: board("x") })).status).toBe(403);
+    expect((await viewer.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("x"))] })).status).toBe(403);
     expect((await stranger.call("GET", `/api/projects/${project}/boards/main`)).status).toBe(404);
-    expect((await stranger.call("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: board("x") })).status).toBe(404);
+    expect((await stranger.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("x"))] })).status).toBe(404);
   });
 
   test("votes and comments belong to whoever is signed in", async () => {
@@ -697,53 +694,40 @@ describe("discovery board", () => {
     const bob = await login("bob");
     const project = await newProject(alice);
     await alice.json("POST", `/api/workspaces/${await workspaceOf(alice)}/members`, { username: "bob", role: "editor" });
-    const sticky = (extra: Record<string, unknown>) => ({ version: 1, frames: [], connectors: [], items: [{ id: "e1", kind: "event", text: "招待が送られた", x: 0, y: 0, w: 160, h: 100, ...extra }] });
-    const put = async (s: Session, b: unknown) => {
-      const current = (await s.json("GET", `/api/projects/${project}/boards/main`)).body.version;
-      return s.json("PUT", `/api/projects/${project}/boards/main`, { base_version: current, board: b });
-    };
-    const comment = { id: "c1", author: "bob", text: "本当？", at: "2026-01-01T00:00:00Z" };
-    const saved = await put(alice, sticky({ votes: ["alice"], comments: [comment] }));
+    const ops = (s: Session, list: unknown[]) => s.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: list });
+    const comment = (id: string, text: string) => ({ kind: "comment", id: "e1", comment: { id, author: "bob", text, at: "2026-01-01T00:00:00Z" } });
+    const saved = await ops(alice, [add(sticky("招待が送られた", { votes: ["bob", "bob"], comments: [{ id: "c0", author: "bob", text: "x", at: "2026-01-01T00:00:00Z" }] })), { kind: "vote", id: "e1", count: 1 }, comment("c1", "本当？")]);
     expect(saved.status).toBe(200);
-    expect(saved.body.board.items[0].comments[0].author).toBe("alice");
-    expect((await put(alice, sticky({ votes: ["alice", "bob"], comments: saved.body.board.items[0].comments }))).status).toBe(403);
-    expect((await put(alice, sticky({ votes: ["alice", "alice", "alice", "alice"], comments: saved.body.board.items[0].comments }))).status).toBe(403);
-    const withBob = await put(bob, sticky({ votes: ["alice", "bob"], comments: [...saved.body.board.items[0].comments, { id: "c2", author: "bob", text: "はい", at: "2026-01-02T00:00:00Z" }] }));
-    expect(withBob.status).toBe(200);
-    const bobs = withBob.body.board.items[0].comments;
-    expect((await put(alice, sticky({ votes: ["alice"], comments: bobs }))).status).toBe(403);
-    expect((await put(alice, sticky({ votes: ["alice", "bob"], comments: [bobs[0], { ...bobs[1], text: "いいえ" }] }))).status).toBe(403);
-    expect((await put(alice, sticky({ votes: ["alice", "bob"], comments: [bobs[0]] }))).status).toBe(403);
-    expect((await put(alice, sticky({ votes: ["bob"], comments: bobs }))).status).toBe(200);
-    expect((await put(alice, { version: 1, frames: [], connectors: [], items: [] })).status).toBe(200);
+    expect(saved.body.board.items[0].votes).toEqual(["alice"]);
+    expect(saved.body.board.items[0].comments).toEqual([expect.objectContaining({ id: "c1", author: "alice" })]);
+    expect((await ops(alice, [{ kind: "vote", id: "e1", count: 4 }])).status).toBe(403);
+    const withBob = await ops(bob, [{ kind: "vote", id: "e1", count: 1 }, comment("c2", "はい")]);
+    expect(withBob.body.board.items[0].votes).toEqual(["alice", "bob"]);
+    expect(withBob.body.board.items[0].comments.map((c: { author: string }) => c.author)).toEqual(["alice", "bob"]);
+    expect((await ops(alice, [comment("c2", "いいえ")])).status).toBe(403);
+    expect((await ops(alice, [{ kind: "uncomment", id: "e1", commentId: "c2" }])).status).toBe(403);
+    expect((await ops(alice, [{ kind: "vote", id: "e1", count: 0 }])).body.board.items[0].votes).toEqual(["bob"]);
+    expect((await ops(alice, [{ kind: "remove", coll: "items", id: "e1" }])).body.board.items).toEqual([]);
   });
 
   test("raising the votes per person and voting past the old limit take two saves", async () => {
     const alice = await login("alice");
     const project = await newProject(alice);
-    const put = async (b: unknown) => {
-      const current = (await alice.json("GET", `/api/projects/${project}/boards/main`)).body.version;
-      return alice.json("PUT", `/api/projects/${project}/boards/main`, { base_version: current, board: b });
-    };
-    const withVotes = (n: number, votesPerPerson?: number) => ({
-      version: 1,
-      frames: [],
-      connectors: [],
-      items: [{ id: "e1", kind: "event", text: "招待が送られた", x: 0, y: 0, w: 160, h: 100, votes: Array(n).fill("alice") }],
-      ...(votesPerPerson ? { workshop: { phase: "chaotic", votesPerPerson } } : {}),
-    });
-    expect((await put(withVotes(3))).status).toBe(200);
-    expect((await put(withVotes(20, 20))).status).toBe(403);
-    expect((await put(withVotes(3, 20))).status).toBe(200);
-    expect((await put(withVotes(20, 20))).status).toBe(200);
-    expect((await put(withVotes(20, 2))).status).toBe(200);
-    expect((await put(withVotes(21, 20))).status).toBe(403);
+    const ops = (list: unknown[]) => alice.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: list });
+    const vote = (count: number) => ({ kind: "vote", id: "e1", count });
+    const limit = (votesPerPerson: number) => ({ kind: "workshop", workshop: { phase: "chaotic", votesPerPerson } });
+    expect((await ops([add(sticky("招待が送られた")), vote(3)])).status).toBe(200);
+    expect((await ops([limit(20), vote(20)])).status).toBe(403);
+    expect((await ops([limit(20)])).status).toBe(200);
+    expect((await ops([vote(20)])).status).toBe(200);
+    expect((await ops([limit(2)])).status).toBe(200);
+    expect((await ops([limit(20), vote(21)])).status).toBe(403);
   });
 
-  test("rejects invalid and oversized boards", async () => {
+  test("rejects invalid and oversized changes", async () => {
     const s = await login("alice");
     const project = await newProject(s);
-    expect((await s.call("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: "nope" })).status).toBe(400);
-    expect((await s.call("PUT", `/api/projects/${project}/boards/main`, { base_version: 0, board: board("x".repeat(2_100_000)) })).status).toBe(413);
+    expect((await s.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: "nope" })).status).toBe(400);
+    expect((await s.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("x".repeat(2_100_000)))] })).status).toBe(413);
   });
 });

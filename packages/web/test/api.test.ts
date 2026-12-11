@@ -79,8 +79,8 @@ describe("server messages in Japanese", () => {
     const e = await error(request("PUT", "/api/x", undefined, fakeFetch(() => Response.json({ error: "Something new", code: "forbidden" }, { status: 403 }))));
     expect(e.code).toBe("forbidden");
     expect(describeError(e)).toBe("この操作は許可されていません（Something new）");
-    const known = await error(request("PUT", "/api/x", undefined, fakeFetch(() => Response.json({ error: "Only bob can change their own votes", code: "forbidden" }, { status: 403 }))));
-    expect(describeError(known)).toContain("bob さんの投票は本人しか変えられません");
+    const known = await error(request("POST", "/api/x", undefined, fakeFetch(() => Response.json({ error: "Only bob can change their comment", code: "forbidden" }, { status: 403 }))));
+    expect(describeError(known)).toContain("bob さんのコメントは本人しか変えられません");
   });
 
   test("a server without codes, or with an unknown code, keeps the message mapping", async () => {

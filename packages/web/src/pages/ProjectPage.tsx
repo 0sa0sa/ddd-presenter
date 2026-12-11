@@ -1,4 +1,4 @@
-import { applyEdits, modelElements, ruleUsage, unifiedDiff, validateModelText, type Diagnostic, type EditOp, type ModelIR, type Path } from "@ddd/core";
+import { applyEdits, diffBoard, emptyBoard, modelElements, ruleUsage, unifiedDiff, validateModelText, type Diagnostic, type EditOp, type ModelIR, type Path } from "@ddd/core";
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, ApiError, describeError, type Me, type Role } from "../api.ts";
 import { href, navigate } from "../App.tsx";
@@ -407,7 +407,7 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
                   aiActive={!!ai?.active}
                   onImportNewBoard={async (name, imported) => {
                     const created = await api.createBoard(id, name);
-                    await api.saveBoard(id, imported, 0, created.id);
+                    await api.boardOps(id, diffBoard(emptyBoard(), imported, me.user.username), created.id);
                     selectBoard(created.id, created.name);
                     setBoardsVersion((v) => v + 1);
                     setStatus(`draw.io の図を新しいボード「${created.name}」に読み込みました`);
