@@ -1,6 +1,7 @@
 import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, ITEM_NAME, makeEnv, nullFacts, referencedFields, type ExprEnv, type TExpr } from "./checker.ts";
 import { DiagnosticBag, formatPath, hasErrors, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
 import { stateMachineDiagnostics } from "./statemachine.ts";
+import { typedExprs } from "./typed.ts";
 import type {
   AggregateIR,
   AggregateScenarioIR,
@@ -10,6 +11,7 @@ import type {
   FieldIR,
   InvariantIR,
   ModelIR,
+  OperationIR,
   ParameterIR,
   PolicyIR,
   RelationshipIR,
@@ -82,11 +84,14 @@ export interface ContextAnalysis {
   ir: ContextIR;
   /** owner name → field name → resolved type (optional wrapped). Owners: VOs, entities, aggregates, commands, errors. */
   fieldTypes: Map<string, Map<string, Type>>;
-  /** formatPath(path) → typed expression. */
-  exprs: Map<string, TExpr>;
+  /**
+   * formatPath(path) → typed expression, derived from the `typed` of the IR elements.
+   * @deprecated Read `typed` on the element instead; this view goes in the next release.
+   */
+  readonly exprs: Map<string, TExpr>;
   events: Map<string, EventInfo>;
   useCases: Map<string, UseCaseInfo>;
-  /** Policies whose event and use case resolved. Typed args are in `exprs` (path `…policies[i].args.<input>`). */
+  /** Policies whose event and use case resolved. Typed args are on the policy (`typed.args`). */
   policies: Map<string, PolicyInfo>;
 }
 
@@ -435,6 +440,8 @@ class Validator {
   checkPolicyArgs(ctx: ContextIR, ca: ContextAnalysis, p: PolicyIR, uc: UseCaseIR, event: EventInfo, evCtx: ContextAnalysis, info: PolicyInfo, el: string): void {
     const inputs = ca.fieldTypes.get(uc.command) ?? new Map<string, Type>();
     const eventFields = event.fields.map((f) => f.name);
+    const args: Record<string, TExpr> = {};
+    p.typed = { args };
     for (const k of Object.keys(p.args)) {
       if (!uc.input.some((f) => f.name === k)) {
         const s = closest(k, uc.input.map((f) => f.name));
@@ -478,7 +485,7 @@ class Validator {
           });
           continue;
         }
-        ca.exprs.set(formatPath(apath), e);
+        args[f.name] = e;
         continue;
       }
       const r = checkExpression(src, makeEnv(ctx, { allowPorts: true }), t);
@@ -493,7 +500,7 @@ class Validator {
         if (n.t === "port" && n.port === "clock") info.usesClock = true;
         if (n.t === "port" && n.port === "ids") info.usesIds = true;
       });
-      ca.exprs.set(formatPath(apath), r.expr);
+      args[f.name] = r.expr;
     }
   }
 
@@ -698,7 +705,6 @@ function checkSnakeName(bag: DiagnosticBag, name: string, what: string, path: Pa
 
 class ContextValidator {
   readonly fieldTypes = new Map<string, Map<string, Type>>();
-  readonly exprs = new Map<string, TExpr>();
   readonly events = new Map<string, EventInfo>();
   readonly useCases = new Map<string, UseCaseInfo>();
   readonly policies = new Map<string, PolicyInfo>();
@@ -754,7 +760,17 @@ class ContextValidator {
       for (const sc of uc.scenarios) this.checkUseCaseScenario(uc, sc);
     }
     checkQueries(this);
-    return { ir: this.ctx, fieldTypes: this.fieldTypes, exprs: this.exprs, events: this.events, useCases: this.useCases, policies: this.policies };
+    const ir = this.ctx;
+    return {
+      ir,
+      fieldTypes: this.fieldTypes,
+      get exprs() {
+        return typedExprs(ir);
+      },
+      events: this.events,
+      useCases: this.useCases,
+      policies: this.policies,
+    };
   }
 
   // -- registration & naming ------------------------------------------------
@@ -1025,6 +1041,7 @@ class ContextValidator {
         );
       }
       const e = this.expr(inv.expression, [...inv.path, "expression"], env, T.Boolean, iel);
+      inv.typed = { expression: e };
       if (e && referencedFields(e).size === 0) {
         this.bag.warning("constant-rule", `Invariant ${inv.name} does not reference any field`, [...inv.path, "expression"], { element: iel });
       }
@@ -1055,7 +1072,6 @@ class ContextValidator {
         hint: "Split it into several named rules so each one can be reviewed and tested separately",
       });
     }
-    if (r.expr) this.exprs.set(formatPath(path), r.expr);
     return r.expr;
   }
 
@@ -1158,7 +1174,7 @@ class ContextValidator {
       const params = this.params(g.parameters, gel, ag.name);
       const env = selfEnv();
       env.params = params;
-      this.expr(g.expression, [...g.path, "expression"], env, T.Boolean, gel);
+      g.typed = { expression: this.expr(g.expression, [...g.path, "expression"], env, T.Boolean, gel) };
     }
 
     for (const f of ag.factories) {
@@ -1173,13 +1189,15 @@ class ContextValidator {
         });
       }
       const env = makeEnv(this.ctx, { params, scopeAggregate: ag.name });
+      f.typed = { fields: {} };
       for (const [field, src] of Object.entries(f.fields)) {
         const t = types.get(field);
         if (!t) {
           if (!this.isBroken(ag.name, field)) this.bag.error("unknown-field", `${ag.name} has no field "${field}"`, [...f.path, "fields", field], { element: fel });
           continue;
         }
-        this.expr(src, [...f.path, "fields", field], env, t, fel);
+        const e = this.expr(src, [...f.path, "fields", field], env, t, fel);
+        if (e) f.typed.fields[field] = e;
       }
       for (const fd of ag.fields) {
         if (fd.required && !(fd.name in f.fields)) {
@@ -1202,6 +1220,7 @@ class ContextValidator {
           });
         }
       }
+      const typed: NonNullable<OperationIR["typed"]> = (op.typed = { require: [], changes: {} });
       op.require.forEach((src, i) => {
         const env = selfEnv();
         env.params = params;
@@ -1212,8 +1231,7 @@ class ContextValidator {
             element: oel,
             hint: "Write general conditions as a named state guard so the rule has a name and an error",
           });
-          this.exprs.delete(formatPath([...op.path, "require", i]));
-        }
+        } else typed.require[i] = e;
       });
       const env = selfEnv();
       env.params = params;
@@ -1231,7 +1249,8 @@ class ContextValidator {
           this.bag.error("identity-change", `Operation ${op.name} must not change the identity field "${field}"`, [...op.path, "changes", field], { element: oel });
           continue;
         }
-        this.expr(src, [...op.path, "changes", field], env, t, oel);
+        const e = this.expr(src, [...op.path, "changes", field], env, t, oel);
+        if (e) typed.changes[field] = e;
       }
       if (Object.keys(op.changes).length === 0 && op.emits.length === 0) {
         this.bag.warning("noop-operation", `Operation ${op.name} neither changes state nor emits events`, [...op.path, "name"], { element: oel });
@@ -1288,6 +1307,7 @@ class ContextValidator {
         }
         if (fd.value !== undefined) {
           const e = this.expr(fd.value, [...fd.path, "value"], env, undefined, el);
+          fd.typed = { value: e };
           if (e && hasDuration(e.type)) {
             this.bag.error("invalid-event-field", `Event field "${fd.name}" carries a Duration; events carry declarable values`, [...fd.path, "value"], {
               element: el,
@@ -1324,7 +1344,7 @@ class ContextValidator {
         }
         payload.push({ name: fd.name, type: t });
       }
-      if (em.when !== undefined) this.expr(em.when, [...em.path, "when"], env, T.Boolean, el);
+      if (em.when !== undefined) em.typed = { when: this.expr(em.when, [...em.path, "when"], env, T.Boolean, el) };
 
       const existing = this.events.get(em.name);
       if (!existing) {
@@ -1364,7 +1384,7 @@ class ContextValidator {
     checkTenantRateLimit(this.bag, sec, ag, scope, el);
     if (ag.authorize.allowIf !== undefined) {
       const env = makeEnv(this.ctx, { self: { name: ag.name, fields: types }, principal: principalEnv(sec) });
-      this.expr(ag.authorize.allowIf, [...ag.authorize.path, "allow_if"], env, T.Boolean, el);
+      ag.authorize.typed = { allowIf: this.expr(ag.authorize.allowIf, [...ag.authorize.path, "allow_if"], env, T.Boolean, el) };
     }
   }
 
@@ -1440,7 +1460,7 @@ class ContextValidator {
       });
       return;
     }
-    this.expr(a.allowIf, path, makeEnv(this.ctx, { locals, allowReceiverGuards: true, principal: principalEnv(sec) }), T.Boolean, el);
+    a.typed = { allowIf: this.expr(a.allowIf, path, makeEnv(this.ctx, { locals, allowReceiverGuards: true, principal: principalEnv(sec) }), T.Boolean, el) };
   }
 
   /**
@@ -1729,7 +1749,7 @@ class ContextValidator {
           }
           info.repositories.push(ag.name);
           const idType = this.fieldTypes.get(ag.name)?.get(ag.identity);
-          this.expr(step.by, [...step.path, "by"], this.stepEnv(state), idType, el);
+          step.typed = { by: this.expr(step.by, [...step.path, "by"], this.stepEnv(state), idType, el) };
           if (step.notFound) this.checkErrorRef(step.notFound, [...step.path, "not_found"], el);
           else {
             this.bag.info("default-not-found", `No not_found error declared; the generic AggregateNotFound is raised`, step.path, { element: el });
@@ -1752,7 +1772,7 @@ class ContextValidator {
             });
             break;
           }
-          this.checkArgs(ag, f.name, f.parameters, step.args, [...step.path, "args"], state, info, el);
+          step.typed = { args: this.checkArgs(ag, f.name, f.parameters, step.args, [...step.path, "args"], state, info, el) };
           for (const em of f.emits) state.produced.add(em.name);
           this.bind(step.as, ag.name, [...step.path, "as"], state, el);
           state.changed.add(step.as);
@@ -1779,7 +1799,7 @@ class ContextValidator {
             });
             break;
           }
-          this.checkArgs(ag, op.name, op.parameters, step.args, [...step.path, "args"], state, info, el);
+          step.typed = { args: this.checkArgs(ag, op.name, op.parameters, step.args, [...step.path, "args"], state, info, el) };
           for (const em of op.emits) state.produced.add(em.name);
           if (Object.keys(op.changes).length) {
             state.changed.add(step.target);
@@ -1822,6 +1842,7 @@ class ContextValidator {
         }
         case "if": {
           const e = this.expr(step.condition, [...step.path, "condition"], this.stepEnv(state), T.Boolean, el);
+          step.typed = { condition: e };
           this.noteUsage(e, info);
           const a = cloneState(state);
           const b = cloneState(state);
@@ -1838,6 +1859,7 @@ class ContextValidator {
         case "let": {
           const vpath = [...step.path, "value"];
           const e = this.expr(step.value, vpath, this.stepEnv(state), undefined, el);
+          step.typed = { value: e };
           this.noteUsage(e, info);
           const ok = this.declareVariable(step.name, [...step.path, "name"], state, el);
           if (!e || !ok) break;
@@ -1859,6 +1881,7 @@ class ContextValidator {
         }
         case "return": {
           const e = this.expr(step.value, step.path, this.stepEnv(state), undefined, el);
+          step.typed = { value: e };
           this.noteUsage(e, info);
           if (e) {
             if (e.type.k === "aggregate" || e.type.k === "entity") {
@@ -1888,7 +1911,8 @@ class ContextValidator {
     state: StepState,
     info: UseCaseInfo,
     el: string,
-  ): void {
+  ): Record<string, TExpr> {
+    const typed: Record<string, TExpr> = {};
     for (const k of Object.keys(args)) {
       if (!params.some((p) => p.name === k)) {
         this.bag.error("unknown-argument", `${ag.name}.${member} has no parameter "${k}"`, [...path, k], { element: el });
@@ -1905,7 +1929,9 @@ class ContextValidator {
       const t: Type = p.required ? r.type : { k: "optional", inner: r.type };
       const e = this.expr(src, [...path, p.name], this.stepEnv(state), t, el);
       this.noteUsage(e, info);
+      if (e) typed[p.name] = e;
     }
+    return typed;
   }
 
   bind(name: string, aggregate: string, path: Path, state: StepState, el: string): void {

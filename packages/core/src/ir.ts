@@ -2,6 +2,7 @@
  * Canonical domain IR. Produced from YAML by `parseModel`, consumed by the
  * validator, the generators, the CLI and the Web editor. Plain JSON-serializable data.
  */
+import type { TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
 
 export const SCHEMA_VERSION = 1 as const;
@@ -148,6 +149,7 @@ export interface AuthorizeIR extends Located {
   /** The use case acts inside the tenant its input names (`tenant_id`); only platform roles may (use cases only). */
   crossTenant?: boolean;
   allowIf?: string;
+  typed?: { allowIf?: TExpr };
 }
 
 export const GENERATION_TARGETS = ["python", "typescript"] as const;
@@ -191,6 +193,9 @@ interface Located {
   /** YAML path of the element; used to attach diagnostics. */
   path: Path;
 }
+
+// An element with expressions has `typed`: the checked form of each expression, under the key that holds its source.
+// `analyzeModel` sets it; an expression that does not check has none.
 
 export const SUBDOMAIN_KINDS = ["core", "supporting", "generic"] as const;
 export type SubdomainKind = (typeof SUBDOMAIN_KINDS)[number];
@@ -306,6 +311,7 @@ export interface InvariantIR extends Located {
   expression: string;
   error: string;
   checkOn: CheckTiming[];
+  typed?: { expression?: TExpr };
 }
 
 export interface ParameterIR extends Located {
@@ -321,14 +327,16 @@ export interface StateGuardIR extends Located {
   parameters: ParameterIR[];
   expression: string;
   error: string;
+  typed?: { expression?: TExpr };
 }
 
 export interface EventEmissionIR extends Located {
   name: string;
   /** Payload: `name` alone copies a parameter or (post-transition) field; `value` is an expression. */
-  fields: { name: string; value?: string; path: Path }[];
+  fields: { name: string; value?: string; path: Path; typed?: { value?: TExpr } }[];
   /** Optional condition expression; the event is emitted only when it holds. */
   when?: string;
+  typed?: { when?: TExpr };
 }
 
 export interface FactoryIR extends Located {
@@ -339,6 +347,7 @@ export interface FactoryIR extends Located {
   /** field name → expression */
   fields: Record<string, string>;
   emits: EventEmissionIR[];
+  typed?: { fields: Record<string, TExpr> };
 }
 
 export interface OperationIR extends Located {
@@ -350,6 +359,7 @@ export interface OperationIR extends Located {
   /** field name → expression evaluated against the pre-transition state. */
   changes: Record<string, string>;
   emits: EventEmissionIR[];
+  typed?: { require: (TExpr | undefined)[]; changes: Record<string, TExpr> };
 }
 
 export interface ExtensionPointIR extends Located {
@@ -389,6 +399,7 @@ export interface PolicyIR extends Located {
   run: string;
   /** Use case input name → expression (`event.<field>`, `clock.now`, `ids.new`, literals, enum values). */
   args: Record<string, string>;
+  typed?: { args: Record<string, TExpr> };
 }
 
 export const RELATIONSHIP_PATTERNS = [
@@ -413,16 +424,16 @@ export interface RelationshipIR extends Located {
 }
 
 export type StepIR =
-  | ({ kind: "load"; aggregate: string; by: string; as: string; notFound?: string } & Located)
-  | ({ kind: "create"; aggregate: string; factory: string; as: string; args: Record<string, string> } & Located)
-  | ({ kind: "invoke"; target: string; operation: string; args: Record<string, string> } & Located)
+  | ({ kind: "load"; aggregate: string; by: string; as: string; notFound?: string; typed?: { by?: TExpr } } & Located)
+  | ({ kind: "create"; aggregate: string; factory: string; as: string; args: Record<string, string>; typed?: { args: Record<string, TExpr> } } & Located)
+  | ({ kind: "invoke"; target: string; operation: string; args: Record<string, string>; typed?: { args: Record<string, TExpr> } } & Located)
   | ({ kind: "save"; target: string } & Located)
   | ({ kind: "publish"; event: string; afterCommit: boolean } & Located)
-  | ({ kind: "if"; condition: string; then: StepIR[]; else: StepIR[] } & Located)
+  | ({ kind: "if"; condition: string; then: StepIR[]; else: StepIR[]; typed?: { condition?: TExpr } } & Located)
   | ({ kind: "fail"; error: string } & Located)
-  | ({ kind: "return"; value: string } & Located)
+  | ({ kind: "return"; value: string; typed?: { value?: TExpr } } & Located)
   /** Names a computed value for later steps. Scoped like `as`: a value named inside an if-branch stays in that branch. */
-  | ({ kind: "let"; name: string; value: string } & Located);
+  | ({ kind: "let"; name: string; value: string; typed?: { value?: TExpr } } & Located);
 
 /** Literal scenario data as written in YAML (strings, numbers, booleans, nested maps). */
 export type ScenarioValue = unknown;

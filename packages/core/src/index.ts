@@ -5,6 +5,7 @@ export * from "./expr.ts";
 export * from "./checker.ts";
 export * from "./parse.ts";
 export * from "./validate.ts";
+export * from "./typed.ts";
 export * from "./queries.ts";
 export * from "./sql.ts";
 export * from "./usage.ts";
