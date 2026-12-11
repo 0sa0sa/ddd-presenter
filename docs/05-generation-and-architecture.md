@@ -356,7 +356,7 @@ tests/generated/security.test.ts
 - **Principal**: `id`（`security.principal.id` の型）、`roles`（宣言したロールの読み取り専用のリスト）、宣言したクレーム（省略可能なものは `null` が既定）。TypeScript は Zod のスキーマから作る型と `Principal.create(input)` / `Principal.parse(json)`、Python は凍結した Pydantic モデル `Principal(id=..., roles=(...))`。
 - **`execute(command, principal)`**: `authorize` が `authenticated` か `{ roles, allow_if }` の Use case は、2つ目の引数に `Principal | null`（Python は `Principal | None`）を取る。`public` と `internal` の Use case は今までどおり `execute(command)`。コンテキストオブジェクトではなく引数1つにしたのは、Use case が読むのは principal だけで、型で「渡し忘れ」を防げるため。
 - **順序**（迂回できない。生成コードに認可より前に手順を動かす経路はない）:
-  1. `authorize(principal, "<use case>", roles)`: principal がなければ `Unauthenticated`、ロールのどれも持たなければ `NotAuthorized`。`execute` の最初の文で、冪等性の記録の参照・トランザクション・どの `load` よりも前（データがあるかどうかを漏らさない）。
+  1. 認可の呼び出し。TypeScript は `authorize(principal, "<use case>", roles)` で、戻り値はなく、呼んだあと `principal` の型が `Principal` に絞られる（`asserts principal is Principal`）。Python は `principal = authorize(principal, "<use case>", roles)` で、`None` でない principal を返す。マップ形式の `roles` では第3引数が `{ roles, permissions }`（Python はキーワード引数 `roles=...`、`permissions=...`）。テナントのモデルでは `authorizeInTenant` / `authorize_in_tenant` になる（§8「マルチテナントと権限」）。principal がなければ `Unauthenticated`、ロールのどれも持たなければ `NotAuthorized`。`execute` の最初の文で、冪等性の記録の参照・トランザクション・どの `load` よりも前（データがあるかどうかを漏らさない）。
   2. `allow_if` が入力だけを読むなら、その直後に `allow_if(<式>, "<use case>")`。
   3. `allow_if` が `load` した Aggregate を読むなら、それが使う最後の先頭の `load` の直後、最初の変更（`create` / `invoke`）の前。DSL がそれより後の変数を使わせない（docs/10 §11）。
 - **冪等性**: principal が要る Use case の冪等性キーは principal ごと（`"<principal.id>:<key>"`）。認可は記録の参照より前なので、別の principal が同じキーで記録した結果を受け取ることはない。
@@ -395,13 +395,15 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: apiRet
 
   `apiRetry` は最大3回、通信の失敗・5xx・429 だけを再試行し、ほかの 4xx（Domain Error・401・403・404）はしない。`apiRetryDelay` は 429 なら `Retry-After`（最大60秒）、それ以外は TanStack Query と同じ指数バックオフ（1秒・2秒・4秒…最大30秒）。ミューテーションは TanStack Query の既定（再試行なし）のまま。
 
-#### Python（HTTP 層は生成しない）
+#### Python（Connect の HTTP 層、REST は生成しない）
 
+- `generation.python.connect: true` なら、Use case とクエリを rpc として出す Connect の WSGI アプリ（`generated/connect.py` の `create_connect_app`、`generated/_connect.py`）を生成する（[ADR 0025](adr/0025-connect-protocol.md)、[ADR 0033](adr/0033-service-plan.md)）。認証、レート制限、本文の解読、エラーの対応は TypeScript の HTTP API と同じ順で行う（[ADR 0040](adr/0040-python-connect-service-plan-order.md)）。要求の流れは [reference/generated-code.md §6.4](reference/generated-code.md)。
+- REST の層は生成しない。REST で出したいときは、下の FastAPI の例のように自分で書く。
 - 認可はアプリケーション層なので TypeScript と同じ（`execute(command, principal)`、`read_<aggregate>`）。
 - `authentication.py` の `BearerJwtAuthenticator(key=... | jwks_url=..., issuer=None, audience=None, leeway=...)` は PyJWT で検証する（`algorithms` はモデルのものだけ、`require: exp, sub, iss, aud`、`leeway`）。`authenticate(authorization_header)` は principal か `None` を返し、不正なトークンは `Unauthenticated(error="invalid_token")`。`jwks_url` の鍵は 5 秒のタイムアウトで取りに行き、キャッシュする。依存に `pyjwt[crypto]>=2.14`（RS256 / ES256 / EdDSA は cryptography が要る）を足す。
 - `rate_limit.py` の `RateLimiter(store, clock)` と `security.RATE_LIMITS`（エンドポイント名 → `RateLimit`。クエリはクエリ名）。
 
-FastAPI の例（Starlette でも同じ考え方）:
+REST を自分で書く FastAPI の例（Starlette でも同じ考え方）:
 
 ```python
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response

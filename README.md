@@ -13,7 +13,7 @@ Entity / Value Object / Aggregate、名前付きの不変条件（Invariant）�
 
 > **はじめての方へ:** DDD の考え方とこのツールの使い方は [チュートリアル（docs/12）](docs/12-tutorial.md) にまとめています。アプリでは右上の「使い方」から、確認クイズつきの説明と、手順ガイドつきのハンズオンを始められます。
 
-> 実装状況: 要件の Phase 1（ローカル CLI の MVP）と Phase 2（Web 編集・チームレビュー）に加え、ディスカバリーボード、言語サービス（Web・VS Code）、複数ファイル形式、形式検証。生成器は 0.3.1。決定は [ADR の索引（docs/09）](docs/09-implementation-decisions.md)、DSL は [docs/10](docs/10-dsl-reference.md)、生成されるコードは [docs/reference/generated-code.md](docs/reference/generated-code.md)。
+> 実装状況: 要件の Phase 1（ローカル CLI の MVP）と Phase 2（Web 編集・チームレビュー）に加え、ディスカバリーボード、言語サービス（Web・VS Code）、複数ファイル形式、形式検証。生成器は 0.3.3。決定は [ADR の索引（docs/09）](docs/09-implementation-decisions.md)、DSL は [docs/10](docs/10-dsl-reference.md)、生成されるコードは [docs/reference/generated-code.md](docs/reference/generated-code.md)。
 
 ## クイックスタート
 
