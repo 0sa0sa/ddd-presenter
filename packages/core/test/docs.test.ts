@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parseFlow, validateModelFiles, validateModelText } from "../src/index.ts";
 
 const docs = (name: string) => readFileSync(join(import.meta.dir, "../../../docs", name), "utf8");
@@ -41,5 +41,45 @@ describe("DSL reference §12 (multi-file format)", () => {
       ["archived", "eq", false],
     ]);
     expect(f.policies[0]).toMatchObject({ name: "register_staff_on_acceptance", event: "CleaningStaff.InvitationAccepted", run: "register_staff", doc: "Registers the staff member when an invitation is accepted." });
+  });
+});
+
+const repo = join(import.meta.dir, "../../..");
+/** Every Markdown file of the docs: README.md and docs/ with its subdirectories. */
+const markdownFiles = (): string[] => ["README.md", ...readdirSync(join(repo, "docs"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
+
+describe("documentation links", () => {
+  test("every relative link points at a file or directory that exists", () => {
+    const broken: string[] = [];
+    for (const file of markdownFiles()) {
+      const text = readFileSync(join(repo, file), "utf8").replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
+      for (const [, target] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+        if (/^(https?:|mailto:|#)/.test(target!)) continue;
+        const path = decodeURIComponent(target!.split("#")[0]!);
+        if (!existsSync(join(repo, dirname(file), path))) broken.push(`${file}: ${target}`);
+      }
+    }
+    expect(broken).toEqual([]);
+  });
+});
+
+describe("reference documentation (docs/reference)", () => {
+  test("every code block is an excerpt, byte for byte, of the file its excerpt comment names", () => {
+    const files = readdirSync(join(repo, "docs/reference")).filter((f) => f.endsWith(".md"));
+    expect(files.length).toBeGreaterThan(0);
+    const problems: string[] = [];
+    let blocks = 0;
+    for (const f of files) {
+      const text = readFileSync(join(repo, "docs/reference", f), "utf8");
+      for (const m of text.matchAll(/(?:^|\n)([^\n]*)\n```[^\n]*\n([\s\S]*?)```/g)) {
+        blocks++;
+        const source = m[1]!.match(/^<!-- excerpt: (\S+) -->$/)?.[1];
+        if (!source) problems.push(`${f}: a block without <!-- excerpt: path --> before it: ${m[2]!.split("\n")[0]}`);
+        else if (!existsSync(join(repo, source))) problems.push(`${f}: ${source} does not exist`);
+        else if (!readFileSync(join(repo, source), "utf8").includes(m[2]!)) problems.push(`${f}: not in ${source}: ${m[2]!.split("\n")[0]}`);
+      }
+    }
+    expect(problems).toEqual([]);
+    expect(blocks).toBeGreaterThan(0);
   });
 });

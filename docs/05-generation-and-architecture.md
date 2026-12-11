@@ -1,5 +1,7 @@
 # 05. Code Generation and Architecture
 
+要件の段階で書いた生成の設計と、各版の移行メモ。生成器が今出すファイルと契約は [reference/generated-code.md](reference/generated-code.md) が正で、この文書と違うところはそちらに従う（たとえば §2 の生成ディレクトリ案は初期の案で、今はコンテキストごとのディレクトリがあり、`invariants.py` はない）。
+
 ## 1. 構成案
 
 ```mermaid
