@@ -91,7 +91,7 @@ describe("tenant isolation (NFR-SEC-01)", () => {
       ["GET", `/api/projects/${project}/versions`],
       ["GET", `/api/projects/${project}/preview`],
       ["GET", `/api/projects/${project}/export`],
-      ["GET", `/api/projects/${project}/layout`],
+      ["GET", `/api/projects/${project}/architecture-layout`],
       ["DELETE", `/api/projects/${project}`],
     ] as const;
     for (const [method, path] of paths) {
@@ -119,7 +119,7 @@ describe("roles", () => {
     const { viewer, project } = await team();
     expect((await viewer.call("GET", `/api/projects/${project}/model`)).status).toBe(200);
     expect((await viewer.call("PUT", `/api/projects/${project}/model`, { yaml: "x", base_version: 1 })).status).toBe(403);
-    expect((await viewer.call("PUT", `/api/projects/${project}/layout`, { positions: {} })).status).toBe(403);
+    expect((await viewer.call("PUT", `/api/projects/${project}/architecture-layout`, { level: "domain", base_version: 0, positions: {} })).status).toBe(403);
   });
 
   test("editor can edit models but not delete projects or manage members", async () => {
@@ -287,6 +287,23 @@ describe("generation preview", () => {
     expect(again.body).toMatchObject({ version, base_version: 1 });
   });
 
+  test("whether a version generates is stored with it: after a restart the preview still skips broken drafts", async () => {
+    const s = await login("alice");
+    const project = await newProject(s);
+    const broken = SAMPLE.replace("type: InvitationStatus", "type: Nope");
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: broken, base_version: 1 });
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# ok\n`, base_version: 2 });
+    expect((await s.json("GET", `/api/projects/${project}/preview`)).body).toMatchObject({ version: 3, base_version: 1 });
+    app = createApp(db, { devLogin: true });
+    expect((await s.json("GET", `/api/projects/${project}/preview?version=2`)).status).toBe(400);
+    expect(db.query("SELECT version, ok FROM version_artifacts WHERE project_id = ? AND kind = 'generates' ORDER BY version").all(project)).toEqual([
+      { version: 1, ok: 1 },
+      { version: 2, ok: 0 },
+      { version: 3, ok: 1 },
+    ]);
+    expect((await s.json("GET", `/api/projects/${project}/preview`)).body).toMatchObject({ version: 3, base_version: 1 });
+  });
+
   test("zip download contains the model, generated files and manifest", async () => {
     const s = await login("alice");
     const project = await newProject(s);
@@ -299,23 +316,21 @@ describe("generation preview", () => {
 });
 
 describe("layout", () => {
-  test("positions are stored separately from the model and sanitized", async () => {
+  test("positions of the domain diagram are its own level of the architecture layout, apart from the model and sanitized", async () => {
     const s = await login("alice");
     const project = await newProject(s);
-    await s.call("PUT", `/api/projects/${project}/layout`, { positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10.4, y: 20 }, bad: { x: "no" } } });
-    const r = await s.json("GET", `/api/projects/${project}/layout`);
-    expect(r.body.positions).toEqual({ "CleaningStaff/CleaningStaffInvitation": { x: 10, y: 20 } });
+    const url = `/api/projects/${project}/architecture-layout`;
+    const saved = await s.json("PUT", url, { level: "domain", base_version: 0, positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10.4, y: 20 }, bad: { x: "no" } } });
+    expect(saved.body).toEqual({ version: 1, positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10, y: 20 } } });
+    expect((await s.json("GET", url)).body.levels).toEqual({ domain: { version: 1, positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10, y: 20 } } } });
     expect((await s.json("GET", `/api/projects/${project}/model`)).body.version).toBe(1);
   });
 
-  test("both diagram layouts accept the same keys", async () => {
+  test("the old domain-diagram endpoint is gone", async () => {
     const s = await login("alice");
     const project = await newProject(s);
-    const key = `CleaningStaff/${"A".repeat(250)}`;
-    await s.call("PUT", `/api/projects/${project}/layout`, { positions: { [key]: { x: 1, y: 2 } } });
-    await s.call("PUT", `/api/projects/${project}/architecture-layout`, { level: "system", base_version: 0, positions: { [key]: { x: 1, y: 2 } } });
-    expect(Object.keys((await s.json("GET", `/api/projects/${project}/layout`)).body.positions)).toEqual([key]);
-    expect(Object.keys((await s.json("GET", `/api/projects/${project}/architecture-layout`)).body.levels.system.positions)).toEqual([key]);
+    expect((await s.call("GET", `/api/projects/${project}/layout`)).status).toBe(404);
+    expect((await s.call("PUT", `/api/projects/${project}/layout`, { positions: {} })).status).toBe(404);
   });
 });
 
@@ -567,6 +582,41 @@ describe("proofs", () => {
     await s.json("PUT", `/api/projects/${project}/model`, { yaml: SAMPLE, base_version: 2 });
     expect((await s.json("GET", `/api/projects/${project}/proofs?version=3`)).body).toEqual({ version: 3, report });
     expect(v.calls).toHaveLength(1);
+  });
+
+  test("a stored report outlives the server: after a restart the same text, in any version, is not proved again", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(report);
+    await first;
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# only a comment\n`, base_version: 1 });
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: SAMPLE, base_version: 2 });
+    const restarted = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: restarted.verify, waitMs: 0 } });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=1`)).body).toEqual({ version: 1, report });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=3`)).body).toEqual({ version: 3, report });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=2`)).status).toBe(202);
+    expect(restarted.calls).toHaveLength(1);
+  });
+
+  test("a report made by another verifier version is not used", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(report);
+    await first;
+    db.query("UPDATE version_artifacts SET producer = '@ddd/verify 0.0.0' WHERE kind = 'proof'").run();
+    const second = s.json("GET", `/api/projects/${project}/proofs`);
+    while (v.calls.length < 2) await Bun.sleep(1);
+    v.calls[1]!.resolve(report);
+    expect((await second).body).toEqual({ version: 1, report });
   });
 
   test("an invalid model gets no report", async () => {

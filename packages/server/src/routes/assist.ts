@@ -1,17 +1,17 @@
 /** AI assistance: inline predictions, proposals, board ideas and the workshop facilitator. */
 import { type BoardGhost, boardGhosts, facilitatorBrief, facilitatorTurn, placeSuggestions, proposalScope, type ProposalKind, proposeLocally } from "@ddd/core";
 import type { Hono } from "hono";
-import { AiBusyError } from "../ai.ts";
 import type { Deps } from "../deps.ts";
 import { fitToCursor } from "../fit.ts";
 import { body, BODY_BOARD, BODY_MODEL, fail, MAX_FACILITATOR_HISTORY, type Env } from "../http.ts";
+import { BusyError } from "../jobs.ts";
 
 export function assistRoutes(app: Hono<Env>, deps: Deps): void {
   const { db, assistants, providerIds, providerOf, loadProject, validate, checkModelSize, aiBucket, spendAi, aiFor, checkedBoard } = deps;
 
   /** A full model queue answers 429 (the client may retry later); other failures are reported as "no answer". */
   const busy = (e: unknown) => {
-    if (e instanceof AiBusyError) fail(429, "busy", "The AI is busy with other requests; try again shortly");
+    if (e instanceof BusyError) fail(429, "busy", "The AI is busy with other requests; try again shortly");
   };
   const capped = (v: unknown, name: string, max: number): string | undefined => {
     if (v === undefined || v === null) return undefined;

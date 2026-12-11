@@ -1,4 +1,4 @@
-/** Diagram positions: the domain diagram and the architecture diagram per level. */
+/** Positions on the architecture diagram, per level; the domain diagram is its `domain` level. */
 import type { Hono } from "hono";
 import { now } from "../db.ts";
 import type { Deps } from "../deps.ts";
@@ -21,28 +21,10 @@ export function layoutsRoutes(app: Hono<Env>, deps: Deps): void {
     return clean;
   };
 
-  app.get("/api/projects/:projectId/layout", (c) => {
-    const { project } = loadProject(c);
-    const row = db.query("SELECT json FROM layouts WHERE project_id = ?").get(project.id) as { json: string } | null;
-    return c.json({ positions: row ? JSON.parse(row.json) : {} });
-  });
+  // Per level, with optimistic concurrency like boards.
 
-  app.put("/api/projects/:projectId/layout", async (c) => {
-    const { project } = loadProject(c, "editor");
-    const { positions } = await body<{ positions?: unknown }>(c, BODY_LAYOUT);
-    const clean = cleanPositions(positions);
-    db.query("INSERT INTO layouts (project_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at").run(
-      project.id,
-      JSON.stringify(clean),
-      now(),
-    );
-    return c.json({ ok: true });
-  });
-
-  // -- architecture diagram layout (per level; optimistic concurrency like boards) -----
-
-  /** `system`, `containers` or `context:<ContextName>` (the levels of the architecture model, docs/09 §23). */
-  const ARCH_LEVEL = /^(system|containers|context:[A-Za-z_][A-Za-z0-9_]{0,99})$/;
+  /** `system`, `containers`, `context:<ContextName>` (the levels of the architecture model, docs/09 §23) or `domain` (the domain diagram). */
+  const ARCH_LEVEL = /^(system|containers|domain|context:[A-Za-z_][A-Za-z0-9_]{0,99})$/;
   const MAX_ARCH_LEVELS = 200;
 
   app.get("/api/projects/:projectId/architecture-layout", (c) => {
@@ -56,7 +38,7 @@ export function layoutsRoutes(app: Hono<Env>, deps: Deps): void {
   app.put("/api/projects/:projectId/architecture-layout", async (c) => {
     const { project } = loadProject(c, "editor");
     const b = await body<{ level?: unknown; positions?: unknown; base_version?: unknown }>(c, BODY_LAYOUT);
-    if (typeof b.level !== "string" || !ARCH_LEVEL.test(b.level)) fail(400, "invalid_request", "level must be system, containers or context:<ContextName>");
+    if (typeof b.level !== "string" || !ARCH_LEVEL.test(b.level)) fail(400, "invalid_request", "level must be system, containers, domain or context:<ContextName>");
     if (typeof b.base_version !== "number" || !Number.isInteger(b.base_version) || b.base_version < 0) fail(400, "invalid_request", "base_version is required");
     const level = b.level as string;
     const clean = cleanPositions(b.positions);

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import dslReference from "../../../docs/10-dsl-reference.md" with { type: "text" };
 import type { AiConfig } from "./config.ts";
+import { limiter } from "./jobs.ts";
 
 export interface InlineRequest {
   yaml: string;
@@ -467,44 +468,6 @@ export function spawnRunnerWith(limits: { graceMs: number; maxOutput: number }):
 
 export const spawnRunner: Runner = spawnRunnerWith({ graceMs: 5000, maxOutput: 8_000_000 });
 
-/** Thrown when the model queue is full; the server answers 429. */
-export class AiBusyError extends Error {
-  constructor() {
-    super("The AI queue is full");
-  }
-}
-
-/** At most `max` model processes at a time and at most `maxQueue` waiting; waiting requests give up when aborted. */
-export function limiter(max: number, maxQueue = Infinity) {
-  let running = 0;
-  const queue: (() => void)[] = [];
-  return async function run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (running >= max) {
-      if (queue.length >= maxQueue) throw new AiBusyError();
-      await new Promise<void>((resolve, reject) => {
-        const go = () => {
-          signal?.removeEventListener("abort", cancel);
-          resolve();
-        };
-        const cancel = () => {
-          const i = queue.indexOf(go);
-          if (i >= 0) queue.splice(i, 1);
-          reject(new Error("aborted"));
-        };
-        queue.push(go);
-        signal?.addEventListener("abort", cancel, { once: true });
-      });
-    }
-    running++;
-    try {
-      return await task();
-    } finally {
-      running--;
-      queue.shift()?.();
-    }
-  };
-}
-
 /** A conversation with an earlier answer, flattened for a single-prompt CLI. */
 function flatten(messages: Message[]): string {
   if (messages.length === 1) return messages[0]!.content;
@@ -524,7 +487,7 @@ export interface CliOptions {
   /** Working directory for the CLI: an empty directory so no project files or instructions are picked up. */
   cwd?: string;
   concurrency?: number;
-  /** Requests that may wait for a free process; more are refused with AiBusyError (default 8). */
+  /** Requests that may wait for a free process; more are refused with BusyError (default 8). */
   queue?: number;
   /** Environment for the CLI process (default: cliEnv(), a minimal allowlist). */
   env?: Record<string, string>;
