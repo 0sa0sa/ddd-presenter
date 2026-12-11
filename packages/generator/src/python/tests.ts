@@ -3,12 +3,9 @@ import {
   DEFAULT_TENANT_IDS,
   deriveViolations,
   derivedTestName,
-  makePrincipal,
   OTHER_TENANT_IDS,
-  otherRoles,
   scenarioPrincipal,
   TENANT_FIELD,
-  usesPermissions,
   type ResolvedPrincipal,
   type AggregateIR,
   type AggregateScenarioIR,
@@ -25,6 +22,7 @@ import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { pyInMemoryReaders } from "./queries.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
 import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
+import { otherTenantCase, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.py — in-memory adapters for the generated ports
@@ -691,55 +689,27 @@ function inMemoryParticipants(L: Layout, c: Code, imp: Imports, repos: string[],
  * Derived authorization tests: an anonymous caller raises Unauthenticated, and (with required roles) a principal holding
  * none of them raises NotAuthorized naming the roles, both before any repository is touched.
  */
+const PY_REFUSAL_NAMES: Record<RefusalKind, string> = {
+  anonymous: "authorization_anonymous_is_unauthenticated",
+  "no-tenant": "authorization_without_tenant_is_unauthenticated",
+  "tenant-roles-across-tenants": "authorization_tenant_roles_do_not_act_across_tenants",
+  "missing-role-or-permission": "authorization_missing_role_or_permission_is_refused",
+  "missing-role": "authorization_missing_role_is_refused",
+};
+
 function authorizationTests(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vctx: ValueContext): void {
   const sec = L.model.security;
   const auth = useCaseAuthorization(L, uc);
   const sc = uc.scenarios[0];
   if (!sec || !auth || !sc) return;
   const deps = useCaseDeps(L, uc);
-  const cases: { name: string; doc: string; principal: string; error: string; details: string }[] = [];
-  if (!uc.scenarios.some((s) => s.given.principal?.anonymous)) {
-    cases.push({ name: "authorization_anonymous_is_unauthenticated", doc: `Without a principal ${uc.name} raises Unauthenticated before it touches a repository.`, principal: "None", error: "Unauthenticated", details: `{"action": ${pyString(uc.name)}}` });
-  }
-  const scope = L.scopeOf(uc);
-  const required = `${auth.roles.length ? `, "required_roles": [${auth.roles.map(pyString).join(", ")}]` : ""}${auth.permissions.length ? `, "required_permissions": [${auth.permissions.map(pyString).join(", ")}]` : ""}`;
-  if (sec.tenancy && scope === "tenant") {
-    const base = scenarioPrincipal(sec, uc, { given: {} });
-    cases.push({
-      name: "authorization_without_tenant_is_unauthenticated",
-      doc: `A principal whose token names no tenant (and so holds no tenant role) cannot act on tenant data: ${uc.name} raises Unauthenticated (missing_tenant) before it touches a repository.`,
-      principal: principalPy(L, { ...base, tenant: null }, imp),
-      error: "Unauthenticated",
-      details: `{"action": ${pyString(uc.name)}, "error": "missing_tenant"}`,
-    });
-  }
-  if (sec.tenancy && scope === "cross_tenant") {
-    cases.push({
-      name: "authorization_tenant_roles_do_not_act_across_tenants",
-      doc: `A principal holding every tenant role (${sec.roles.join(", ")}) but no platform role cannot run cross-tenant ${uc.name}: NotAuthorized before the access is recorded or anything is loaded.`,
-      principal: principalPy(L, makePrincipal(sec, { roles: [...sec.roles], claims: {} }), imp),
-      error: "NotAuthorized",
-      details: `{"action": ${pyString(uc.name)}${required}}`,
-    });
-  } else if (usesPermissions(sec) && (auth.roles.length || auth.permissions.length)) {
-    const roles = otherRoles(sec, uc.authorize!);
-    cases.push({
-      name: "authorization_missing_role_or_permission_is_refused",
-      doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${[...auth.roles, ...auth.permissions].join(" / ")}: ${uc.name} raises NotAuthorized naming the requirement, before it touches a repository.`,
-      principal: principalPy(L, makePrincipal(sec, { roles, claims: {} }), imp),
-      error: "NotAuthorized",
-      details: `{"action": ${pyString(uc.name)}${required}}`,
-    });
-  } else if (auth.roles.length) {
-    const roles = otherRoles(sec, uc.authorize!);
-    cases.push({
-      name: "authorization_missing_role_is_refused",
-      doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${auth.roles.join(" / ")}: ${uc.name} raises NotAuthorized naming the required roles, before it touches a repository.`,
-      principal: principalPy(L, makePrincipal(sec, { roles, claims: {} }), imp),
-      error: "NotAuthorized",
-      details: `{"action": ${pyString(uc.name)}, "required_roles": [${auth.roles.map(pyString).join(", ")}]}`,
-    });
-  }
+  const cases = useCaseRefusals(L, uc).map((r) => ({
+    name: PY_REFUSAL_NAMES[r.kind],
+    doc: r.doc,
+    principal: r.principal ? principalPy(L, r.principal, imp) : "None",
+    error: r.error,
+    details: `{"action": ${pyString(uc.name)}${r.details.missingTenant ? ', "error": "missing_tenant"' : ""}${r.details.requiredRoles ? `, "required_roles": [${r.details.requiredRoles.map(pyString).join(", ")}]` : ""}${r.details.requiredPermissions ? `, "required_permissions": [${r.details.requiredPermissions.map(pyString).join(", ")}]` : ""}}`,
+  }));
   const done = new Set<string>();
   for (const k of cases) {
     importError(L, imp, k.error);
@@ -795,22 +765,18 @@ function authorizationTests(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vct
  * principal in another tenant, finds nothing (not found, no existence leak), and nothing is committed.
  */
 function otherTenantTest(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vctx: ValueContext): void {
-  const sec = L.model.security;
-  if (!sec?.tenancy || L.scopeOf(uc) !== "tenant" || !useCaseAuthorization(L, uc)) return;
-  const first = uc.steps[0];
-  if (first?.kind !== "load" || !L.tenantScoped(L.aggregate(first.aggregate)!)) return;
-  const sc = uc.scenarios.find((s) => !s.then.raises && s.given.aggregates.some((a) => a.type === first.aggregate) && !s.given.principal?.anonymous && s.given.principal?.tenant === undefined);
-  if (!sc) return;
+  const other = otherTenantCase(L, uc);
+  if (!other) return;
+  const { scenario: sc, aggregate, error } = other;
   const deps = useCaseDeps(L, uc);
-  const error = first.notFound ?? "AggregateNotFound";
   importError(L, imp, error);
   imp.import("pytest");
   imp.from(L.useCases, `${pascal(uc.name)}UseCase`);
   imp.from(L.mod("commands"), uc.command);
   c.line().line();
-  c.line(`def test_tenancy_another_tenants_${toSnakeName(first.aggregate)}_is_not_found() -> None:`);
+  c.line(`def test_tenancy_another_tenants_${toSnakeName(aggregate)}_is_not_found() -> None:`);
   c.indent(() => {
-    c.docstring(`Scenario \`${sc.name}\` run by the same principal in another tenant: the ${first.aggregate} of tenant ${defaultTenantPy(L)} does not exist there (${error}), and nothing is committed.`);
+    c.docstring(`Scenario \`${sc.name}\` run by the same principal in another tenant: the ${aggregate} of tenant ${defaultTenantPy(L)} does not exist there (${error}), and nothing is committed.`);
     const repos = new Set([...sc.given.aggregates.map((a) => a.type)]);
     inMemoryParticipants(L, c, imp, [...repos].sort(), deps.idempotency, deps.unitOfWork);
     for (const a of sc.given.aggregates) {
@@ -837,7 +803,7 @@ function otherTenantTest(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vctx: 
     });
     c.line(`use_case = ${pascal(uc.name)}UseCase(${args.join(", ")})`);
     c.line(`command = ${commandPy(L, uc, sc.when.input, vctx, imp)}`);
-    c.line(`principal = ${principalPy(L, { ...scenarioPrincipal(sec, uc, sc), tenant: otherTenantPy(L) }, imp)}`);
+    c.line(`principal = ${principalPy(L, other.principal, imp)}`);
     c.line(`with pytest.raises(${error}):`);
     c.indent(() => c.line("use_case.execute(command, principal)"));
     if (deps.transactional) c.line("assert not unit_of_work.committed");

@@ -2,12 +2,9 @@ import {
   DEFAULT_TENANT_IDS,
   deriveViolations,
   derivedTestName,
-  makePrincipal,
   OTHER_TENANT_IDS,
-  otherRoles,
   scenarioPrincipal,
   TENANT_FIELD,
-  usesPermissions,
   type ResolvedPrincipal,
   type SecurityIR,
   type AggregateIR,
@@ -27,6 +24,7 @@ import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
 import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
+import { otherTenantCase, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.ts — in-memory adapters for the ports of one context
@@ -557,6 +555,14 @@ function untouchedSetup(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): vo
  * and (when it requires roles) a principal holding none of them raises NotAuthorized — both before any repository is
  * touched, nothing committed, nothing published.
  */
+const TS_REFUSAL_NAMES: Record<RefusalKind, string> = {
+  anonymous: "authorization: an anonymous caller is refused before any load",
+  "no-tenant": "authorization: a token without an active tenant is refused before any load",
+  "tenant-roles-across-tenants": "authorization: tenant roles do not act across tenants",
+  "missing-role-or-permission": "authorization: a missing role or permission is refused before any load",
+  "missing-role": "authorization: a missing role is refused before any load",
+};
+
 function authorizationTests(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
   const sec: SecurityIR | undefined = L.model.security;
   const auth = useCaseAuthorization(L, uc);
@@ -564,54 +570,15 @@ function authorizationTests(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports)
   if (!sec || !auth || !sc) return;
   const deps = useCaseDeps(L, uc);
   imp.value(L.contextTesting, "expectRejects");
-  const cases: { name: string; doc: string; principal: string; error: string; details: string }[] = [];
-  if (!uc.scenarios.some((s) => s.given.principal?.anonymous)) {
-    cases.push({ name: "authorization: an anonymous caller is refused before any load", doc: `Without a principal ${uc.name} raises Unauthenticated before it touches a repository.`, principal: "null", error: "Unauthenticated", details: `{ action: ${tsString(uc.name)} }` });
-  }
-  const scope = L.scopeOf(uc);
-  if (sec.tenancy && scope === "tenant") {
-    const base = scenarioPrincipal(sec, uc, { given: {} });
-    cases.push({
-      name: "authorization: a token without an active tenant is refused before any load",
-      doc: `A principal whose token names no tenant (and so holds no tenant role) cannot act on tenant data: ${uc.name} raises Unauthenticated (missing_tenant) before it touches a repository.`,
-      principal: principalLiteral(L, { ...base, tenant: null }, imp),
-      error: "Unauthenticated",
-      details: `{ action: ${tsString(uc.name)}, error: "missing_tenant" }`,
-    });
-  }
-  if (sec.tenancy && scope === "cross_tenant") {
-    // Every tenant role, in the caller's own tenant: tenant roles never act across tenants.
-    const p = makePrincipal(sec, { roles: [...sec.roles], claims: {} });
-    const required = [...(auth.roles.length ? [`requiredRoles: [${auth.roles.map(tsString).join(", ")}]`] : []), ...(auth.permissions.length ? [`requiredPermissions: [${auth.permissions.map(tsString).join(", ")}]`] : [])];
-    cases.push({
-      name: "authorization: tenant roles do not act across tenants",
-      doc: `A principal holding every tenant role (${sec.roles.join(", ")}) but no platform role cannot run cross-tenant ${uc.name}: NotAuthorized before the access is recorded or anything is loaded.`,
-      principal: principalLiteral(L, p, imp),
-      error: "NotAuthorized",
-      details: `{ action: ${tsString(uc.name)}, ${required.join(", ")} }`,
-    });
-  } else if (usesPermissions(sec) && (auth.roles.length || auth.permissions.length)) {
-    const roles = otherRoles(sec, uc.authorize!);
-    const p = makePrincipal(sec, { roles, claims: {} });
-    const required = [...(auth.roles.length ? [`requiredRoles: [${auth.roles.map(tsString).join(", ")}]`] : []), ...(auth.permissions.length ? [`requiredPermissions: [${auth.permissions.map(tsString).join(", ")}]`] : [])];
-    cases.push({
-      name: "authorization: a missing role or permission is refused before any load",
-      doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${[...auth.roles, ...auth.permissions].join(" / ")}: ${uc.name} raises NotAuthorized naming the requirement, before it touches a repository.`,
-      principal: principalLiteral(L, p, imp),
-      error: "NotAuthorized",
-      details: `{ action: ${tsString(uc.name)}, ${required.join(", ")} }`,
-    });
-  } else if (auth.roles.length) {
-    const roles = otherRoles(sec, uc.authorize!);
-    const p = makePrincipal(sec, { roles, claims: {} });
-    cases.push({
-      name: "authorization: a missing role is refused before any load",
-      doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${auth.roles.join(" / ")}: ${uc.name} raises NotAuthorized naming the required roles, before it touches a repository.`,
-      principal: principalLiteral(L, p, imp),
-      error: "NotAuthorized",
-      details: `{ action: ${tsString(uc.name)}, requiredRoles: [${auth.roles.map(tsString).join(", ")}] }`,
-    });
-  }
+  const cases = useCaseRefusals(L, uc).map((r) => {
+    const details = [
+      `action: ${tsString(uc.name)}`,
+      ...(r.details.missingTenant ? ['error: "missing_tenant"'] : []),
+      ...(r.details.requiredRoles ? [`requiredRoles: [${r.details.requiredRoles.map(tsString).join(", ")}]`] : []),
+      ...(r.details.requiredPermissions ? [`requiredPermissions: [${r.details.requiredPermissions.map(tsString).join(", ")}]`] : []),
+    ];
+    return { name: TS_REFUSAL_NAMES[r.kind], doc: r.doc, principal: r.principal ? principalLiteral(L, r.principal, imp) : "null", error: r.error, details: `{ ${details.join(", ")} }` };
+  });
   for (const k of cases) {
     importError(L, imp, k.error);
     imp.value(L.mod("commands"), uc.command);
@@ -637,36 +604,31 @@ function authorizationTests(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports)
  * nothing is committed.
  */
 function otherTenantTest(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
-  const sec = L.model.security;
-  if (!sec?.tenancy || L.scopeOf(uc) !== "tenant" || !useCaseAuthorization(L, uc)) return;
-  const first = uc.steps[0];
-  if (first?.kind !== "load" || !L.tenantScoped(L.aggregate(first.aggregate)!)) return;
-  const sc = uc.scenarios.find((s) => !s.then.raises && s.given.aggregates.some((a) => a.type === first.aggregate) && !s.given.principal?.anonymous && (s.given.principal?.tenant === undefined));
-  if (!sc) return;
-  const p = scenarioPrincipal(sec, uc, sc);
-  const error = first.notFound ?? "AggregateNotFound";
+  const other = otherTenantCase(L, uc);
+  if (!other) return;
+  const { scenario: sc, aggregate, error } = other;
   importError(L, imp, error);
   imp.value(L.mod("commands"), uc.command);
   const deps = useCaseDeps(L, uc);
   c.line();
-  c.doc(`Scenario \`${sc.name}\` run by the same principal in another tenant: the ${first.aggregate} of tenant ${defaultTenant(L)} does not exist there (${error}), and nothing is committed.`);
-  c.block(`test("tenancy: another tenant's ${first.aggregate} is not found", async () =>`, () => {
+  c.doc(`Scenario \`${sc.name}\` run by the same principal in another tenant: the ${aggregate} of tenant ${defaultTenant(L)} does not exist there (${error}), and nothing is committed.`);
+  c.block(`test("tenancy: another tenant's ${aggregate} is not found", async () =>`, () => {
     useCaseSetup(L, c, uc, sc, imp);
     c.line(`const command = ${uc.command}.create(${commandRecord(L, uc, sc.when.input, imp)});`);
-    c.line(`const principal = ${principalLiteral(L, { ...p, tenant: otherTenant(L) }, imp)};`);
+    c.line(`const principal = ${principalLiteral(L, other.principal, imp)};`);
     c.line(`await expectRejects(() => useCase.execute(command, principal), ${error});`);
     if (deps.uow) c.line("expect(unitOfWork.committed).toBe(false);");
     if (deps.publisher) c.line("expect(eventPublisher.published).toEqual([]);");
   }, ");");
-  const given = sc.given.aggregates.find((a) => a.type === first.aggregate)!;
-  const identity = prop(L.aggregate(first.aggregate)!.identity);
-  imp.value(L.contextTesting, `InMemory${first.aggregate}Repository`);
+  const given = sc.given.aggregates.find((a) => a.type === aggregate)!;
+  const identity = prop(L.aggregate(aggregate)!.identity);
+  imp.value(L.contextTesting, `InMemory${aggregate}Repository`);
   c.line();
-  c.doc(`Rows are keyed by (tenant, id): another tenant may store a ${first.aggregate} with the same id, and each tenant reads its own.`);
-  c.block(`test("tenancy: two tenants may use the same ${first.aggregate} id", () =>`, () => {
-    c.line(`const repository = new InMemory${first.aggregate}Repository();`);
-    c.line(`const mine = ${build(L, first.aggregate, "aggregate", given.fields, imp)};`);
-    c.line(`const theirs = ${build(L, first.aggregate, "aggregate", given.fields, imp, otherTenant(L))};`);
+  c.doc(`Rows are keyed by (tenant, id): another tenant may store a ${aggregate} with the same id, and each tenant reads its own.`);
+  c.block(`test("tenancy: two tenants may use the same ${aggregate} id", () =>`, () => {
+    c.line(`const repository = new InMemory${aggregate}Repository();`);
+    c.line(`const mine = ${build(L, aggregate, "aggregate", given.fields, imp)};`);
+    c.line(`const theirs = ${build(L, aggregate, "aggregate", given.fields, imp, otherTenant(L))};`);
     c.line("repository.seed(mine);");
     c.line("repository.save(theirs.tenantId, theirs);");
     c.line(`expect(repository.get(mine.tenantId, mine.${identity})).toBe(mine);`);
