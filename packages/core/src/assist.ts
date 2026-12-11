@@ -4,7 +4,7 @@
  * Everything here is deterministic and never leaves the machine.
  */
 import { parse as yamlParse } from "yaml";
-import { operationsRunBy } from "./discovery.ts";
+import { operationsRunBy, useCaseSkeleton } from "./discovery.ts";
 import { applyEdits, type EditOp } from "./edit.ts";
 import type { AggregateIR, ContextIR, ModelIR, OperationIR } from "./ir.ts";
 import { parseModel } from "./parse.ts";
@@ -421,6 +421,10 @@ export function suggestInline(text: string, offset: number): InlineSuggestion | 
   }
 }
 
+/** A YAML flow value (`{ a: b, c: { d: e } }`) of plain names and nested mappings. */
+const flowYaml = (v: unknown): string =>
+  typeof v === "object" && v !== null ? `{ ${Object.entries(v).map(([k, x]) => `${k}: ${flowYaml(x)}`).join(", ")} }` : String(v);
+
 function suggestUnchecked(text: string, offset: number): InlineSuggestion | undefined {
   const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
   const lineEndRaw = text.indexOf("\n", offset);
@@ -476,21 +480,25 @@ function suggestUnchecked(text: string, offset: number): InlineSuggestion | unde
       for (const a of ctx.aggregates) {
         const op = a.operations.find((o) => !invoked.has(`${a.name}.${o.name}`) && o.parameters.every((p) => !p.required || /DateTime/.test(p.type)));
         if (!op) continue;
-        const idField = `${toSnake(a.name)}_id`;
-        const variable = toSnake(a.name);
-        const args = op.parameters.filter((p) => p.required).map((p) => `${p.name}: clock.now`);
-        const ucName = ctx.useCases.some((u) => u.name === op.name) ? `${op.name}_${variable}` : op.name;
+        const ucName = ctx.useCases.some((u) => u.name === op.name) ? `${op.name}_${toSnake(a.name)}` : op.name;
+        const skeleton = useCaseSkeleton(a.name, op.name, { emits: op.emits.map((e) => e.name) });
+        const hasNotFound = ctx.errors.some((e) => e.name === skeleton.notFound);
+        const args = Object.fromEntries(op.parameters.filter((p) => p.required).map((p) => [p.name, "clock.now"]));
+        const steps = skeleton.steps.map((step) => {
+          if (step.load && !hasNotFound) {
+            const { not_found: _, ...load } = step.load as Record<string, unknown>;
+            return { load };
+          }
+          return step.invoke && Object.keys(args).length ? { invoke: { ...(step.invoke as object), args } } : step;
+        });
         const body = [
           `name: ${ucName}`,
           `command: ${pascal(ucName)}`,
           "transaction: required",
           "input:",
-          `  - { name: ${idField}, type: UUID }`,
+          ...skeleton.input.map((i) => `  - ${flowYaml(i)}`),
           "steps:",
-          `  - load: { aggregate: ${a.name}, by: ${idField}, as: ${variable}${ctx.errors.some((e) => e.name === `${a.name}NotFound`) ? `, not_found: ${a.name}NotFound` : ""} }`,
-          `  - invoke: { target: ${variable}, operation: ${op.name}${args.length ? `, args: { ${args.join(", ")} }` : ""} }`,
-          `  - save: ${variable}`,
-          ...op.emits.map((e) => `  - publish_after_commit: ${e.name}`),
+          ...steps.flatMap((step) => Object.entries(step).map(([k, v]) => `  - ${k}: ${flowYaml(v)}`)),
         ];
         return accept({ text: lead + indentBlock(body, keyIndent, true), label: `Use case: ${ucName}` });
       }

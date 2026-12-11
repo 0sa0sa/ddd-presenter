@@ -107,6 +107,64 @@ describe("inline suggestions (ghost text)", () => {
     expect(validateModelText(text.slice(0, o + 13) + s.text + text.slice(o + 13)).ok).toBe(true);
   });
 
+  test("a new use case item runs the first operation no use case runs", () => {
+    const text = SAMPLE.replace(/      - name: revoke_invitation[\s\S]*$/, "") + "      - ";
+    expect(suggestInline(text, text.length)).toEqual({
+      label: "Use case: revoke",
+      text: [
+        "name: revoke",
+        "        command: Revoke",
+        "        transaction: required",
+        "        input:",
+        "          - { name: cleaning_staff_invitation_id, type: UUID }",
+        "        steps:",
+        "          - load: { aggregate: CleaningStaffInvitation, by: cleaning_staff_invitation_id, as: cleaning_staff_invitation }",
+        "          - invoke: { target: cleaning_staff_invitation, operation: revoke }",
+        "          - save: cleaning_staff_invitation",
+        "          - publish_after_commit: InvitationRevoked",
+      ].join("\n"),
+    });
+  });
+
+  test("the suggested use case avoids a taken name, passes clock.now to required DateTime parameters and names the not-found error", () => {
+    const text = `schema_version: 1
+project: demo
+contexts:
+  - name: Hiring
+    errors:
+      - { name: CandidateNotFound, code: candidate_not_found, message: not found }
+    aggregates:
+      - name: Candidate
+        identity: id
+        fields: [{ name: id, type: UUID }, { name: note, type: String, required: false }]
+        operations:
+          - name: accept
+            parameters: [{ name: at, type: DateTime }, { name: memo, type: String, required: false }]
+            changes: { note: '"accepted"' }
+            emits: [{ name: CandidateAccepted, fields: [id, at] }]
+      - name: Offer
+        identity: id
+        fields: [{ name: id, type: UUID }, { name: done, type: Boolean }]
+        operations:
+          - name: accept
+            changes: { done: true }
+    use_cases:
+      - name: accept
+        command: AcceptOffer
+        input: [{ name: offer_id, type: UUID }]
+        steps:
+          - load: { aggregate: Offer, by: offer_id, as: offer }
+          - invoke: { target: offer, operation: accept }
+          - save: offer
+      - `;
+    const s = suggestInline(text, text.length)!;
+    expect(s.label).toBe("Use case: accept_candidate");
+    expect(s.text.split("\n").slice(0, 2)).toEqual(["name: accept_candidate", "        command: AcceptCandidate"]);
+    expect(s.text).toContain("          - load: { aggregate: Candidate, by: candidate_id, as: candidate, not_found: CandidateNotFound }\n");
+    expect(s.text).toContain("          - invoke: { target: candidate, operation: accept, args: { at: clock.now } }\n");
+    expect(validateModelText(text + s.text).ok).toBe(true);
+  });
+
   test("nothing is suggested in the middle of a line", () => {
     const i = SAMPLE.indexOf("expression: expires_at > created_at") + 5;
     expect(suggestInline(SAMPLE, i)).toBeUndefined();
