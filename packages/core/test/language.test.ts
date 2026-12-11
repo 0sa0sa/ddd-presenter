@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { complete, definition, hover, prepareRename, rename, validateModelText } from "../src/index.ts";
+import { complete, definition, hover, indexSource, prepareRenameAt, renameAt, validateModelText, YAML_FILE } from "../src/index.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 
@@ -185,6 +185,13 @@ describe("definition", () => {
 });
 
 describe("rename", () => {
+  const yaml = (text: string) => ({ format: "yaml" as const, text });
+  const prepareRename = (text: string, offset: number) => prepareRenameAt(indexSource(yaml(text)), YAML_FILE, offset);
+  const rename = (text: string, offset: number, name: string) => {
+    const r = renameAt(yaml(text), YAML_FILE, offset, name);
+    return r.ok ? { ok: true as const, text: r.files[YAML_FILE]! } : r;
+  };
+
   test("renames a type from any reference and keeps the model valid", () => {
     const [t, o] = inSample("raises: InvitationAlreadyClosed", 10);
     expect(prepareRename(t, o)).toMatchObject({ ok: true, name: "InvitationAlreadyClosed" });

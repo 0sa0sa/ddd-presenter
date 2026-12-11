@@ -30,3 +30,5 @@ export * from "./flows.ts";
 export { conditionWords } from "./conditions.ts";
 export * from "./proofs.ts";
 export * from "./behavior.ts";
+export * from "./symbols.ts";
+export * from "./symbol-service.ts";

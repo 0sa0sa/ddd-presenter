@@ -12,6 +12,13 @@ const SOURCE = join(import.meta.dir, "../src/server.ts");
 const BUNDLE = join(import.meta.dir, "../../vscode/dist/server.cjs");
 const URI = "file:///tmp/model.ddd.yaml";
 
+/** A text with LSP text edits applied (the edits of one file do not overlap). */
+function applyLspEdits(text: string, edits: { range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }[]): string {
+  const lines = text.split("\n");
+  const offset = (p: { line: number; character: number }) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character;
+  return [...edits].sort((a, b) => offset(b.range.start) - offset(a.range.start)).reduce((t, e) => t.slice(0, offset(e.range.start)) + e.newText + t.slice(offset(e.range.end)), text);
+}
+
 class Client {
   private buf = Buffer.alloc(0);
   private id = 0;
@@ -128,8 +135,11 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
     const prep = await client.request("textDocument/prepareRename", { textDocument: { uri: URI }, position: pos });
     expect(prep.result.placeholder).toBe("InvitationAlreadyClosed");
     const r = await client.request("textDocument/rename", { textDocument: { uri: URI }, position: pos, newName: "InvitationClosed" });
-    const newText: string = r.result.changes[URI][0].newText;
+    // Only the names change: one edit per reference.
+    expect(r.result.changes[URI].every((e: { newText: string }) => e.newText === "InvitationClosed")).toBe(true);
+    const newText = applyLspEdits(SAMPLE, r.result.changes[URI]);
     expect(newText).not.toContain("InvitationAlreadyClosed");
+    expect(newText.split("\n").length).toBe(SAMPLE.split("\n").length);
     const bad = await client.request("textDocument/prepareRename", { textDocument: { uri: URI }, position: positionOf(SAMPLE, "expression: expires_at", 14) });
     expect(bad.error.message).toContain("型");
   });
@@ -168,8 +178,10 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       const h = await client.request("textDocument/hover", { textDocument: { uri: flowUri }, position: pos });
       expect(h.result.contents.value).toContain("email_blocked");
       const d = await client.request("textDocument/definition", { textDocument: { uri: flowUri }, position: pos });
-      expect(d.result[0].uri).toBe(protoUri);
-      expect(d.result[0].range.start.line).toBe(positionOf(files["cleaning_staff/v1/cleaning_staff.proto"]!, "message EmailBlocked", 0).line);
+      expect(d.result.uri).toBe(protoUri);
+      expect(d.result.range.start.line).toBe(positionOf(files["cleaning_staff/v1/cleaning_staff.proto"]!, "message EmailBlocked", 0).line);
+      const refs = await client.request("textDocument/references", { textDocument: { uri: flowUri }, position: pos, context: { includeDeclaration: true } });
+      expect(refs.result.map((x: any) => x.uri.split("/").pop()).sort()).toEqual(["cleaning_staff.flow", "cleaning_staff.proto", "cleaning_staff.scenarios.yaml"]);
     });
 
     test("a file with a syntax error keeps its names for hover", async () => {
@@ -178,7 +190,7 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       client.notify("textDocument/didOpen", { textDocument: { uri: domainUri, languageId: "ddd-domain", version: 1, text: DOMAIN + "\naggregate {\n" } });
       await diagsFor(domainUri, (ds) => ds.some((d) => d.code === "syntax"));
       const h = await client.request("textDocument/hover", { textDocument: { uri: flowUri }, position: positionOf(FLOW, "invitation.is_open", 12) });
-      expect(h.result.contents.value).toContain("guard CleaningStaffInvitation.is_open");
+      expect(h.result.contents.value).toContain("**is_open**() — State guard");
       client.notify("textDocument/didClose", { textDocument: { uri: domainUri } });
       await diagsFor(domainUri, (ds) => ds.length === 0);
     });
@@ -203,13 +215,14 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       await diagsFor(domainUri, (ds) => ds.length === 0);
     });
 
-    test("definition prefers the declarations of the file's own context", async () => {
+    test("definition goes to the field of the receiver's type, in the file's own context", async () => {
       const staffingUri = pathToFileURL(join(dir, "staffing.flow")).toString();
       const STAFFING = files["staffing.flow"]!;
       client.notify("textDocument/didOpen", { textDocument: { uri: staffingUri, languageId: "ddd-flow", version: 1, text: STAFFING } });
       const d = await client.request("textDocument/definition", { textDocument: { uri: staffingUri }, position: positionOf(STAFFING, "return staff.id", 13) });
-      expect(d.result.length).toBeGreaterThan(0);
-      expect(d.result.every((x: any) => x.uri.endsWith("staffing/v1/staffing.proto"))).toBe(true);
+      const proto = files["staffing/v1/staffing.proto"]!;
+      expect(d.result.uri.endsWith("staffing/v1/staffing.proto")).toBe(true);
+      expect(d.result.range.start).toEqual(positionOf(proto, "id = 1", 0));
     });
 
     test("a nested project is not part of the enclosing one", async () => {
@@ -233,7 +246,7 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       const r = await client.request("textDocument/rename", { textDocument: { uri: flowUri }, position: pos, newName: "EmailRefused" });
       const uris = Object.keys(r.result.changes).sort();
       expect(uris).toEqual([flowUri, pathToFileURL(join(dir, "cleaning_staff.scenarios.yaml")).toString(), protoUri].sort());
-      expect(r.result.changes[protoUri][0].newText).toContain("message EmailRefused {");
+      expect(applyLspEdits(files["cleaning_staff/v1/cleaning_staff.proto"]!, r.result.changes[protoUri])).toContain("message EmailRefused {");
       const bad = await client.request("textDocument/prepareRename", { textDocument: { uri: flowUri }, position: positionOf(FLOW, "(email, valid_until)", 2) });
       expect(bad.error.message).toBeDefined();
     });

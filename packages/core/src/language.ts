@@ -1,16 +1,18 @@
 /**
- * Language service for *.ddd.yaml: completion, hover, go-to-definition and rename.
+ * Language service for *.ddd.yaml: completion, hover and go-to-definition. Rename (both formats) is in
+ * symbol-service.ts.
  * Pure and browser-safe; used by the Web editor and by the Language Server (VS Code).
  */
-import { applyEdits, type EditResult } from "./edit.ts";
 import { RELATIONSHIP_PATTERNS, type AggregateIR, type ContextIR, type EntityIR, type FactoryIR, type ModelIR, type OperationIR, type PolicyIR, type StateGuardIR, type StepIR, type UseCaseIR, type ValueObjectIR } from "./ir.ts";
 import { parseModel, type ParseResult } from "./parse.ts";
 import type { QueryIR } from "./ir.ts";
 import { nonOptional, PRIMITIVES, resolveType, typeToString, type Type } from "./types.ts";
-import { addedErrors, analyzeModel, parseEventRef, validateModelText, type Analysis } from "./validate.ts";
+import { analyzeModel, parseEventRef, type Analysis } from "./validate.ts";
 import type { Path } from "./diagnostics.ts";
 import { allPermissions } from "./security.ts";
 import { wordAt } from "./split/language.ts";
+import type { Indexed } from "./symbol-service.ts";
+import type { SymbolDecl } from "./symbols.ts";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -1777,29 +1779,57 @@ export function definition(text: string, offset: number): DefinitionResult | und
   return r ? { from: r[0], to: r[1] } : undefined;
 }
 
-export type RenameCheck = { ok: true; from: number; to: number; name: string } | { ok: false; error: string };
-
-/** Whether the symbol at `offset` can be renamed (types and state guards update every reference). */
-export function prepareRename(text: string, offset: number): RenameCheck {
-  const sym = symbolAt(text, offset);
-  if (!sym) return { ok: false, error: "名前を変更できる要素がありません" };
-  if (sym.ref.kind === "type" || sym.ref.kind === "guard") return { ok: true, from: sym.from, to: sym.to, name: text.slice(sym.from, sym.to) };
-  return { ok: false, error: "名前の一括変更に対応しているのは型（Aggregate / Entity / Value object / Enum / Error / Event）と State guard です" };
-}
-
-/** Renames a type or state guard and every reference to it; refuses when the result would have new errors. */
-export function rename(text: string, offset: number, newName: string): EditResult {
-  const sym = symbolAt(text, offset);
-  if (!sym) return { ok: false, error: "名前を変更できる要素がありません" };
-  const ref = sym.ref;
-  if (ref.kind !== "type" && ref.kind !== "guard") return { ok: false, error: "この要素の名前は一括変更できません" };
-  const from = ref.kind === "type" ? ref.name : ref.guard.name;
-  const r = applyEdits(text, [
-    ref.kind === "type"
-      ? { op: "renameType", context: ref.ctx.name, from, to: newName }
-      : { op: "renameGuard", context: ref.ctx.name, aggregate: ref.aggregate.name, from, to: newName },
-  ]);
-  if (!r.ok) return r;
-  const added = addedErrors(validateModelText(text).diagnostics, validateModelText(r.text).diagnostics, { from, to: newName });
-  return added.length ? { ok: false, error: `名前を変えるとエラーになります: ${added[0]!.message}` } : r;
+/** The hover text of a declared symbol (the same text in both formats). */
+export function describeSymbol(ix: Indexed, decl: SymbolDecl): string | undefined {
+  const ctx = ix.model?.contexts.find((c) => c.name === decl.context);
+  if (!ctx) return undefined;
+  const aggregate = ctx.aggregates.find((a) => a.name === decl.owner);
+  let ref: SymbolRef | undefined;
+  switch (decl.kind) {
+    case "error":
+    case "enum":
+    case "valueObject":
+    case "aggregate":
+    case "entity":
+    case "event":
+      ref = { kind: "type", ctx, name: decl.name };
+      break;
+    case "guard": {
+      const guard = aggregate?.stateGuards.find((g) => g.name === decl.name);
+      if (aggregate && guard) ref = { kind: "guard", ctx, aggregate, guard };
+      break;
+    }
+    case "factory":
+    case "operation": {
+      const op = (decl.kind === "factory" ? aggregate?.factories : aggregate?.operations)?.find((o) => o.name === decl.name);
+      if (aggregate && op) ref = { kind: "operation", ctx, aggregate, op };
+      break;
+    }
+    case "extension":
+      ref = { kind: "extension", ctx, name: decl.name };
+      break;
+    case "enumValue":
+      ref = { kind: "enumValue", ctx, enumName: decl.owner!, value: decl.name };
+      break;
+    case "field":
+      ref = { kind: "field", ctx, owner: decl.owner!, name: decl.name };
+      break;
+    case "context":
+      ref = { kind: "context", ctx };
+      break;
+    case "useCase": {
+      const useCase = ctx.useCases.find((u) => u.name === decl.name);
+      if (useCase) ref = { kind: "useCase", ctx, useCase };
+      break;
+    }
+    case "query": {
+      const q = ctx.queries.find((x) => x.name === decl.name);
+      return q && `**${q.name}** — Query（${q.from} を読む）${q.description ? `\n\n${q.description}` : ""}`;
+    }
+    case "policy": {
+      const p = ctx.policies.find((x) => x.name === decl.name);
+      return p && `**${p.name}** — Policy（${p.when} → ${p.run}）${p.description ? `\n\n${p.description}` : ""}`;
+    }
+  }
+  return ref && describe(ref, { analysis: ix.analysis, model: ix.model }).markdown;
 }
