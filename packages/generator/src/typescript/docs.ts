@@ -3,7 +3,7 @@ import { contextReadme as readme } from "../docs.ts";
 import type { TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
 import { prop } from "./names.ts";
-import { policyClass } from "./policies.ts";
+import { policyClass } from "../policy-plan.ts";
 
 export function contextReadme(L: TsLayout, analysis: Analysis): TsFile {
   const content = readme(L, analysis, {

@@ -7,7 +7,7 @@ import { TsLayout } from "./layout.ts";
 import { camel, pascal, prop, toSnake } from "./names.ts";
 import { testFile } from "./tests.ts";
 import { comparesByIdentity } from "./values.ts";
-import { policyDoc, policyFilePlan, policyTestCase, policyTestDoc, POLICY_SAMPLE_NOW, type PolicyDep, type PolicyPlan } from "../policy-plan.ts";
+import { policyClass, policyDoc, policyFilePlan, policyTestCase, policyTestDoc, POLICY_SAMPLE_NOW, runnerName, translatorName, type PolicyPlan } from "../policy-plan.ts";
 import { policyArgExpr, type ResolvedPolicy } from "../shared.ts";
 
 /**
@@ -17,9 +17,6 @@ import { policyArgExpr, type ResolvedPolicy } from "../shared.ts";
  * - tests/generated/<context>-policies.test.ts: each policy maps its event onto the use case input.
  */
 
-export const policyClass = (p: PolicyIR) => `${pascal(p.name)}Policy`;
-const runnerInterface = (uc: UseCaseIR) => `${pascal(uc.name)}Runner`;
-const translatorInterface = (upstream: string) => `${upstream}Translator`;
 
 /** TypeScript reference to the consumed event; upstream events come through a namespace import (no name clashes). */
 function eventRef(L: TsLayout, info: PolicyInfo, imp: TsImports): string {
@@ -30,13 +27,6 @@ function eventRef(L: TsLayout, info: PolicyInfo, imp: TsImports): string {
   const alias = `${camel(toSnake(info.event.context))}Events`;
   imp.namespace(L.eventsOf(info.event.context), alias);
   return `${alias}.${info.event.name}`;
-}
-
-/** Constructor property and type of a policy handler's dependency. */
-function dep(r: PolicyPlan, d: PolicyDep): { name: string; type: string } {
-  if (d === "useCase") return { name: "useCase", type: runnerInterface(r.useCase) };
-  if (d === "translator") return { name: "translator", type: translatorInterface(r.info.event.context) };
-  return d === "clock" ? { name: "clock", type: "Clock" } : { name: "ids", type: "IdGenerator" };
 }
 
 function exprCtx(L: TsLayout, imp: TsImports, ports: { clock: string; ids: string }): ExprContext {
@@ -66,11 +56,11 @@ export function policiesFile(L: TsLayout): TsFile | undefined {
     if (tenant) {
       imp.type(L.security, "TenantContext");
       c.doc(`What a policy needs from use case \`${uc.name}\` (${pascal(uc.name)}UseCase satisfies it): it runs in the tenant it is given.`);
-      c.block(`export interface ${runnerInterface(uc)}`, () => c.line(`execute(command: ${uc.command}, context: TenantContext): Promise<unknown>;`));
+      c.block(`export interface ${runnerName(uc)}`, () => c.line(`execute(command: ${uc.command}, context: TenantContext): Promise<unknown>;`));
       continue;
     }
     c.doc(`What a policy needs from use case \`${uc.name}\` (${pascal(uc.name)}UseCase satisfies it).`);
-    c.block(`export interface ${runnerInterface(uc)}`, () => c.line(`execute(command: ${uc.command}): Promise<unknown>;`));
+    c.block(`export interface ${runnerName(uc)}`, () => c.line(`execute(command: ${uc.command}): Promise<unknown>;`));
   }
 
   // Anticorruption layers: one translator interface per upstream context.
@@ -80,14 +70,14 @@ export function policiesFile(L: TsLayout): TsFile | undefined {
     c.doc(
       `Anticorruption layer from ${up} (upstream) into ${L.ca.ir.name}.\n\nReceives the upstream event and the command built from the model's args, and returns the command to run. Implement it in the extensions directory (extensions/${L.ctxDir}/translators.ts); the generator never overwrites it.`,
     );
-    c.block(`export interface ${translatorInterface(up)}`, () => {
+    c.block(`export interface ${translatorName(up)}`, () => {
       for (const r of acl) {
         c.line(`${prop(r.policy.name)}(event: ${eventRef(L, r.info, imp)}, command: ${r.useCase.command}): Awaitable<${r.useCase.command}>;`);
       }
     });
     c.line();
-    c.doc(`${translatorInterface(up)} that keeps the command built from the model (used by the generated tests).`);
-    c.block(`export class PassThrough${translatorInterface(up)} implements ${translatorInterface(up)}`, () => {
+    c.doc(`${translatorName(up)} that keeps the command built from the model (used by the generated tests).`);
+    c.block(`export class PassThrough${translatorName(up)} implements ${translatorName(up)}`, () => {
       acl.forEach((r, i) => {
         if (i) c.line();
         c.block(`${prop(r.policy.name)}(_event: ${eventRef(L, r.info, imp)}, command: ${r.useCase.command}): ${r.useCase.command}`, () => c.line("return command;"));
@@ -98,10 +88,10 @@ export function policiesFile(L: TsLayout): TsFile | undefined {
   for (const r of all) {
     const p = r.policy;
     const ev = eventRef(L, r.info, imp);
-    const params = r.deps.map((d) => dep(r, d));
+    const params = r.deps.map((d) => ({ name: d.dep, type: d.type }));
     for (const d of params) if (d.type === "Clock" || d.type === "IdGenerator") imp.type(L.runtime, d.type);
     c.line();
-    c.doc(policyDoc(r, r.acl ? `${translatorInterface(r.info.event.context)}.${prop(p.name)}` : undefined));
+    c.doc(policyDoc(r, r.acl ? `${translatorName(r.info.event.context)}.${prop(p.name)}` : undefined));
     c.block(`export class ${policyClass(p)}`, () => {
       c.line(`static readonly eventType = ${ev}.type;`);
       for (const d of params) c.line(`readonly #${d.name}: ${d.type};`);
@@ -161,12 +151,12 @@ export function translatorScaffold(L: TsLayout): TsFile | undefined {
   const imp = new TsImports(module);
   const c = new Code();
   for (const { context: up, policies: acl } of upstreams) {
-    imp.type(L.policies, translatorInterface(up));
+    imp.type(L.policies, translatorName(up));
     c.line();
     c.doc(
       `Anticorruption layer: translates what ${up} publishes into the language of ${L.ca.ir.name}.\n\nThis file was created once by DDD Presenter and belongs to you; it is never overwritten.`,
     );
-    c.block(`export class From${up} implements ${translatorInterface(up)}`, () => {
+    c.block(`export class From${up} implements ${translatorName(up)}`, () => {
       acl.forEach((r, i) => {
         imp.type(L.mod("commands"), r.useCase.command);
         if (i) c.line();
@@ -240,12 +230,12 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
   // Recording doubles: one per use case, satisfying the generated runner interface.
   for (const { useCase: uc, tenant } of plan.runners) {
     imp.type(L.mod("commands"), uc.command);
-    imp.type(L.policies, runnerInterface(uc));
+    imp.type(L.policies, runnerName(uc));
     c.line();
     if (tenant) {
       imp.type(L.security, "TenantContext");
       c.doc(`Stands in for use case ${uc.name} and records the commands it receives and the tenants it runs in.`);
-      c.block(`class Recording${pascal(uc.name)} implements ${runnerInterface(uc)}`, () => {
+      c.block(`class Recording${pascal(uc.name)} implements ${runnerName(uc)}`, () => {
         c.line(`readonly commands: ${uc.command}[] = [];`);
         c.line("readonly contexts: TenantContext[] = [];");
         c.line();
@@ -258,7 +248,7 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
       continue;
     }
     c.doc(`Stands in for use case ${uc.name} and records the commands it receives.`);
-    c.block(`class Recording${pascal(uc.name)} implements ${runnerInterface(uc)}`, () => {
+    c.block(`class Recording${pascal(uc.name)} implements ${runnerName(uc)}`, () => {
       c.line(`readonly commands: ${uc.command}[] = [];`);
       c.line();
       c.block(`execute(command: ${uc.command}): Promise<void>`, () => {
@@ -288,8 +278,8 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
       kw.push(`ids: ids${suffix}`);
     }
     if (r.acl) {
-      imp.value(L.policies, `PassThrough${translatorInterface(r.info.event.context)}`);
-      kw.push(`translator: new PassThrough${translatorInterface(r.info.event.context)}()`);
+      imp.value(L.policies, `PassThrough${translatorName(r.info.event.context)}`);
+      kw.push(`translator: new PassThrough${translatorName(r.info.event.context)}()`);
     }
     imp.value(L.policies, policyClass(r.policy));
     lines.push(`const policy${suffix} = new ${policyClass(r.policy)}({ ${kw.join(", ")} });`);

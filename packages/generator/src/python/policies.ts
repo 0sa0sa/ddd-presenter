@@ -2,7 +2,7 @@ import { tenantIdType, type Analysis, type PolicyInfo, type PolicyIR, type Type,
 import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, emitExpr, Imports, pascal, pyString, pyValue, toSnake, type ValueContext } from "./support.ts";
-import { policyDoc, policyFilePlan, policyTestCase, policyTestDoc, POLICY_SAMPLE_NOW, type PolicyDep, type PolicyPlan } from "../policy-plan.ts";
+import { policyClass, policyDoc, policyFilePlan, policyTestCase, policyTestDoc, POLICY_SAMPLE_NOW, runnerName, translatorName, type PolicyPlan } from "../policy-plan.ts";
 import { policyArgExpr, type ResolvedPolicy } from "../shared.ts";
 
 /**
@@ -12,9 +12,6 @@ import { policyArgExpr, type ResolvedPolicy } from "../shared.ts";
  * - tests/generated/test_<context>_policies.py: each policy maps its event onto the use case input.
  */
 
-export const policyClass = (p: PolicyIR) => `${pascal(p.name)}Policy`;
-const runnerClass = (uc: UseCaseIR) => `${pascal(uc.name)}Runner`;
-const translatorProtocol = (upstream: string) => `${upstream}Translator`;
 
 /** Python reference to the consumed event class; upstream events are imported as a module alias (no name clashes). */
 function eventClass(L: Layout, info: PolicyInfo, imp: Imports): string {
@@ -26,13 +23,6 @@ function eventClass(L: Layout, info: PolicyInfo, imp: Imports): string {
   const mod = L.eventsOf(info.event.context);
   imp.from(mod.slice(0, mod.lastIndexOf(".")), `events as ${alias}`);
   return `${alias}.${info.event.name}`;
-}
-
-/** Constructor keyword and type of a policy handler's dependency. */
-function dep(r: PolicyPlan, d: PolicyDep): { name: string; type: string } {
-  if (d === "useCase") return { name: "use_case", type: runnerClass(r.useCase) };
-  if (d === "translator") return { name: "translator", type: translatorProtocol(r.info.event.context) };
-  return d === "clock" ? { name: "clock", type: "Clock" } : { name: "ids", type: "IdGenerator" };
 }
 
 /** `Command(a=event.x, b=self._clock.now())` built from the policy's args (inputs without an arg keep their default). */
@@ -57,7 +47,7 @@ export function policiesFile(L: Layout): PyFile | undefined {
   for (const { useCase: uc, tenant } of plan.runners) {
     imp.from(L.mod("commands"), uc.command);
     c.line().line();
-    c.line(`class ${runnerClass(uc)}(Protocol):`);
+    c.line(`class ${runnerName(uc)}(Protocol):`);
     if (tenant) {
       imp.from(L.securityModule, "TenantContext");
       c.indent(() => {
@@ -77,7 +67,7 @@ export function policiesFile(L: Layout): PyFile | undefined {
   // Anticorruption layers: one translator protocol per upstream context.
   for (const { context: up, policies: acl } of plan.upstreams) {
     c.line().line();
-    c.line(`class ${translatorProtocol(up)}(Protocol):`);
+    c.line(`class ${translatorName(up)}(Protocol):`);
     c.indent(() => {
       c.docstring(
         `Anticorruption layer from ${up} (upstream) into ${L.ca.ir.name}.\n\nReceives the upstream event and the command built from the model's args, and returns the command to run.\nImplement it in the extensions package (extensions/${L.ctxModule}/translators.py); the generator never overwrites it.`,
@@ -88,9 +78,9 @@ export function policiesFile(L: Layout): PyFile | undefined {
       }
     });
     c.line().line();
-    c.line(`class PassThrough${translatorProtocol(up)}:`);
+    c.line(`class PassThrough${translatorName(up)}:`);
     c.indent(() => {
-      c.docstring(`${translatorProtocol(up)} that keeps the command built from the model (used by the generated tests).`);
+      c.docstring(`${translatorName(up)} that keeps the command built from the model (used by the generated tests).`);
       for (const r of acl) {
         c.line();
         c.line(`def ${r.policy.name}(self, event: ${eventClass(L, r.info, imp)}, command: ${r.useCase.command}) -> ${r.useCase.command}:`);
@@ -102,12 +92,12 @@ export function policiesFile(L: Layout): PyFile | undefined {
   for (const r of all) {
     const p = r.policy;
     const ev = eventClass(L, r.info, imp);
-    const params = r.deps.map((d) => dep(r, d));
+    const params = r.deps.map((d) => ({ name: d.dep === "useCase" ? "use_case" : d.dep, type: d.type }));
     for (const d of params) if (d.type === "Clock" || d.type === "IdGenerator") imp.from(L.ports, d.type);
     c.line().line();
     c.line(`class ${policyClass(p)}:`);
     c.indent(() => {
-      c.docstring(policyDoc(r, r.acl ? `${translatorProtocol(r.info.event.context)}.${p.name}` : undefined));
+      c.docstring(policyDoc(r, r.acl ? `${translatorName(r.info.event.context)}.${p.name}` : undefined));
       c.line();
       imp.from("typing", "ClassVar");
       c.line(`event_type: ClassVar[type[${ev}]] = ${ev}`);
@@ -166,7 +156,7 @@ export function translatorScaffolds(L: Layout): PyFile | undefined {
   const imp = new ModuleImports("__scaffold__");
   const c = new Code();
   for (const { context: up, policies: acl } of upstreams) {
-    imp.from(L.policies, translatorProtocol(up));
+    imp.from(L.policies, translatorName(up));
     c.line().line();
     c.line(`class From${up}:`);
     c.indent(() => {
@@ -186,7 +176,7 @@ export function translatorScaffolds(L: Layout): PyFile | undefined {
   }
   c.line().line();
   c.line("# Static check that the classes satisfy the generated protocols (verified by mypy).");
-  for (const { context: up } of upstreams) c.line(`_conforms_${toSnake(up)}: ${translatorProtocol(up)} = From${up}()`);
+  for (const { context: up } of upstreams) c.line(`_conforms_${toSnake(up)}: ${translatorName(up)} = From${up}()`);
   const content = assemble(L.model, undefined, imp, c.toString(), { exports: false }).replace(
     /^# Generated by[^\n]*\n# Regenerate[^\n]*\n\n/,
     "# Created by DDD Presenter as a starting point. This file is yours to edit.\n\n",
@@ -289,8 +279,8 @@ export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefine
       kw.push(`ids=ids${suffix}`);
     }
     if (r.acl) {
-      imp.from(L.policies, `PassThrough${translatorProtocol(r.info.event.context)}`);
-      kw.push(`translator=PassThrough${translatorProtocol(r.info.event.context)}()`);
+      imp.from(L.policies, `PassThrough${translatorName(r.info.event.context)}`);
+      kw.push(`translator=PassThrough${translatorName(r.info.event.context)}()`);
     }
     imp.from(L.policies, policyClass(r.policy));
     lines.push(`policy${suffix} = ${policyClass(r.policy)}(${kw.join(", ")})`);

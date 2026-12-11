@@ -2,11 +2,19 @@
  * The policies of one context as data both targets render: which handler classes, runner and translator interfaces
  * exist, what each handler depends on, and what its generated test arranges and expects. Nothing here is target syntax.
  */
-import { DEFAULT_TENANT_IDS, eventIsTenantScoped, tenantIdType, type Analysis, type ContextAnalysis, type EventInfo, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { DEFAULT_TENANT_IDS, eventIsTenantScoped, pascal, tenantIdType, type Analysis, type PolicyIR, type ContextAnalysis, type EventInfo, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import { describeRelationship, policyArgExpr, resolvedPolicies, sampleValue, type ContextView, type ResolvedPolicy } from "./shared.ts";
 
-/** A constructor dependency of a policy handler. */
-export type PolicyDep = "useCase" | "clock" | "ids" | "translator";
+/** The class or interface names, the same in both targets. */
+export const policyClass = (p: PolicyIR) => `${pascal(p.name)}Policy`;
+export const runnerName = (uc: UseCaseIR) => `${pascal(uc.name)}Runner`;
+export const translatorName = (upstream: string) => `${upstream}Translator`;
+
+/** A constructor dependency of a policy handler and its type. */
+export interface PolicyDep {
+  readonly dep: "useCase" | "clock" | "ids" | "translator";
+  readonly type: string;
+}
 
 export interface PolicyPlan extends ResolvedPolicy {
   /** The event comes through an anticorruption layer: a translator rewrites the command. */
@@ -28,10 +36,10 @@ export interface PolicyFilePlan {
 export function policyFilePlan(L: ContextView & { scopeOf(uc: UseCaseIR): string }): PolicyFilePlan | undefined {
   const policies = resolvedPolicies(L).map((r): PolicyPlan => {
     const acl = r.info.crossContext && r.info.relationship?.pattern === "anticorruption_layer";
-    const deps: PolicyDep[] = ["useCase"];
-    if (r.info.usesClock) deps.push("clock");
-    if (r.info.usesIds) deps.push("ids");
-    if (acl) deps.push("translator");
+    const deps: PolicyDep[] = [{ dep: "useCase", type: runnerName(r.useCase) }];
+    if (r.info.usesClock) deps.push({ dep: "clock", type: "Clock" });
+    if (r.info.usesIds) deps.push({ dep: "ids", type: "IdGenerator" });
+    if (acl) deps.push({ dep: "translator", type: translatorName(r.info.event.context) });
     return { ...r, acl, tenant: L.scopeOf(r.useCase) === "tenant", deps };
   });
   if (!policies.length) return undefined;
