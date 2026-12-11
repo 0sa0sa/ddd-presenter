@@ -884,7 +884,7 @@ export function planToEdits(plan: BoardPlan, current: ModelIR): { ops: EditOp[];
             description: [a.item.text.trim(), ...ruleNotes].filter(Boolean).join("\n") || undefined,
             identity: "id",
             // With security declared, reading a new aggregate is limited to the first declared role until reviewed.
-            ...(current.security?.roles[0] ? { authorize: { roles: [current.security.roles[0]] } } : {}),
+            ...(current.security?.tenantRoles[0] ? { authorize: { roles: [current.security.tenantRoles[0].name] } } : {}),
             fields: [{ name: "id", type: "UUID" }],
             ...(factories.length ? { factories } : {}),
             ...(operations.length ? { operations } : {}),
@@ -989,7 +989,7 @@ export function planToEdits(plan: BoardPlan, current: ModelIR): { ops: EditOp[];
   }
   for (const rel of newRelationships) ops.push({ op: "add", path: ["relationships"], value: rel });
   if (current.security && ops.some((o) => o.op === "add" && (o.path.at(-1) === "use_cases" || o.path.at(-1) === "aggregates" || o.path.at(-1) === "contexts"))) {
-    summary.push(`security: 新しい Use case は authorize: internal（HTTP に出さない）、新しい集約は authorize: { roles: [${current.security.roles[0] ?? ""}] } で反映しました。誰に許すかを見直してください`);
+    summary.push(`security: 新しい Use case は authorize: internal（HTTP に出さない）、新しい集約は authorize: { roles: [${current.security.tenantRoles[0]?.name ?? ""}] } で反映しました。誰に許すかを見直してください`);
   }
   for (const [ctx, n] of policyCount) summary.push(`${ctx}: ポリシー ${n}`);
   if (newRelationships.length) summary.push(`コンテキストマップ: ${newRelationships.map((r) => `${r.upstream} → ${r.downstream}`).join(", ")}`);

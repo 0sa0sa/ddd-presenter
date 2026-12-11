@@ -1069,7 +1069,7 @@ function SettingsDialog({
           ))}
         </div>
         <label className="check">
-          <input type="checkbox" checked={!!model.generation.typescript.api} onChange={(e) => run(e.target.checked ? "HTTP API を生成する" : "HTTP API を生成しない", ops.api(e.target.checked))} />
+          <input type="checkbox" checked={!!model.generation.typescript?.api} onChange={(e) => run(e.target.checked ? "HTTP API を生成する" : "HTTP API を生成しない", ops.api(e.target.checked))} />
           HTTP API と TanStack Query のクライアント（generation.typescript.api、TypeScript のとき生成）
         </label>
       </fieldset>

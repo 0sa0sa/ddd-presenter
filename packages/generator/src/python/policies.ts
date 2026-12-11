@@ -1,4 +1,4 @@
-import { DEFAULT_TENANT_IDS, eventIsTenantScoped, type Analysis, type PolicyInfo, type PolicyIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { tenantIdType, DEFAULT_TENANT_IDS, eventIsTenantScoped, type Analysis, type PolicyInfo, type PolicyIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, emitExpr, Imports, pascal, pyString, pyValue, toSnake, type ValueContext } from "./support.ts";
@@ -322,9 +322,9 @@ export function policyTestFile(L: Layout, analysis: Analysis): PyFile | undefine
     const tenancy = L.model.security?.tenancy;
     if (tenancy && eventIsTenantScoped(L.model.security, up.ir, info.sources)) {
       imp.from(L.securityModule, "TenantId");
-      if (tenancy.type === "UUID") imp.from("uuid", "UUID");
-      const t = DEFAULT_TENANT_IDS[tenancy.type];
-      payload.unshift(`tenant_id=TenantId(${tenancy.type === "UUID" ? `UUID(${pyString(t)})` : pyString(t)})`);
+      if (tenantIdType(L.model.security!) === "UUID") imp.from("uuid", "UUID");
+      const t = DEFAULT_TENANT_IDS[tenantIdType(L.model.security!)];
+      payload.unshift(`tenant_id=TenantId(${tenantIdType(L.model.security!) === "UUID" ? `UUID(${pyString(t)})` : pyString(t)})`);
     }
     lines.push(`event${suffix} = ${ev}(${payload.join(", ")})`);
 

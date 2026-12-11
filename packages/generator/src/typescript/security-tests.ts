@@ -4,7 +4,7 @@
  * signed with the public key), the token bucket with a fake clock, the RateLimit headers, the client's typed errors
  * and the recommended retry policy.
  */
-import { DEFAULT_TENANT_IDS, generationFeatures, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
+import { roleNames, tenantIdType, DEFAULT_TENANT_IDS, generationFeatures, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
 import { contextKey } from "./api.ts";
 import { Code, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
@@ -56,7 +56,7 @@ export function rbacTestFile(Ls: TsLayout[]): TsFile | undefined {
   else imp.value(L.security, "NotAuthorized", "Unauthenticated");
   imp.value(L.contextTesting, "expectThrows");
   const tenancy = sec.tenancy;
-  const tenant = tenancy ? DEFAULT_TENANT_IDS[tenancy.type] : undefined;
+  const tenant = tenancy ? DEFAULT_TENANT_IDS[tenantIdType(sec)] : undefined;
   const as = (roles: string[], extra: Record<string, unknown> = {}) =>
     principalLiteral(L, { anonymous: false, id: sec.principal.idType === "UUID" ? "00000000-0000-4000-8000-000000000001" : "user-1", roles, claims: {}, ...(tenancy ? { tenant: tenant!, platformRoles: [] } : {}), ...extra }, imp);
   c.line();
@@ -121,7 +121,7 @@ export function rbacTestFile(Ls: TsLayout[]): TsFile | undefined {
         imp.value(L.security, "authorizeAcrossTenants");
         const [prole, pps] = pr;
         const p = pps[0]!;
-        const tenantRoles = sec.roles;
+        const tenantRoles = roleNames(sec);
         c.line();
         c.doc(`Across tenants only platform roles count: ${prole} may act with ${p}; every tenant role together may not; in a tenant, the platform role does not count.`);
         c.block('test("platform roles act across tenants only", () =>', () => {
@@ -216,7 +216,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
   c.block("function base64url(value: unknown): string", () => {
     c.line('return btoa(JSON.stringify(value)).replace(/=+$/, "").replace(/\\+/g, "-").replace(/\\//g, "_");');
   });
-  const roles = sec.roles.slice(0, 2);
+  const roles = roleNames(sec).slice(0, 2);
   const claims = sec.principal.claims.map((cl) => ({ cl, v: sampleClaim(cl.type) }));
   c.line();
   c.block('describe("bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725)", () =>', () => {
@@ -225,7 +225,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
     const platform = sec.platformRoles.map((d) => d.name).slice(0, 1);
     c.block('test("a valid token becomes the principal", async () =>', () => {
       const payload = [
-        ...(tenancy ? [`${key(tenancy.claim)}: ${tsString(DEFAULT_TENANT_IDS[tenancy.type])}`] : []),
+        ...(tenancy ? [`${key(tenancy.claim)}: ${tsString(DEFAULT_TENANT_IDS[tenantIdType(sec)])}`] : []),
         `${key(auth.rolesClaim)}: [${[...roles, "not_a_declared_role"].map(tsString).join(", ")}]`,
         ...(platform.length ? [`${key(tenancy!.platformRolesClaim)}: [${platform.map(tsString).join(", ")}]`] : []),
         ...claims.map(({ cl, v }) => `${key(cl.claim ?? cl.name)}: ${literal(v)}`),
@@ -233,7 +233,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
       const one = `const valid = await token({ ${payload.join(", ")} });`;
       if (one.length + 4 <= 100) c.line(one);
       else c.open("const valid = await token({", () => payload.forEach((p) => c.line(`${p},`)), "});");
-      const expected = principalLiteral(L, { anonymous: false, id: sub, roles, claims: Object.fromEntries(claims.map(({ cl, v }) => [cl.name, v])), ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenancy.type], platformRoles: platform } : {}) }, imp);
+      const expected = principalLiteral(L, { anonymous: false, id: sub, roles, claims: Object.fromEntries(claims.map(({ cl, v }) => [cl.name, v])), ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenantIdType(sec)], platformRoles: platform } : {}) }, imp);
       c.line(`expect(await authenticate(request(valid))).toEqual(${expected});`);
     }, ");");
     if (tenancy) {

@@ -773,7 +773,7 @@ class ContextValidator {
       if (this.security && (SECURITY_TYPE_NAMES as readonly string[]).includes(name)) {
         this.bag.error("reserved-name", `"${name}" is defined by the generated security code`, path, { element: this.el(name), hint: `Rename the ${kind}` });
       }
-      if ((this.security?.tenancy || this.security?.roleDefs) && (RBAC_TYPE_NAMES as readonly string[]).includes(name)) {
+      if ((this.security?.tenancy || this.security?.rolesForm === "map") && (RBAC_TYPE_NAMES as readonly string[]).includes(name)) {
         this.bag.error("reserved-name", `"${name}" is defined by the generated security code (permissions / tenancy)`, path, { element: this.el(name), hint: `Rename the ${kind}` });
       }
       if (RESERVED_TYPES.has(name)) {
@@ -1016,7 +1016,7 @@ class ContextValidator {
       this.checkSnake(inv.name, "Invariant name", [...inv.path, "name"], iel);
       if (fields.has(inv.name)) this.bag.error("duplicate-name", `Invariant "${inv.name}" has the same name as a field`, [...inv.path, "name"], { element: iel });
       this.checkErrorRef(inv.error, [...inv.path, "error"], iel);
-      if (owner !== "aggregate" && inv.checkOn.length > 0 && !inv.checkOn.includes("construct")) {
+      if (owner !== "aggregate" && !inv.checkOn.includes("construct")) {
         this.bag.error("never-checked", `Invariant ${inv.name} is never checked: the generated code runs ${owner === "entity" ? "an entity's" : "a value object's"} invariants only when it is built`, [...inv.path, "check_on"], {
           element: iel,
           hint: "Add construct to check_on, or leave check_on out",
@@ -1369,7 +1369,7 @@ class ContextValidator {
       if (this.security && x.name === "has_role") {
         this.bag.error("reserved-name", '"has_role" is the built-in role check of authorization rules', [...x.path, "name"], { element: el });
       }
-      if ((this.security?.roleDefs || this.security?.tenancy) && x.name === "has_permission") {
+      if ((this.security?.rolesForm === "map" || this.security?.tenancy) && x.name === "has_permission") {
         this.bag.error("reserved-name", '"has_permission" is the built-in permission check of authorization rules', [...x.path, "name"], { element: el });
       }
       this.params(x.parameters, el);

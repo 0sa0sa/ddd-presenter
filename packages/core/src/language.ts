@@ -9,7 +9,7 @@ import type { QueryIR } from "./ir.ts";
 import { nonOptional, PRIMITIVES, resolveType, typeToString, type Type } from "./types.ts";
 import { analyzeModel, parseEventRef, type Analysis } from "./validate.ts";
 import type { Path } from "./diagnostics.ts";
-import { allPermissions } from "./security.ts";
+import { roleNames, allPermissions } from "./security.ts";
 import { wordAt } from "./split/language.ts";
 import type { Indexed } from "./symbol-service.ts";
 import type { SymbolDecl } from "./symbols.ts";
@@ -965,7 +965,7 @@ function valueCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
       { label: "off", kind: "value" as const, detail: "生成しない（アプリのロールを BYPASSRLS なしにできないマネージド DB など）", sortRank: 1 },
     ];
   if (c === "security:tenancy" && key === "isolation") return [{ label: "row", kind: "value" as const, detail: "共有スキーマ + tenant_id 列 + PostgreSQL の行レベルセキュリティ", sortRank: 0 }];
-  if (c === "roleDef" && key === "inherits") return (s.model?.security?.roles ?? []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" }));
+  if (c === "roleDef" && key === "inherits") return (s.model?.security ? roleNames(s.model.security) : []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" }));
   if ((c === "authorize" || c === "queryAuthorize") && key === "permissions" && s.model?.security)
     return allPermissions(s.model.security).map((p) => ({ label: p, kind: "value" as const, detail: "権限" }));
   if (c === "authorize" && key === "cross_tenant") return [{ label: "true", kind: "value" as const, detail: "入力の tenant_id のテナントで動く（プラットフォームのロールだけ）", sortRank: 0 }];
@@ -992,7 +992,7 @@ function valueCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
   }
   if (((c === "authorize" || c === "queryAuthorize") && key === "roles") || (c === "given:principal" && key === "roles"))
     return [
-      ...(s.model?.security?.roles ?? []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" })),
+      ...(s.model?.security ? roleNames(s.model.security) : []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" })),
       ...(c === "given:principal" ? [] : (s.model?.security?.platformRoles ?? []).map((r) => ({ label: r.name, kind: "value" as const, detail: "プラットフォームのロール" }))),
     ];
   if (c === "authorize" && key === "allow_if" && s.model?.security) {
@@ -1001,8 +1001,8 @@ function valueCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
       { label: "principal.id", kind: "variable", detail: sec.principal.idType, sortRank: 0 },
       { label: "principal.roles", kind: "variable", detail: "List[String]", sortRank: 0 },
       ...sec.principal.claims.map((cl) => ({ label: `principal.${cl.name}`, kind: "variable" as const, detail: cl.required ? cl.type : `Optional[${cl.type}]`, sortRank: 0 })),
-      ...sec.roles.map((r) => ({ label: `has_role(principal, ${r})`, kind: "function" as const, detail: "Boolean", sortRank: 1 })),
-      ...(sec.roleDefs || sec.platformRoles.length ? allPermissions(sec).map((p) => ({ label: `has_permission(principal, "${p}")`, kind: "function" as const, detail: "Boolean", sortRank: 1 })) : []),
+      ...roleNames(sec).map((r) => ({ label: `has_role(principal, ${r})`, kind: "function" as const, detail: "Boolean", sortRank: 1 })),
+      ...(sec.rolesForm === "map" || sec.platformRoles.length ? allPermissions(sec).map((p) => ({ label: `has_permission(principal, "${p}")`, kind: "function" as const, detail: "Boolean", sortRank: 1 })) : []),
     ];
 
     return [...principal, ...expressionCompletions(s, scope, pos)];

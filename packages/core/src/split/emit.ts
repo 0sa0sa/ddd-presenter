@@ -3,11 +3,12 @@
  * (the round-trip tests check it for every sample model), keeps YAML comments (scenario and settings files keep
  * them in place, the other files carry them as plain comments), and ships the option definitions it uses.
  */
+import { tenantIdType } from "../security.ts";
 import { Document, isMap, isNode, isScalar, isSeq, parseDocument, type Node } from "yaml";
 import type { Diagnostic, Path } from "../diagnostics.ts";
 import type { AggregateIR, AuthorizeIR, ContextIR, EventEmissionIR, FieldIR, InvariantIR, ModelIR, ParameterIR, RateLimitIR, StepIR, UseCaseIR } from "../ir.ts";
 import { parseModel } from "../parse.ts";
-import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, fieldNumbers, principalAuthorize, RELEVANCE, type QueryIR } from "../ir.ts";
+import { DEFAULT_CHECK_ON, DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, fieldNumbers, principalAuthorize, RELEVANCE, type QueryIR } from "../ir.ts";
 import { parseTypeExpr, typeToString, type Type } from "../types.ts";
 import { analyzeModel, pascal, toSnake } from "../validate.ts";
 import { MANIFEST_FILE } from "./assemble.ts";
@@ -421,7 +422,7 @@ function writeProto(model: ModelIR, ctx: ContextIR, ci: number, doc: Document, a
       if (principalAuthorize(u.authorize)?.crossTenant && model.security?.tenancy) {
         // Implicit input of a cross-tenant use case (not a model field): the tenant it acts in.
         mw.line("// The tenant the use case acts in (cross_tenant; not a field of the model).");
-        mw.line(`string tenant_id = 1${model.security.tenancy.type === "UUID" ? " [(ddd.v1.type) = UUID]" : ""};`);
+        mw.line(`string tenant_id = 1${tenantIdType(model.security) === "UUID" ? " [(ddd.v1.type) = UUID]" : ""};`);
         first = 2;
       }
       writeFields(mw, u.input, scope, doc, first);
@@ -509,7 +510,6 @@ function writeResult(w: Writer, t: Type, scope: ProtoScope): void {
 // .domain
 // ---------------------------------------------------------------------------
 
-const DEFAULT_CHECK = ["construct", "transition"];
 
 /** A parameter list; one parameter per line, each under its description, when any parameter has one. */
 function paramsText(ps: ParameterIR[], w: Writer): string {
@@ -527,7 +527,7 @@ function paramsText(ps: ParameterIR[], w: Writer): string {
 function writeInvariant(w: Writer, inv: InvariantIR, doc: Document): void {
   w.comments(yamlComment(doc, inv.path));
   w.doc(inv.description);
-  const on = inv.checkOn.join(",") === DEFAULT_CHECK.join(",") ? "" : ` on ${inv.checkOn.join(", ")}`;
+  const on = inv.checkOn.join(",") === DEFAULT_CHECK_ON.join(",") ? "" : ` on ${inv.checkOn.join(", ")}`;
   w.line(`invariant ${inv.name}: ${oneLine(inv.expression)} else ${inv.error}${on}`);
 }
 

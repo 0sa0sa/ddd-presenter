@@ -3,7 +3,7 @@
  * (valid, expired, wrong issuer / audience, forged, `alg: none`, an HMAC token signed with the public key), the
  * authorization checks, the token bucket with a fake clock and the RateLimit headers.
  */
-import { DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, usesPermissions, type ModelIR, type ResolvedPrincipal } from "@ddd/core";
+import { roleNames, tenantIdType, DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, usesPermissions, type ModelIR, type ResolvedPrincipal } from "@ddd/core";
 
 import type { PyFile } from "./domain.ts";
 import { assemble, type Layout } from "./layout.ts";
@@ -98,7 +98,7 @@ export function securityTestFile(model: ModelIR, Ls: Layout[]): PyFile | undefin
       c.docstring("base64url of a JSON value (for hand-made tokens).");
       c.line('return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()');
     });
-    const roles = sec.roles.slice(0, 2);
+    const roles = roleNames(sec).slice(0, 2);
     const claims = sec.principal.claims.map((cl) => ({ cl, v: sampleClaim(cl.type) }));
     c.line().line();
     const tenancy = sec.tenancy;
@@ -107,7 +107,7 @@ export function securityTestFile(model: ModelIR, Ls: Layout[]): PyFile | undefin
     c.indent(() => {
       c.docstring(`\`sub\` is the id, ${tenancy ? `\`${tenancy.claim}\` the active tenant, ` : ""}\`${auth.rolesClaim}\` the roles (undeclared roles are dropped), the declared claims their values.`);
       const payload = [
-        ...(tenancy ? [`${pyString(tenancy.claim)}: ${pyString(DEFAULT_TENANT_IDS[tenancy.type])}`] : []),
+        ...(tenancy ? [`${pyString(tenancy.claim)}: ${pyString(DEFAULT_TENANT_IDS[tenantIdType(sec)])}`] : []),
         `${pyString(auth.rolesClaim)}: [${[...roles, "not_a_declared_role"].map(pyString).join(", ")}]`,
         ...(platform.length ? [`${pyString(tenancy!.platformRolesClaim)}: [${platform.map(pyString).join(", ")}]`] : []),
         ...claims.map(({ cl, v }) => `${pyString(cl.claim ?? cl.name)}: ${jsonLiteral(v)}`),
@@ -123,7 +123,7 @@ export function securityTestFile(model: ModelIR, Ls: Layout[]): PyFile | undefin
         });
         c.line(")");
       }
-      const expected = principalPy(L, { anonymous: false, id: sub, roles, claims: Object.fromEntries(claims.map(({ cl, v }) => [cl.name, v])), ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenancy.type], platformRoles: platform } : {}) }, imp);
+      const expected = principalPy(L, { anonymous: false, id: sub, roles, claims: Object.fromEntries(claims.map(({ cl, v }) => [cl.name, v])), ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenantIdType(sec)], platformRoles: platform } : {}) }, imp);
       if (tenancy) {
         c.line(`expected = ${expected}`);
         c.line('assert AUTHENTICATOR.authenticate(f"Bearer {token}") == expected');
@@ -234,8 +234,8 @@ export function securityTestFile(model: ModelIR, Ls: Layout[]): PyFile | undefin
   }
   // Authorization checks
   imp.from(secMod, "NotAuthorized", "Unauthenticated", "allow_if", "authorize");
-  const role = sec.roles[0]!;
-  const other = sec.roles.find((r) => r !== role);
+  const role = roleNames(sec)[0]!;
+  const other = roleNames(sec).find((r) => r !== role);
   c.line().line();
   c.line("def test_authorize_needs_a_principal_with_one_of_the_roles() -> None:");
   c.indent(() => {
@@ -266,7 +266,7 @@ function rbacTests(model: ModelIR, L: Layout, c: Code, imp: Imports): void {
   const perms = rolePermissions(sec, "tenant");
   const id = sec.principal.idType === "UUID" ? "00000000-0000-4000-8000-000000000001" : "user-1";
   const as = (roles: string[], extra: Partial<ResolvedPrincipal> = {}) =>
-    principalPy(L, { anonymous: false, id, roles, claims: {}, ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenancy.type], platformRoles: [] } : {}), ...extra }, imp);
+    principalPy(L, { anonymous: false, id, roles, claims: {}, ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenantIdType(sec)], platformRoles: [] } : {}), ...extra }, imp);
   imp.from(secMod, "NotAuthorized", "Unauthenticated", "allow_if", "ROLE_INCLUDES", "ROLE_PERMISSIONS", "has_role", "has_permission");
   imp.from("types", "MappingProxyType");
   c.line().line();
@@ -344,7 +344,7 @@ function rbacTests(model: ModelIR, L: Layout, c: Code, imp: Imports): void {
       c.line(`operator = ${as([], { platformRoles: [prole], tenant: null })}`);
       c.line(`acting = authorize_across_tenants(operator, "action", permissions=(${pyString(p)},))`);
       c.line("assert acting is operator");
-      c.line(`tenant_only = ${as(sec.roles)}`);
+      c.line(`tenant_only = ${as(roleNames(sec))}`);
       c.line("with pytest.raises(NotAuthorized):");
       c.indent(() => c.line(`authorize_across_tenants(tenant_only, "action", permissions=(${pyString(p)},))`));
       c.line(`platform_only = ${as([], { platformRoles: [prole] })}`);

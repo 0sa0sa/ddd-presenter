@@ -1,4 +1,4 @@
-import { architectureMarkdown, deriveArchitecture, generationFeatures, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
+import { typescriptSettings, architectureMarkdown, deriveArchitecture, generationFeatures, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
 import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "../output.ts";
 import { apiContexts, apiQueriesFile, clientFile, contextContractFile, contractFile, queriesFile, serverFile } from "./api.ts";
 import { apiTestFile } from "./api-tests.ts";
@@ -293,7 +293,7 @@ function extensionsScaffold(L: TsLayout): { path: string; content: string } {
 }
 
 function packageJson(model: ModelIR): string {
-  const bun = model.generation.typescript.testRunner === "bun";
+  const bun = typescriptSettings(model.generation).testRunner === "bun";
   const { httpApi, jwt } = generationFeatures(model, "typescript");
   const api = !!httpApi;
   const name = model.project.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "") || "domain";
@@ -343,7 +343,7 @@ function tsconfigJson(model: ModelIR): string {
       erasableSyntaxOnly: true,
       skipLibCheck: true,
       noEmit: true,
-      types: [model.generation.typescript.testRunner === "bun" ? "bun" : "node"],
+      types: [typescriptSettings(model.generation).testRunner === "bun" ? "bun" : "node"],
     },
     include: [...new Set(dirs)],
   };

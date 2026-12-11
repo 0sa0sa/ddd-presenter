@@ -50,7 +50,7 @@ import {
   type QuerySearchIR,
   type SearchMode,
 } from "./ir.ts";
-import { AGGREGATE_TENANCIES, API_CLIENTS, AUTH_SCHEMES, GENERATION_TARGETS, TENANT_ID_TYPES, TENANT_ISOLATIONS, RATE_LIMIT_KEYS, RATE_LIMIT_UNITS, type ApiSettings, RELATIONSHIP_PATTERNS, SCHEMA_VERSION, SUBDOMAIN_KINDS, TEST_RUNNERS, type SubdomainKind } from "./ir.ts";
+import { AGGREGATE_TENANCIES, API_CLIENTS, AUTH_SCHEMES, DEFAULT_CHECK_ON, GENERATION_TARGETS, TENANT_ID_TYPES, TENANT_ISOLATIONS, RATE_LIMIT_KEYS, RATE_LIMIT_UNITS, type ApiSettings, RELATIONSHIP_PATTERNS, SCHEMA_VERSION, SUBDOMAIN_KINDS, TEST_RUNNERS, type SubdomainKind } from "./ir.ts";
 
 export interface ParseResult {
   model?: ModelIR;
@@ -282,16 +282,18 @@ function readInvariants(r: Reader, o: Obj, path: Path): InvariantIR[] {
     const expression = r.expr(io, "expression", p, true, false);
     const error = r.str(io, "error", p, true);
     if (!name || !expression || !error) return [];
-    const checkOnRaw = io.check_on === undefined ? ["construct", "transition"] : r.strList(io, "check_on", p);
+    const checkOnRaw = io.check_on === undefined ? DEFAULT_CHECK_ON : r.strList(io, "check_on", p);
     if (Array.isArray(io.check_on) && io.check_on.length === 0) r.bag.error("invalid-value", "check_on must list at least one timing", [...p, "check_on"]);
-    const checkOn: CheckTiming[] = [];
+    const timings: CheckTiming[] = [];
     checkOnRaw.forEach((t, i) => {
       if (t === "construct" || t === "transition") {
-        if (!checkOn.includes(t)) checkOn.push(t);
+        if (!timings.includes(t)) timings.push(t);
       } else {
         r.bag.error("invalid-value", `check_on must be "construct" or "transition", got "${t}"`, [...p, "check_on", i]);
       }
     });
+    // No valid timing is an error above; the invariant keeps the default so that it is still checked as a rule.
+    const checkOn: InvariantIR["checkOn"] = timings.length ? (timings as InvariantIR["checkOn"]) : [...DEFAULT_CHECK_ON];
     return [{ name, description: r.str(io, "description", p, false), expression, error, checkOn, path: p }];
   });
 }
@@ -881,14 +883,10 @@ function readSecurity(r: Reader, value: unknown): SecurityIR | undefined {
     }
   }
   // roles: the list form (flat roles, exactly as before permissions existed) or the map form (inheritance, permissions).
-  let roles: string[];
-  let roleDefs: RoleDefIR[] | undefined;
-  if (isObj(o.roles)) {
-    roleDefs = readRoleDefs(r, o.roles, [...path, "roles"], "role");
-    roles = roleDefs.map((d) => d.name);
-  } else {
-    roles = r.strList(o, "roles", path);
-  }
+  const rolesForm = isObj(o.roles) ? "map" : "list";
+  const tenantRoles: RoleDefIR[] = isObj(o.roles)
+    ? readRoleDefs(r, o.roles, [...path, "roles"], "role")
+    : r.strList(o, "roles", path).map((name, i) => ({ name, inherits: [], permissions: [], path: [...path, "roles", i] }));
   let platformRoles: RoleDefIR[] = [];
   if (o.platform_roles !== undefined && o.platform_roles !== null) {
     const pr = r.obj(o.platform_roles, [...path, "platform_roles"], "security.platform_roles");
@@ -910,21 +908,18 @@ function readSecurity(r: Reader, value: unknown): SecurityIR | undefined {
       if (declared !== undefined && !(TENANT_ID_TYPES as readonly string[]).includes(declared)) {
         r.bag.error("invalid-value", `tenancy.type must be String or UUID, got "${declared}"`, [...tpath, "type"], { hint: "The tenant id is compared with the tenant_id column; use UUID when your identity provider issues UUID organization ids" });
       }
-      // Without `type`, a principal claim read from the same JWT claim decides it (else String).
-      const fromClaim = claims.find((c) => (c.claim ?? c.name) === claim)?.type;
-      const type = declared === "UUID" || declared === "String" ? declared : fromClaim === "UUID" ? "UUID" : "String";
       const isolation = r.str(to, "isolation", tpath, false) ?? "row";
       if (!(TENANT_ISOLATIONS as readonly string[]).includes(isolation)) {
         r.bag.error("invalid-value", `Unknown tenant isolation "${isolation}"`, [...tpath, "isolation"], {
           hint: "Only row is supported (shared tables with a tenant_id column and PostgreSQL row level security); schema- or database-per-tenant is not generated",
         });
       }
-      tenancy = { claim, type, isolation: "row", rls: rlsValue !== "off", platformRolesClaim: r.str(to, "platform_roles_claim", tpath, false) ?? "platform_roles", path: tpath };
+      tenancy = { claim, ...(declared === "UUID" || declared === "String" ? { declaredType: declared } : {}), isolation: "row", rls: rlsValue !== "off", platformRolesClaim: r.str(to, "platform_roles_claim", tpath, false) ?? "platform_roles", path: tpath };
     }
   }
   return {
-    roles,
-    ...(roleDefs ? { roleDefs } : {}),
+    tenantRoles,
+    rolesForm,
     platformRoles,
     ...(tenancy ? { tenancy } : {}),
     principal: { idType: idType === "UUID" ? "UUID" : "String", claims, path: ppath },
@@ -1248,8 +1243,9 @@ export function readModelData(data: unknown, bag: DiagnosticBag): ModelIR | unde
         package: r.str(gen, "package", ["generation"], false) ?? defaultPackage,
         srcDir: r.str(gen, "src_dir", ["generation"], false) ?? "src",
         testsDir: r.str(gen, "tests_dir", ["generation"], false) ?? "tests",
-        target: target === "typescript" ? "typescript" : "python",
-        typescript: { testRunner: testRunner === "bun" ? "bun" : "vitest", ...(api ? { api } : {}) },
+        ...(target === "typescript" || gen.typescript !== undefined
+          ? { target: target === "typescript" ? "typescript" : "python", typescript: { testRunner: testRunner === "bun" ? "bun" : "vitest", ...(api ? { api } : {}) } }
+          : { target: "python" }),
         ...(py ? { python: { connect: r.bool(py, "connect", ["generation", "python"], false), basePath: pyBase } } : {}),
         ...(r.bool(gen, "property_tests", ["generation"], false) ? { propertyTests: true } : {}),
       },

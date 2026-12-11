@@ -3,7 +3,7 @@
  * (model-independent: protobuf JSON and wire format, the WSGI application) and `generated/connect.py` (the
  * procedures of the model's contract over its use cases and queries), plus `tests/generated/test_connect.py`.
  */
-import { DEFAULT_TENANT_IDS, pascal, toSnake, type ModelIR } from "@ddd/core";
+import { tenantIdType, DEFAULT_TENANT_IDS, pascal, toSnake, type ModelIR } from "@ddd/core";
 import type { CField, ServicePlan, CType } from "../service-plan.ts";
 import { assemble, header, ModuleImports } from "./layout.ts";
 import type { PyFile } from "./domain.ts";
@@ -308,9 +308,9 @@ export function pyConnectTestFile(model: ModelIR, plan: ServicePlan): PyFile {
     let tenant = "";
     if (sec.tenancy) {
       imp.from(secMod, "TenantId");
-      const id = DEFAULT_TENANT_IDS[sec.tenancy.type];
-      if (sec.tenancy.type === "UUID") imp.from("uuid", "UUID");
-      tenant = `, tenant_id=TenantId(${sec.tenancy.type === "UUID" ? `UUID(${pyString(id)})` : pyString(id)})`;
+      const id = DEFAULT_TENANT_IDS[tenantIdType(sec)];
+      if (tenantIdType(sec) === "UUID") imp.from("uuid", "UUID");
+      tenant = `, tenant_id=TenantId(${tenantIdType(sec) === "UUID" ? `UUID(${pyString(id)})` : pyString(id)})`;
     }
     const callerId = sec.principal.idType === "UUID" ? (imp.from("uuid", "UUID"), 'UUID("00000000-0000-4000-8000-00000000c411")') : '"caller"';
     c.line(`CALLER = Principal.model_construct(id=${callerId}${tenant}, roles=())`);

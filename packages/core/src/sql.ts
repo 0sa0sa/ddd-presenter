@@ -4,7 +4,7 @@
  */
 import { PG_TRGM_DEFAULT_THRESHOLD, RELEVANCE, TENANT_FIELD, type AggregateIR, type ContextIR, type FieldIR, type QueryFilterIR, type QueryIR, type QuerySearchIR, type SearchMode, type SecurityIR } from "./ir.ts";
 import { toSnake } from "./names.ts";
-import { isTenantScoped } from "./security.ts";
+import { tenantIdType, isTenantScoped } from "./security.ts";
 import { resolveType, T, type Type } from "./types.ts";
 
 /** PostgreSQL column types the mapping uses. */
@@ -91,7 +91,7 @@ export function tableOf(ctx: ContextIR, fieldTypes: Map<string, Map<string, Type
   };
   for (const [f, t] of fieldTypes.get(aggregate.name) ?? new Map<string, Type>()) visit([f], t, false);
   const identity = columns.find((c) => c.path.length === 1 && c.path[0] === aggregate.identity) ?? { name: aggregate.identity, path: [aggregate.identity], type: T.UUID, nullable: false, sql: "uuid" as const };
-  const tenant = security?.tenancy && isTenantScoped(security, aggregate) ? { tenant: tenantColumn(security.tenancy.type) } : {};
+  const tenant = security?.tenancy && isTenantScoped(security, aggregate) ? { tenant: tenantColumn(tenantIdType(security)) } : {};
   return { schema: toSnake(ctx.name), name: toSnake(aggregate.name), aggregate: aggregate.name, identity, columns, ...tenant };
 }
 

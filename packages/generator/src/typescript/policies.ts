@@ -1,4 +1,4 @@
-import { DEFAULT_TENANT_IDS, type Analysis, type PolicyInfo, type PolicyIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { tenantIdType, DEFAULT_TENANT_IDS, type Analysis, type PolicyInfo, type PolicyIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 
 import { assemble, Code, SCAFFOLD_HEADER, TsImports, tsString } from "./code.ts";
 import { entry, eventType, file, type TsFile } from "./domain.ts";
@@ -326,7 +326,7 @@ export function policyTestFile(L: TsLayout, analysis: Analysis): TsFile | undefi
     const payload = info.fields.map((f) => `${prop(f.name)}: ${sampleLiteral(sample[f.name], f.type, U, imp)}`);
     if (U.eventHasTenant(r.info.event.name)) {
       imp.value(L.security, "tenantId");
-      payload.unshift(`tenantId: tenantId(${tsString(DEFAULT_TENANT_IDS[L.model.security!.tenancy!.type])})`);
+      payload.unshift(`tenantId: tenantId(${tsString(DEFAULT_TENANT_IDS[tenantIdType(L.model.security!)])})`);
     }
     lines.push(`const event${suffix}: ${ev} = { type: ${ev}.type${payload.length ? `, ${payload.join(", ")}` : ""} };`);
 

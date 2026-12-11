@@ -4,6 +4,8 @@
  * JSON-like scenario values and resolved principals.
  */
 import {
+  roleNames,
+  tenantIdType,
   DEFAULT_TENANT_IDS,
   isTenantScoped,
   makePrincipal,
@@ -138,7 +140,7 @@ function queryPaging(L: ContextView, plan: QueryPlan, sample: QueryScenarioIR, p
     sample,
     call: { given: sample.given.aggregates, params, principal },
     change,
-    otherTenant: plan.table.tenant ? { ...scenarioPrincipal(sec!, plan.query, sample), tenant: OTHER_TENANT_IDS[sec!.tenancy!.type] } : undefined,
+    otherTenant: plan.table.tenant ? { ...scenarioPrincipal(sec!, plan.query, sample), tenant: OTHER_TENANT_IDS[tenantIdType(sec!)] } : undefined,
     otherPrincipal:
       p &&
       makePrincipal(sec!, { id: otherPrincipalId(sec!, p.id), roles: p.roles, claims: p.claims, ...(p.tenant !== undefined ? { tenant: p.tenant } : {}), ...(p.platformRoles ? { platformRoles: p.platformRoles } : {}) }),
@@ -186,8 +188,8 @@ export function useCaseRefusals(L: ContextView, uc: UseCaseIR): UseCaseRefusal[]
     // Every tenant role, in the caller's own tenant: tenant roles never act across tenants.
     out.push({
       kind: "tenant-roles-across-tenants",
-      doc: `A principal holding every tenant role (${sec.roles.join(", ")}) but no platform role cannot run cross-tenant ${uc.name}: NotAuthorized before the access is recorded or anything is loaded.`,
-      principal: makePrincipal(sec, { roles: [...sec.roles], claims: {} }),
+      doc: `A principal holding every tenant role (${roleNames(sec).join(", ")}) but no platform role cannot run cross-tenant ${uc.name}: NotAuthorized before the access is recorded or anything is loaded.`,
+      principal: makePrincipal(sec, { roles: [...roleNames(sec)], claims: {} }),
       error: "NotAuthorized",
       details: required,
     });
@@ -233,7 +235,7 @@ export function otherTenantCase(L: ContextView, uc: UseCaseIR): OtherTenantCase 
   if (first?.kind !== "load" || !isTenantScoped(sec, L.ca.ir.aggregates.find((a) => a.name === first.aggregate)!)) return undefined;
   const scenario = uc.scenarios.find((s) => !s.then.raises && s.given.aggregates.some((a) => a.type === first.aggregate) && !s.given.principal?.anonymous && s.given.principal?.tenant === undefined);
   if (!scenario) return undefined;
-  return { scenario, aggregate: first.aggregate, error: first.notFound ?? "AggregateNotFound", principal: { ...scenarioPrincipal(sec, uc, scenario), tenant: OTHER_TENANT_IDS[sec.tenancy.type] } };
+  return { scenario, aggregate: first.aggregate, error: first.notFound ?? "AggregateNotFound", principal: { ...scenarioPrincipal(sec, uc, scenario), tenant: OTHER_TENANT_IDS[tenantIdType(sec)] } };
 }
 
 /** The tenant a use case scenario's data lives in: the target tenant of a cross-tenant use case, else the default. */
@@ -241,7 +243,7 @@ export function scenarioTenant(L: ContextView, uc: UseCaseIR, sc: UseCaseScenari
   const tenancy = L.model.security?.tenancy;
   if (!tenancy) return undefined;
   const target = sc.when.input[TENANT_FIELD];
-  return principalAuthorize(uc.authorize)?.crossTenant && target !== undefined && target !== null ? String(target) : DEFAULT_TENANT_IDS[tenancy.type];
+  return principalAuthorize(uc.authorize)?.crossTenant && target !== undefined && target !== null ? String(target) : DEFAULT_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 
 // ---------------------------------------------------------------------------
