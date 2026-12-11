@@ -51,3 +51,7 @@ contexts:
             emits:
               - name: Scored
                 fields: [{ name: score, value: "Score(points=count + 1)" }]
+          - name: announce
+            emits:
+              - name: Announced
+                fields: [{ name: next, value: count + 1 }, { name: count }]

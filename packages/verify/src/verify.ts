@@ -36,7 +36,7 @@ import {
   type TExpr,
   type Type,
 } from "@ddd/core";
-import { Encoder, hasConstraints, PARAM, Unsupported, unwrap, type Check, type V, type ZBool } from "./encode.ts";
+import { Encoder, PARAM, Unsupported, unwrap, type Check, type V, type ZBool } from "./encode.ts";
 import { Session, Smt, standaloneScript, z3Version, type T } from "./smt.ts";
 
 export interface VerifyOptions {
@@ -257,7 +257,7 @@ class AggregateVerifier {
     const out: Check[] = [];
     for (const c of plan.state) {
       if (c.phase === "field-constraint") {
-        if ((changed && !changed.has(c.field.name)) || !hasConstraints(c.field.constraints)) continue;
+        if (changed && !changed.has(c.field.name)) continue;
         out.push({ source: c.source, ok: enc.constraint(c.field.constraints, post.fields.get(c.field.name)!), when: z.Bool.val(true) });
         continue;
       }
@@ -269,8 +269,8 @@ class AggregateVerifier {
   }
 
   /**
-   * Checks of building the events' payloads (`Money(amount=..., ...)` in an emitted field, a division): they run after
-   * the new state is checked, for the events whose `when` holds.
+   * Checks of building the events' payloads (`Money(amount=..., ...)` in an emitted field, a division, the range of a
+   * computed Integer): they run after the new state is checked, for the events whose `when` holds.
    */
   private eventChecks(enc: Encoder, plan: OperationPlan, post: Rec, params: Map<string, V>): Check[] {
     const out: Check[] = [];
@@ -281,8 +281,9 @@ class AggregateVerifier {
       for (const fd of ev.fields) {
         if (!fd.value) continue;
         enc.checks = [];
-        enc.evalIn(fd.value, post, params, when);
+        const v = enc.evalIn(fd.value, post, params, when);
         out.push(...enc.checks);
+        if (fd.range) out.push({ source: fd.range, ok: enc.inRange(v), when });
       }
     }
     enc.checks = [];

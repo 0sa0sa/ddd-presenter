@@ -260,7 +260,20 @@ function constraintProp(c: Constraints, value: string, t: Type): string | undefi
     return inner ? `(∀ x, ${value} = some x → ${inner})` : undefined;
   }
   const parts = (Object.keys(c) as (keyof Constraints)[]).filter((k) => c[k] !== undefined).map((k) => constraintKind(k, c, value, base(t)));
+  const range = rangeProp(value, t);
+  if (range) parts.push(range);
   return parts.length ? parts.map((x) => `(${x})`).join(" ∧ ") : undefined;
+}
+
+/** `SEMANTICS.integer` on `value` of type `t` (an Integer, an optional one or a list of them), or undefined. */
+function rangeProp(value: string, t: Type): string | undefined {
+  if (t.k === "optional" || t.k === "list") {
+    const inner = rangeProp("x", t.k === "optional" ? t.inner : t.item);
+    if (!inner) return undefined;
+    return t.k === "optional" ? `(∀ x, ${value} = some x → ${inner})` : `(∀ x ∈ ${value}, ${inner})`;
+  }
+  if (t.k !== "primitive" || t.name !== "Integer") return undefined;
+  return `(${SEMANTICS.integer.min} : Int) ≤ ${value} ∧ ${value} ≤ (${SEMANTICS.integer.max} : Int)`;
 }
 
 /** One kind of constraint (exhaustive, as the Z3 encoding's: a new kind does not compile until it is stated here). */
@@ -330,9 +343,13 @@ export interface LeanProject {
   skipped: { id: string; reason: string }[];
 }
 
-/** Results worth a Lean proof: proven by Z3 only up to a list bound, or undecided. */
+/**
+ * Results worth a Lean proof: proven by Z3 only up to a list bound, or undecided. Only the aggregate's own checks: a
+ * value object's or an entity's the change builds are hypotheses of the statements (`hbuilt`), never conclusions.
+ */
 export function leanCandidates(report: ProofReport): ProofResult[] {
-  return report.results.filter((r) => r.kind === "operation" && (r.source.kind === "invariant" || r.source.kind === "constraint") && ((r.outcome === "proven" && r.bound !== undefined) || r.outcome === "unknown"));
+  const own = (r: ProofResult) => r.source.kind === "invariant" || (r.source.kind === "constraint" && r.source.owner === r.aggregate);
+  return report.results.filter((r) => r.kind === "operation" && own(r) && ((r.outcome === "proven" && r.bound !== undefined) || r.outcome === "unknown"));
 }
 
 /**
@@ -472,8 +489,8 @@ function statement(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, r: Pro
   const call = `(self.${leanName(`op_${op.name}`)}${params.map((p) => ` ${p.name}`).join("")})`;
   const hyps: string[] = ["(h : self.Valid)"];
   params.forEach((p, i) => {
-    const v = validProp(ca, p.name, p.type);
-    if (v) hyps.push(`(harg${i} : ${v})`);
+    const parts = [rangeProp(p.name, p.type), validProp(ca, p.name, p.type)].filter((x): x is string => !!x);
+    if (parts.length) hyps.push(`(harg${i} : ${parts.join(" ∧ ")})`);
   });
   const plan = opPlan(ca, ag, op);
   plan.guards.forEach((g, i) => hyps.push(`(hreq${i} : ${term(g, c, "prop")})`));

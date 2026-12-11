@@ -1,11 +1,12 @@
 /**
  * The two targets agree on numbers (SEMANTICS in core/src/semantics.ts): the same inputs, built as value objects in
- * the generated TypeScript and the generated Python, are accepted or refused alike, and as the table says. Covers
- * `max_digits` (Pydantic's count: trailing zeros do not count, 0 is one digit, the whole part has at most
- * `max_digits - decimal_places` digits) and the Integer range (safe integers, ±(2^53 - 1)).
+ * the generated TypeScript and the generated Python, are accepted or refused as the table says (one known difference,
+ * marked), and the table follows SEMANTICS. Covers `max_digits` (Pydantic's count: trailing zeros do not count, 0 is
+ * one digit, the whole part has at most `max_digits - decimal_places` digits) and the Integer range (safe integers,
+ * ±(2^53 - 1)).
  */
 import { describe, expect, test } from "bun:test";
-import { validateModelText } from "@ddd/core";
+import { maxDigitsRule, SEMANTICS, validateModelText } from "@ddd/core";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -51,7 +52,7 @@ contexts:
           - { name: v, type: "List[Integer]" }
 `;
 
-const MAX = Number.MAX_SAFE_INTEGER;
+const MAX = SEMANTICS.integer.max;
 /**
  * [value object, input of its field \`v\` (as JSON: a Decimal as text), accepted]. \`[typescript, python]\` marks the one
  * known difference: with \`max_digits\` equal to \`decimal_places\`, Pydantic accepts a zero written with decimal places
@@ -168,6 +169,34 @@ function runPython(): boolean[] {
 }
 
 const table = (accepted: boolean[]) => CASES.map(([name, v], i) => `${name}(${JSON.stringify(v)}) ${accepted[i] ? "accepted" : "refused"}`);
+
+/** The field constraints of each value object above, as the table's expectations are checked against SEMANTICS. */
+const CONSTRAINTS: Record<string, { maxDigits?: number; decimalPlaces?: number; min?: number }> = {
+  Max4: { maxDigits: 4 },
+  Max1: { maxDigits: 1 },
+  Money62: { maxDigits: 6, decimalPlaces: 2 },
+  Fraction44: { maxDigits: 4, decimalPlaces: 4 },
+  Count: { min: 0 },
+};
+
+/** Whether SEMANTICS accepts \`v\` for the field of \`name\`: \`maxDigitsRule\` for a Decimal, the Integer range for an Integer. */
+function semanticsAccepts(name: string, v: unknown): boolean {
+  const c = CONSTRAINTS[name] ?? {};
+  if (v === null) return true;
+  if (Array.isArray(v)) return v.every((x) => semanticsAccepts(name, x));
+  if (typeof v === "number") return Math.abs(v) <= SEMANTICS.integer.max && v >= (c.min ?? -Infinity);
+  const [, whole, fraction = ""] = /^-?(\d+)(?:\.(\d+))?$/.exec(String(v))!;
+  const places = fraction.replace(/0+$/, "").length;
+  const units = BigInt(whole + fraction.slice(0, places));
+  if (places > (c.decimalPlaces ?? Infinity)) return false;
+  const rule = maxDigitsRule(c.maxDigits!, c.decimalPlaces);
+  if (units === 0n) return rule.zero;
+  return rule.cases.some((r) => places <= r.places && units * 10n ** BigInt(r.places - places) < 10n ** BigInt(r.wholeDigits + r.places));
+}
+
+test("the table follows SEMANTICS (maxDigitsRule and the Integer range)", () => {
+  expect(CASES.map(([name, v, ok]) => [name, v, typeof ok === "boolean" ? ok : ok[0]])).toEqual(CASES.map(([name, v]) => [name, v, semanticsAccepts(name, v)]));
+});
 
 describe.skipIf(!DEPS.dir || !existsSync(VENV))("the generated TypeScript and Python accept the same numbers", () => {
   test("max_digits and the Integer range, at their boundaries", () => {

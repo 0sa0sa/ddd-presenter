@@ -24,6 +24,12 @@ describe("the generated runtimes implement SEMANTICS", () => {
     expect(RUNTIME_PY).not.toMatch(/getcontext|localcontext|setcontext/);
   });
 
+  test("both runtimes bound an Integer to the safe integers (Zod's int(), the Python runtime's Integer)", () => {
+    expect([SEMANTICS.integer.min, SEMANTICS.integer.max]).toEqual([Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]);
+    expect(RUNTIME_PY).toContain(`\n_INTEGER_MAX = ${SEMANTICS.integer.max}\n`);
+    expect(RUNTIME_PY).toMatch(/if not -_INTEGER_MAX <= value <= _INTEGER_MAX:/);
+  });
+
   test.skipIf(!existsSync(VENV))("Python: the decimal module's default context has the precision and the quotient rounding", () => {
     const r = Bun.spawnSync([VENV, "-c", "import decimal; c = decimal.getcontext(); print(c.prec, c.rounding)"]);
     expect(r.stdout.toString().trim()).toBe(`${precision} ${ROUNDING_CONSTANT[quotientRounding]}`);

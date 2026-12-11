@@ -98,10 +98,11 @@ describe("Lean statements", () => {
       return leanProject(a, await verifyModel(a, { traceDepth: 0 }));
     };
     const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}.ddd.yaml`, import.meta.url), "utf8");
-    // An entity's transition-only invariant is never run, so Line.Valid does not include it.
+    // An entity's transition-only invariant is never run, so Line.Valid does not include it (only its Integer ranges).
     const ent = await lean(fixture("entinv").replace("          - name: bump", '          - name: trim\n            changes: { lines: "remove_where(lines, item.qty > 3)" }\n          - name: bump'));
     expect(ent.theorems.map((t) => t.name)).toContain("Cart.trim_keeps_all_le_7");
-    expect(ent.files["Proofs/E.lean"]).toMatch(/def Line\.Valid \(self : Line\) : Prop :=\n  True\n/);
+    const lineValid = ent.files["Proofs/E.lean"]!.split("def Line.Valid (self : Line) : Prop :=\n")[1]!.split("\n\n")[0]!;
+    expect(lineValid).not.toContain("inv_small_qty");
     // Rounded division and case mapping have no exact Lean counterpart: those results are skipped.
     const box = (change: string) => `schema_version: 1
 project: box
@@ -140,8 +141,8 @@ contexts:
       expect(p.theorems).toEqual([]);
       expect(p.skipped.map((s) => s.reason).join("\n")).toMatch(reason);
     }
-    expect((await lean(box("r: r / 4"))).theorems.map((t) => t.name)).toEqual(["Box.drop_keeps_few"]);
-    expect((await lean(box("r: length(s)"))).theorems.map((t) => t.name)).toEqual(["Box.drop_keeps_few"]);
+    expect((await lean(box("r: r / 4"))).theorems.map((t) => t.name)).toEqual(["Box.drop_keeps_items", "Box.drop_keeps_few"]);
+    expect((await lean(box("r: length(s)"))).theorems.map((t) => t.name)).toEqual(["Box.drop_keeps_items", "Box.drop_keeps_few"]);
   }, 60_000);
 });
 
@@ -166,15 +167,21 @@ describe.skipIf(!LEAN)("Lean checks the theorems", () => {
     expect(file).toContain("List.length_filter_le");
   }, 300_000);
 
-  test("max_digits and pattern are stated as the code checks them, and a valid state carries them", async () => {
+  test("max_digits, pattern and the Integer range are stated as the code checks them, and a valid state carries them", async () => {
     const a = validateModelText(readFileSync(new URL("./fixtures/limits.ddd.yaml", import.meta.url), "utf8")).analysis!;
     const p = leanProject(a, await verifyModel(a, { traceDepth: 0 }));
-    expect(p.theorems.map((t) => t.name)).toEqual(["Box.touch_keeps_code", "Box.touch_keeps_amount"]);
-    expect(p.theorems[0]!.statement).toContain('Matches "^[A-Z]+$" (self.op_touch).code');
+    expect(p.theorems.map((t) => t.name)).toEqual(["Box.touch_keeps_items", "Box.touch_keeps_code", "Box.touch_keeps_amount"]);
+    expect(p.theorems[0]!.statement).toContain("(∀ x ∈ (self.op_touch).items, (-9007199254740991 : Int) ≤ x ∧ x ≤ (9007199254740991 : Int))");
+    expect(p.theorems[1]!.statement).toContain('Matches "^[A-Z]+$" (self.op_touch).code');
     // max_digits: 6 with decimal_places: 2 leaves four whole digits.
-    expect(p.theorems[1]!.statement).toContain("(self.op_touch).amount < (10 : Rat) ^ 4");
-    const prover = async (prompt: string) => (prompt.includes("`Box.touch_keeps_code`") ? "exact ⟨h.1, h.2.1⟩" : "exact h.2.2");
+    expect(p.theorems[2]!.statement).toContain("(self.op_touch).amount < (10 : Rat) ^ 4");
+    const proofs: Record<string, string> = {
+      "Box.touch_keeps_items": "exact fun x hx => h.1 x (List.mem_filter.mp hx).1",
+      "Box.touch_keeps_code": "exact ⟨h.2.1, h.2.2.1⟩",
+      "Box.touch_keeps_amount": "exact h.2.2.2",
+    };
+    const prover = async (prompt: string) => Object.entries(proofs).find(([name]) => prompt.includes(`\`${name}\``))![1];
     const out = await proveProject(p, mkdtempSync(join(tmpdir(), "ddd-lean-")), { lean: [LEAN!], prover, attempts: 1 });
-    expect(out.map((o) => o.status)).toEqual(["proven", "proven"]);
+    expect(out.map((o) => o.status)).toEqual(["proven", "proven", "proven"]);
   }, 300_000);
 });

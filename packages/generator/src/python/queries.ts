@@ -313,7 +313,7 @@ export function pyRowsFile(L: Layout): PyFile {
     const json = t.columns.filter((x) => x.sql === "jsonb");
     for (const col of json) {
       imp.from("pydantic", "TypeAdapter");
-      c.line(`${adapterName(ag, col)}: Final = TypeAdapter(${pyType(col.type, imp, L.typeModule, { field: true })})`);
+      c.line(`${adapterName(ag, col)}: Final = TypeAdapter(${pyType(col.type, imp, L.typeModule, { field: true, runtime: L.runtime })})`);
     }
     if (json.length) imp.from(L.persistenceRuntime, "sql_json");
     c.line(`# Columns of ${t.schema}.${t.name} in the order the INSERT / UPDATE statements bind them.`);

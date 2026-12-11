@@ -8,6 +8,8 @@ import type { AggregateIR, Constraints, EntityIR, EventEmissionIR, FactoryIR, Fi
 import type { ProofSource, ProofSourceKind } from "./proofs.ts";
 import { SEMANTICS } from "./semantics.ts";
 import { expectTyped } from "./typed.ts";
+import { parseTypeExpr, type Type } from "./types.ts";
+import type { Path } from "./diagnostics.ts";
 import type { ContextAnalysis } from "./validate.ts";
 
 type Owner = ValueObjectIR | EntityIR | AggregateIR;
@@ -36,7 +38,7 @@ export function recordPlan(owner: Owner, root: boolean): RecordPlan {
   return {
     normalize: "normalize" in owner ? owner.normalize : {},
     checks: [
-      ...owner.fields.filter((f) => Object.values(f.constraints).some((x) => x !== undefined)).map((field): RecordCheck => ({ phase: "field-constraint", field, source: constraintSource(owner.name, field) })),
+      ...owner.fields.filter(isChecked).map((field): RecordCheck => ({ phase: "field-constraint", field, source: constraintSource(owner.name, field) })),
       ...construct.map((invariant): RecordCheck => ({ phase: "construct-invariant", invariant, source: invariantSource(owner.name, invariant, kind) })),
       ...transition.map((invariant): RecordCheck => ({ phase: "transition-invariant", invariant, source: invariantSource(owner.name, invariant, kind) })),
     ],
@@ -59,8 +61,11 @@ export function enforcedInvariants<I extends { checkOn: string[] }>(owner: { inv
 export interface PlannedEvent {
   emission: EventEmissionIR;
   when?: TExpr;
-  /** Payload fields; without `value` the field copies the parameter or the new state's field of the same name. */
-  fields: { name: string; value?: TExpr }[];
+  /**
+   * Payload fields; without `value` the field copies the parameter or the new state's field of the same name. `range`:
+   * the event's schema checks a computed Integer value against the Integer range (a copied one already passed it).
+   */
+  fields: { name: string; value?: TExpr; range?: ProofSource }[];
 }
 
 /** One factory or operation: its checks in the order the generated code runs them (`SEMANTICS.checkOrder`). */
@@ -99,7 +104,11 @@ export function operationPlan(ca: ContextAnalysis, ag: AggregateIR, member: Fact
   const events = member.emits.map((emission): PlannedEvent => ({
     emission,
     ...(emission.when !== undefined ? { when: expectTyped(emission.typed?.when, [...emission.path, "when"]) } : {}),
-    fields: emission.fields.map((fd) => (fd.value !== undefined ? { name: fd.name, value: expectTyped(fd.typed?.value, [...fd.path, "value"]) } : { name: fd.name })),
+    fields: emission.fields.map((fd) => {
+      if (fd.value === undefined) return { name: fd.name };
+      const value = expectTyped(fd.typed?.value, [...fd.path, "value"]);
+      return { name: fd.name, value, ...(typeHoldsIntegers(value.type) ? { range: rangeSource(emission.name, fd.name, fd.path) } : {}) };
+    }),
   }));
   const state = op ? root.checks : root.checks.filter((c) => c.phase !== "transition-invariant");
   const built = builtRecords(ca, ag, [...values.map((v) => v.expr), ...events.flatMap((e) => e.fields.flatMap((x) => (x.value ? [x.value] : [])))]);
@@ -148,8 +157,36 @@ export function constraintText(c: Constraints): string {
     .join(", ");
 }
 
+/**
+ * Whether the field holds Integers (itself, an optional one or the items of a list). The code checks each against the
+ * Integer range (`SEMANTICS.integer`), so the field has a constraint check even with no constraint written.
+ */
+export function holdsIntegers(f: FieldIR): boolean {
+  const e = parseTypeExpr(f.type);
+  const item = e && (e.name === "List" || e.name === "Optional") ? e.args[0] : e;
+  return item?.name === "Integer" && !item.args.length;
+}
+
+function typeHoldsIntegers(t: Type): boolean {
+  const item = t.k === "list" ? t.item : t.k === "optional" ? t.inner : t;
+  return item.k === "primitive" && item.name === "Integer";
+}
+
+const RANGE_TEXT = `Integer: ±${SEMANTICS.integer.max}`;
+
+function rangeSource(owner: string, name: string, path: Path): ProofSource {
+  return { kind: "constraint", owner, name, error: "ConstraintViolation", expression: RANGE_TEXT, path };
+}
+
+/** Whether building the record checks the field's value: it has constraints, or it holds Integers. */
+function isChecked(f: FieldIR): boolean {
+  return Object.values(f.constraints).some((x) => x !== undefined) || holdsIntegers(f);
+}
+
 export function constraintSource(owner: string, f: FieldIR): ProofSource {
-  return { kind: "constraint", owner, name: f.name, error: "ConstraintViolation", expression: constraintText(f.constraints), path: f.path };
+  const range = holdsIntegers(f) ? [RANGE_TEXT] : [];
+  const expression = [constraintText(f.constraints), ...range].filter(Boolean).join(", ");
+  return { kind: "constraint", owner, name: f.name, error: "ConstraintViolation", expression, path: f.path };
 }
 
 export function invariantSource(owner: string, inv: InvariantIR, kind: ProofSourceKind): ProofSource {

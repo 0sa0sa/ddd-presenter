@@ -70,10 +70,10 @@ describe("proven means the generated code never raises the error", () => {
     expect(outcome(rep, "Ledger", "set_fits", "total")!.outcome).toBe("proven");
   }, 60_000);
 
-  test("an Integer is a safe integer in both targets: a sum past 2^53 - 1 breaks the field, in the state, a list and a value object built for an event", async () => {
+  test("an Integer is a safe integer in both targets: a sum past 2^53 - 1 breaks the field, in the state, a list, a value object built for an event and an event", async () => {
     const rep = await verify(model("integers"));
     const max = Number.MAX_SAFE_INTEGER;
-    for (const [op, field] of [["bump", "count"], ["add", "total"], ["record", "history"], ["score", "points"]] as const) {
+    for (const [op, field] of [["bump", "count"], ["add", "total"], ["record", "history"], ["score", "points"], ["announce", "next"]] as const) {
       const r = outcome(rep, "Counter", op, field);
       expect({ op, outcome: r?.outcome }).toEqual({ op, outcome: "counterexample" });
       for (const v of [...Object.values(r!.example!.state ?? {}), ...Object.values(r!.example!.args)]) {
