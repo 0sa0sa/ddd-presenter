@@ -9,7 +9,7 @@ import { parseModel } from "./parse.ts";
 import { PASCAL, pascal, SNAKE, toSnake } from "./names.ts";
 import { analyzeModel, parseEventRef, validateModelText } from "./validate.ts";
 import type { Diagnostic } from "./diagnostics.ts";
-import type { StepIR } from "./ir.ts";
+import type { ContextIR, ModelIR, StepIR, UseCaseIR } from "./ir.ts";
 
 // Item-level board changes live in their own module; exported from here so `@ddd/core` carries them.
 export * from "./board-ops.ts";
@@ -607,21 +607,58 @@ export function suggestCodeName(text: string, style: "pascal" | "snake"): string
   return /^[a-z]/.test(s) ? s : "";
 }
 
-interface Plan {
-  contexts: {
-    frameId: string;
-    name: string;
-    title: string;
-    aggregates: { item: BoardItem; name: string; rules: BoardItem[]; commands: { item: BoardItem; name: string; events: { item: BoardItem; name: string }[]; actor?: string }[] }[];
-  }[];
+export type Skipped = ReflectResult["skipped"][number];
+
+export interface PlannedCommand {
+  item: BoardItem;
+  name: string;
+  /** Events the command sticky points at. */
+  events: { item: BoardItem; name: string }[];
+  /** The actor sticky pointing at the command. */
+  actor?: string;
 }
 
-/**
- * Converts the board into model elements. Existing elements are never modified: when the current model already
- * has content, only missing contexts / aggregates / operations / use cases are added through structural edits.
- */
-export function boardToModel(board: Board, currentYaml: string, names: Record<string, string> = {}): ReflectResult {
-  const skipped: ReflectResult["skipped"] = [];
+export interface PlannedAggregate {
+  item: BoardItem;
+  name: string;
+  rules: BoardItem[];
+  commands: PlannedCommand[];
+}
+
+export interface PlannedContext {
+  /** Frame id, or "__default_context" when the aggregate sits in no frame. */
+  frameId: string;
+  frame?: BoardFrame;
+  name: string;
+  title: string;
+  aggregates: PlannedAggregate[];
+}
+
+/** An event → policy → command chain (one per pair when a policy has several). */
+export interface PlannedPolicy {
+  item: BoardItem;
+  name: string;
+  event: BoardItem;
+  eventName: string;
+  /** The context of the frame the event sticky sits in (used when no reflected aggregate emits the event). */
+  eventFrameContext: string;
+  command: BoardItem;
+}
+
+/** What the board says, read from geometry and arrows only: no model is consulted. */
+export interface BoardPlan {
+  contexts: PlannedContext[];
+  policies: PlannedPolicy[];
+  /** Every code name the reflection needs, and the ones that are not valid yet. */
+  names: NameRequest[];
+  missing: NameRequest[];
+  /** Stickies the board alone already rules out, with the reason. */
+  skipped: Skipped[];
+}
+
+/** Reads contexts, aggregates, commands, events and policies off the board, with their code names. */
+export function planFromBoard(board: Board, names: Record<string, string> = {}): BoardPlan {
+  const skipped: Skipped[] = [];
   const requests: NameRequest[] = [];
   /** One rule for every element: explicit name > code name on the board > default > derived from ASCII text. */
   const resolve = (id: string, text: string, style: "pascal" | "snake"): string =>
@@ -631,30 +668,27 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     return resolve(id, text, style);
   };
 
-  // Group aggregates by frame (or a default context).
-  const aggregates = board.items.filter((i) => i.kind === "aggregate");
   const frameOfItem = frameLookup(board);
   const candidates = suggestAggregates(board, frameOfItem);
   const byId = new Map(board.items.map((i) => [i.id, i]));
-  const frames = board.frames;
   const contextKey = (i: BoardItem) => frameOfItem(i)?.id ?? "__default_context";
-  const plan: Plan = { contexts: [] };
+  const contexts: PlannedContext[] = [];
   const contextFor = (key: string) => {
-    let c = plan.contexts.find((x) => x.frameId === key);
+    let c = contexts.find((x) => x.frameId === key);
     if (!c) {
-      const frame = frames.find((f) => f.id === key);
+      const frame = board.frames.find((f) => f.id === key);
       const title = frame?.title ?? "Core";
-      c = { frameId: key, title, name: nameOf(key, "context", title, "pascal"), aggregates: [] };
-      plan.contexts.push(c);
+      c = { frameId: key, ...(frame ? { frame } : {}), title, name: nameOf(key, "context", title, "pascal"), aggregates: [] };
+      contexts.push(c);
     }
     return c;
   };
 
-  for (const a of aggregates) {
+  for (const a of board.items.filter((i) => i.kind === "aggregate")) {
     const ctx = contextFor(contextKey(a));
     const cand = candidates.find((c) => c.aggregateItemId === a.id);
     const commands = (cand?.commandIds ?? []).map((id) => byId.get(id)!).filter(Boolean);
-    const agg = { item: a, name: nameOf(a.id, "aggregate", a.text, "pascal"), rules: rulesOf(board, a, frameOfItem), commands: [] as Plan["contexts"][number]["aggregates"][number]["commands"] };
+    const agg: PlannedAggregate = { item: a, name: nameOf(a.id, "aggregate", a.text, "pascal"), rules: rulesOf(board, a, frameOfItem), commands: [] };
     for (const cmd of commands) {
       const events = board.connectors
         .filter((c) => c.from === cmd.id)
@@ -673,7 +707,7 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     for (const id of [...c.commandIds, ...c.eventIds]) skipped.push({ id, text: byId.get(id)?.text ?? "", reason: "担当する集約が決まっていません（補助パネルの候補から集約を置くと反映できます）" });
   }
   // Event → policy → command chains become policies of the command's context (names are requested like the rest).
-  const policyChains: { item: BoardItem; name: string; event: BoardItem; eventName: string; command: BoardItem }[] = [];
+  const policies: PlannedPolicy[] = [];
   for (const p of board.items.filter((i) => i.kind === "policy")) {
     const events = board.connectors.filter((c) => c.to === p.id).map((c) => byId.get(c.from)).filter((i): i is BoardItem => i?.kind === "event");
     const commands = board.connectors.filter((c) => c.from === p.id).map((c) => byId.get(c.to)).filter((i): i is BoardItem => i?.kind === "command");
@@ -689,7 +723,9 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
       const fallback = SNAKE.test(commandName) && PASCAL.test(eventName) ? `${commandName}_on_${toSnake(eventName)}` : "";
       const base = names[p.id] || boardCodeName(board, p.id) || suggestCodeName(p.text, "snake") || fallback;
       if (i === 0) requests.push({ id: p.id, kind: "policy", text: p.text, suggested: suggestCodeName(p.text, "snake") || fallback, style: "snake" });
-      policyChains.push({ item: p, name: i === 0 ? base : base && `${base}_${i + 1}`, event: e, eventName, command: c });
+      const key = contextKey(e);
+      const eventFrameContext = contexts.find((x) => x.frameId === key)?.name ?? resolve(key, board.frames.find((f) => f.id === key)?.title ?? "Core", "pascal");
+      policies.push({ item: p, name: i === 0 ? base : base && `${base}_${i + 1}`, event: e, eventName, eventFrameContext, command: c });
     });
   }
   for (const i of board.items) {
@@ -700,36 +736,43 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
   const unique = new Map<string, NameRequest>();
   for (const r of requests) unique.set(r.id, r);
   const allNames = [...unique.values()];
-  const finalName = (r: NameRequest) => (r.kind === "policy" ? policyChains.find((x) => x.item.id === r.id)?.name ?? "" : resolve(r.id, r.text, r.style));
+  const finalName = (r: NameRequest) => (r.kind === "policy" ? policies.find((x) => x.item.id === r.id)?.name ?? "" : resolve(r.id, r.text, r.style));
   const missing = allNames.filter((r) => {
     const n = finalName(r);
     return !(r.style === "pascal" ? PASCAL.test(n) : SNAKE.test(n));
   });
-  const summary = plan.contexts.map((c) => `${c.name || c.title}: 集約 ${c.aggregates.length}・操作 ${c.aggregates.reduce((n, a) => n + a.commands.length, 0)}`);
-  if (!plan.contexts.length) {
-    return { ok: false, names: allNames, missing, skipped, diagnostics: [], error: "集約の付箋がありません。集約を置いてから反映します", summary };
-  }
-  if (missing.length) return { ok: false, names: allNames, missing, skipped, diagnostics: [], summary };
+  return { contexts, policies, names: allNames, missing, skipped };
+}
 
-  // Build the model content for each context.
-  const parsed = parseModel(currentYaml);
-  if (!parsed.model) return { ok: false, names: allNames, missing: [], skipped, diagnostics: parsed.diagnostics, error: "現在のモデルを読み込めません（YAMLの構文エラーを直してから反映します）", summary };
-  const ops: EditOp[] = [];
-  const doc = parseDocument(currentYaml);
-  // Only the untouched template may be replaced: contexts that have nothing but a name, and no relationships.
-  // Anything the team already wrote (a description, a subdomain, a relationship, any element) is kept.
-  const blank = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
-  const raw = doc.toJS() as { contexts?: unknown; relationships?: unknown };
-  const isEmpty =
-    Array.isArray(raw.contexts) &&
-    raw.contexts.every((c) => typeof c === "object" && c !== null && Object.entries(c).every(([k, v]) => k === "name" || blank(v))) &&
-    blank(raw.relationships);
-  if (isEmpty) {
-    // Replace the template contexts entirely (keeps schema_version / project / generation and comments above).
-    doc.setIn(["contexts"], doc.createNode([]));
+/** The use case a new command gets: load (or create), invoke, save, publish. */
+export function useCaseSkeleton(aggregate: string, operation: string, options: { creates?: boolean; emits?: readonly string[] } = {}): { input: { name: string; type: string }[]; steps: Record<string, unknown>[]; notFound?: string } {
+  const variable = toSnake(aggregate);
+  const idField = `${variable}_id`;
+  const publish = (options.emits ?? []).map((e) => ({ publish_after_commit: e }));
+  if (options.creates) {
+    return { input: [], steps: [{ create: { aggregate, factory: operation, as: variable, args: { id: "ids.new" } } }, { save: variable }, ...publish, { return: `${variable}.id` }] };
   }
-  let working = isEmpty ? doc.toString({ lineWidth: 0 }) : currentYaml;
-  const current = parseModel(working).model!;
+  const notFound = `${aggregate}NotFound`;
+  return {
+    input: [{ name: idField, type: "UUID" }],
+    steps: [{ load: { aggregate, by: idField, as: variable, not_found: notFound } }, { invoke: { target: variable, operation } }, { save: variable }, ...publish],
+    notFound,
+  };
+}
+
+/** The use case that runs `aggregate.operation`: one named like the operation, else one whose steps run it. */
+export function invokerOf(context: ContextIR, aggregate: string, operation: string): UseCaseIR | undefined {
+  return context.useCases.find((u) => u.name === operation) ?? context.useCases.find((u) => operationsRunBy(u.steps).some((r) => r.aggregate === aggregate && r.operation === operation));
+}
+
+/**
+ * The structural edits that add what the plan has and the model lacks. Existing elements are never modified, and
+ * every planned element that cannot be written lands in `skipped` with the reason.
+ */
+export function planToEdits(plan: BoardPlan, current: ModelIR): { ops: EditOp[]; skipped: Skipped[]; summary: string[] } {
+  const skipped: Skipped[] = [];
+  const summary: string[] = [];
+  const ops: EditOp[] = [];
   const currentEvents = analyzeModel(current).contexts;
   /** What the reflection produces, for wiring policies afterwards. */
   const produced = {
@@ -748,7 +791,6 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
     const existingCtx = current.contexts.find((x) => x.name === ctxName);
     const ctxIndex = existingCtx ? current.contexts.indexOf(existingCtx) : undefined;
     produced.contextIndex.set(ctxName, ctxIndex ?? current.contexts.length + newContexts++);
-    const ctxPath = (idx: number) => ["contexts", idx];
     const errors: Record<string, unknown>[] = [];
     const aggregatesOut: Record<string, unknown>[] = [];
     const useCasesOut: Record<string, unknown>[] = [];
@@ -794,12 +836,11 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
         for (const em of emitted) ctxProduced.set(em.name, { fields: em.fields, aggregate: aggName });
         produced.events.set(ctxName, ctxProduced);
         if (existingOp) {
-          const invoker = existingCtx!.useCases.find((u) => u.name === opName) ?? existingCtx!.useCases.find((u) => operationsRunBy(u.steps).some((r) => r.aggregate === aggName && r.operation === opName));
-          const invoked = !!invoker;
+          const invoker = invokerOf(existingCtx!, aggName, opName);
           const needsArgs = existingOp.parameters.some((p) => p.required);
           if (invoker) produced.useCases.set(cmd.item.id, { context: ctxName, name: invoker.name, input: invoker.input.map((f) => ({ name: f.name, required: f.required })) });
-          if (invoked || needsArgs) {
-            if (needsArgs && !invoked) skipped.push({ id: cmd.item.id, text: cmd.item.text, reason: `既存の操作 ${opName} は引数が必要なため、Use case は手で書きます` });
+          if (invoker || needsArgs) {
+            if (needsArgs && !invoker) skipped.push({ id: cmd.item.id, text: cmd.item.text, reason: `既存の操作 ${opName} は引数が必要なため、Use case は手で書きます` });
             continue;
           }
         }
@@ -816,23 +857,9 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
           continue;
         }
         const command = pascal(opName);
-        const variable = toSnake(aggName);
-        const idField = `${variable}_id`;
-        const steps: Record<string, unknown>[] = cmd.item.creates
-          ? [
-              { create: { aggregate: aggName, factory: opName, as: variable, args: { id: "ids.new" } } },
-              { save: variable },
-              ...emitted.map((e) => ({ publish_after_commit: e.name })),
-              { return: `${variable}.id` },
-            ]
-          : [
-              { load: { aggregate: aggName, by: idField, as: variable, not_found: `${aggName}NotFound` } },
-              { invoke: { target: variable, operation: opName } },
-              { save: variable },
-              ...emitted.map((e) => ({ publish_after_commit: e.name })),
-            ];
-        if (!cmd.item.creates) needNotFound.add(aggName);
-        produced.useCases.set(cmd.item.id, { context: ctxName, name: opName, input: cmd.item.creates ? [] : [{ name: idField, required: true }] });
+        const skeleton = useCaseSkeleton(aggName, opName, { creates: cmd.item.creates, emits: emitted.map((e) => e.name) });
+        if (skeleton.notFound) needNotFound.add(aggName);
+        produced.useCases.set(cmd.item.id, { context: ctxName, name: opName, input: skeleton.input.map((f) => ({ name: f.name, required: true })) });
         useCasesOut.push({
           name: opName,
           ...(cmd.actor ? { actor: cmd.actor } : {}),
@@ -841,8 +868,8 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
           transaction: "required",
           // With security declared, a new use case is not served over HTTP until the team decides who may run it.
           ...(current.security ? { authorize: "internal" } : {}),
-          input: cmd.item.creates ? [] : [{ name: idField, type: "UUID" }],
-          steps,
+          input: skeleton.input,
+          steps: skeleton.steps,
         });
       }
       const ruleNotes = a.rules.map((r) => `TODO ルール: ${r.text.trim()}`).filter((x) => x.length > 11);
@@ -850,8 +877,7 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
         for (const r of a.rules) {
           if (r.text.trim()) skipped.push({ id: r.id, text: r.text, reason: `既存の集約 ${aggName} のルールです。モデルで Invariant か State guard として手で書きます` });
         }
-        const aggIndex = existingCtx!.aggregates.indexOf(existingAgg);
-        const base = [...ctxPath(ctxIndex!), "aggregates", aggIndex];
+        const base = ["contexts", ctxIndex!, "aggregates", existingCtx!.aggregates.indexOf(existingAgg)];
         for (const o of operations) ops.push({ op: "add", path: [...base, "operations"], value: clean(o) });
         for (const f of factories) ops.push({ op: "add", path: [...base, "factories"], value: clean(f) });
       } else {
@@ -875,25 +901,23 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
         errors.push({ name: errName, code: `${toSnake(agg)}_not_found`, message: `${agg} が見つかりません` });
       }
     }
-    const ctxFrame = board.frames.find((f) => f.id === c.frameId);
     if (existingCtx) {
-      const base = ctxPath(ctxIndex!);
+      const base = ["contexts", ctxIndex!];
       // The board's classification fills a gap; it never overrides what the model already says.
-      if (ctxFrame?.subdomain && !existingCtx.subdomain) ops.push({ op: "set", path: [...base, "subdomain"], value: ctxFrame.subdomain });
+      if (c.frame?.subdomain && !existingCtx.subdomain) ops.push({ op: "set", path: [...base, "subdomain"], value: c.frame.subdomain });
       const knownTerms = new Set(existingCtx.glossary.map((g) => g.term));
       for (const g of dedupe(glossary)) if (!knownTerms.has(String(g.term))) ops.push({ op: "add", path: [...base, "glossary"], value: g });
       for (const e of errors) ops.push({ op: "add", path: [...base, "errors"], value: e });
       for (const a of aggregatesOut) ops.push({ op: "add", path: [...base, "aggregates"], value: a });
       for (const u of useCasesOut) ops.push({ op: "add", path: [...base, "use_cases"], value: clean(u) });
     } else {
-      const frame = board.frames.find((f) => f.id === c.frameId);
       ops.push({
         op: "add",
         path: ["contexts"],
         value: clean({
           name: ctxName,
-          description: frame?.title && !/^[\x20-\x7e]+$/.test(frame.title) ? frame.title : undefined,
-          subdomain: frame?.subdomain,
+          description: c.frame?.title && !/^[\x20-\x7e]+$/.test(c.frame.title) ? c.frame.title : undefined,
+          subdomain: c.frame?.subdomain,
           ...(dedupe(glossary).length ? { glossary: dedupe(glossary) } : {}),
           ...(errors.length ? { errors } : {}),
           aggregates: aggregatesOut,
@@ -906,17 +930,15 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
   // Policies and the context map: added after every context exists (indexes of new contexts are known now).
   const newRelationships: { upstream: string; downstream: string; pattern: string; events: string[] }[] = [];
   const policyCount = new Map<string, number>();
-  for (const chain of policyChains) {
+  const addedEvents = new Map<object, string[]>();
+  for (const chain of plan.policies) {
     const uc = produced.useCases.get(chain.command.id);
     const skip = (reason: string) => skipped.push({ id: chain.item.id, text: chain.item.text, reason });
     if (!uc) {
       skip(`コマンド「${label(chain.command)}」の Use case が反映されないため、ポリシーは手で書きます`);
       continue;
     }
-    const eventCtx =
-      produced.eventContexts.get(chain.event.id) ??
-      plan.contexts.find((c) => c.frameId === contextKey(chain.event))?.name ??
-      resolve(contextKey(chain.event), frames.find((f) => f.id === contextKey(chain.event))?.title ?? "Core", "pascal");
+    const eventCtx = produced.eventContexts.get(chain.event.id) ?? chain.eventFrameContext;
     const known = currentEvents.get(eventCtx)?.events.get(chain.eventName);
     const event = produced.events.get(eventCtx)?.get(chain.eventName) ?? (known ? { fields: known.fields.map((f) => f.name), aggregate: known.sources[0]!.aggregate } : undefined);
     if (!event) {
@@ -949,9 +971,10 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
         continue;
       }
       if (existingRel) {
-        if (!existingRel.events.includes(chain.eventName)) {
+        const added = addedEvents.get(existingRel) ?? [];
+        if (!existingRel.events.includes(chain.eventName) && !added.includes(chain.eventName)) {
           ops.push({ op: "add", path: ["relationships", current.relationships.indexOf(existingRel), "events"], value: chain.eventName });
-          existingRel.events.push(chain.eventName);
+          addedEvents.set(existingRel, [...added, chain.eventName]);
         }
       } else {
         const rel = newRelationships.find((r) => r.upstream === eventCtx && r.downstream === uc.context);
@@ -973,16 +996,50 @@ export function boardToModel(board: Board, currentYaml: string, names: Record<st
   }
   for (const [ctx, n] of policyCount) summary.push(`${ctx}: ポリシー ${n}`);
   if (newRelationships.length) summary.push(`コンテキストマップ: ${newRelationships.map((r) => `${r.upstream} → ${r.downstream}`).join(", ")}`);
+  return { ops, skipped, summary };
+}
 
-  const r = applyEdits(working, ops);
+/**
+ * Converts the board into model elements: `planFromBoard`, then `planToEdits` against the current model, applied
+ * and validated. Existing elements are never modified. The untouched template (contexts with nothing but a name)
+ * is replaced.
+ */
+export function boardToModel(board: Board, currentYaml: string, names: Record<string, string> = {}): ReflectResult {
+  const plan = planFromBoard(board, names);
+  const { names: allNames, missing } = plan;
+  let skipped = plan.skipped;
+  const summary = plan.contexts.map((c) => `${c.name || c.title}: 集約 ${c.aggregates.length}・操作 ${c.aggregates.reduce((n, a) => n + a.commands.length, 0)}`);
+  if (!plan.contexts.length) {
+    return { ok: false, names: allNames, missing, skipped, diagnostics: [], error: "集約の付箋がありません。集約を置いてから反映します", summary };
+  }
+  if (missing.length) return { ok: false, names: allNames, missing, skipped, diagnostics: [], summary };
+
+  const parsed = parseModel(currentYaml);
+  if (!parsed.model) return { ok: false, names: allNames, missing: [], skipped, diagnostics: parsed.diagnostics, error: "現在のモデルを読み込めません（YAMLの構文エラーを直してから反映します）", summary };
+  const doc = parseDocument(currentYaml);
+  // Only the untouched template may be replaced: contexts that have nothing but a name, and no relationships.
+  // Anything the team already wrote (a description, a subdomain, a relationship, any element) is kept.
+  const blank = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
+  const raw = doc.toJS() as { contexts?: unknown; relationships?: unknown };
+  const isEmpty =
+    Array.isArray(raw.contexts) &&
+    raw.contexts.every((c) => typeof c === "object" && c !== null && Object.entries(c).every(([k, v]) => k === "name" || blank(v))) &&
+    blank(raw.relationships);
+  // Replacing the template contexts keeps schema_version / project / generation and the comments above them.
+  if (isEmpty) doc.setIn(["contexts"], doc.createNode([]));
+  const working = isEmpty ? doc.toString({ lineWidth: 0 }) : currentYaml;
+  const edits = planToEdits(plan, parseModel(working).model!);
+  skipped = [...skipped, ...edits.skipped];
+  summary.push(...edits.summary);
+
+  const r = applyEdits(working, edits.ops);
   if (!r.ok) return { ok: false, names: allNames, missing: [], skipped, diagnostics: [], error: r.error, summary };
-  working = r.text;
-  const v = validateModelText(working);
+  const v = validateModelText(r.text);
   return {
     ok: v.ok,
     names: allNames,
     missing: [],
-    yaml: working,
+    yaml: r.text,
     skipped: dedupeSkipped(skipped),
     diagnostics: v.diagnostics,
     error: v.ok ? undefined : "生成したモデルに検証エラーがあります（コード名の重複などを確認してください）",
