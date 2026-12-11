@@ -1,4 +1,4 @@
-import { formatPath, symbolId, templates, useCaseFlowText, type Analysis, type Diagnostic, type EditOp, type ModelIR, type Path, type RuleUsage, type SymbolKind } from "@ddd/core";
+import { formatPath, symbolId, templates, useCaseFlowText, type Analysis, type Diagnostic, type EditOp, type ModelIR, type Path, type RuleUsage, type SymbolId, type SymbolKind } from "@ddd/core";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { KIND_GLYPH, KIND_LABEL, scenarioCards, type OutlineNode } from "../lib/outline.ts";
 import { PROPOSE_KINDS, type ProposeKind } from "../lib/propose.ts";
@@ -20,7 +20,7 @@ interface Props {
 }
 
 /** Elements renamed with every reference (`rename`); members and entities are named within their aggregate. */
-const SYMBOL_KINDS = new Set<string>(["aggregate", "entity", "valueObject", "enum", "error", "event", "guard", "factory", "operation", "extension"]);
+const SYMBOL_KINDS = new Set<string>(["aggregate", "entity", "valueObject", "enum", "error", "event", "guard", "factory", "operation", "extension", "useCase"]);
 const OWNED_KINDS = new Set<string>(["entity", "guard", "factory", "operation"]);
 
 export function Inspector(props: Props) {
@@ -167,7 +167,7 @@ function Details(props: Props & { node: OutlineNode }) {
                 {el.fields.map((f, i) => (
                   <tr key={f.name}>
                     <td className="mono">
-                      {f.name}
+                      {canEdit ? <SymbolName symbol={symbolId(ctx.name, "field", f.name, el.name)} name={f.name} label={`フィールド ${f.name} の名前`} onEdit={onEdit} /> : f.name}
                       {"identity" in el && el.identity === f.name && <span className="muted"> （識別子）</span>}
                     </td>
                     <td className="mono">
@@ -384,6 +384,15 @@ function Details(props: Props & { node: OutlineNode }) {
       return en ? (
         <section>
           <h3>値</h3>
+          {canEdit && (
+            <ul className="list stack small" style={{ gap: 4, marginBottom: 8 }} aria-label="値の名前">
+              {en.values.map((v) => (
+                <li key={v}>
+                  <SymbolName symbol={symbolId(ctx.name, "enumValue", v, en.name)} name={v} label={`値 ${v} の名前`} onEdit={onEdit} />
+                </li>
+              ))}
+            </ul>
+          )}
           {canEdit ? (
             <CommitInput
               value={en.values.join(", ")}
@@ -490,6 +499,28 @@ function Description({ path, value, canEdit, onEdit }: Props & { path: Path; val
       説明
       <CommitInput value={value ?? ""} placeholder="業務上の意味を一文で" onCommit={(v) => onEdit(v ? [{ op: "set", path: [...path, "description"], value: v }] : [])} />
     </label>
+  );
+}
+
+/** A name that is renamed with every reference to it (a field, an enum value) on Enter / blur. */
+function SymbolName({ symbol, name, label, onEdit }: { symbol: SymbolId; name: string; label: string; onEdit: Props["onEdit"] }) {
+  const [error, setError] = useState<string>();
+  const [key, setKey] = useState(0);
+  return (
+    <>
+      <CommitInput
+        key={key}
+        value={name}
+        label={label}
+        onCommit={(to) => {
+          const err = onEdit([{ op: "rename", symbol, to: to.trim() }]);
+          setError(err);
+          // A refused rename puts the old name back.
+          if (err) setKey((k) => k + 1);
+        }}
+      />
+      {error && <span className="small sev-error"> {error}</span>}
+    </>
   );
 }
 
