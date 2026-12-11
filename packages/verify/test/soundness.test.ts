@@ -70,6 +70,20 @@ describe("proven means the generated code never raises the error", () => {
     expect(outcome(rep, "Ledger", "set_fits", "total")!.outcome).toBe("proven");
   }, 60_000);
 
+  test("an Integer is a safe integer in both targets: a sum past 2^53 - 1 breaks the field, in the state, a list, a value object built for an event and an event", async () => {
+    const rep = await verify(model("integers"));
+    const max = Number.MAX_SAFE_INTEGER;
+    for (const [op, field] of [["bump", "count"], ["add", "total"], ["record", "history"], ["score", "points"], ["announce", "next"]] as const) {
+      const r = outcome(rep, "Counter", op, field);
+      expect({ op, outcome: r?.outcome }).toEqual({ op, outcome: "counterexample" });
+      for (const v of [...Object.values(r!.example!.state ?? {}), ...Object.values(r!.example!.args)]) {
+        for (const n of [v].flat()) if (typeof n === "number") expect(Math.abs(n)).toBeLessThanOrEqual(max);
+      }
+    }
+    expect(outcome(rep, "Counter", "set", "count")!.outcome).toBe("proven");
+    expect(outcome(rep, "Counter", "double_small", "count")!.outcome).toBe("proven");
+  }, 60_000);
+
   test("a pattern is part of the field's constraint: any string or a literal that does not match breaks it", async () => {
     const rep = await verify(model("pattern"));
     expect(outcome(rep, "Sku", "rename", "code")!.outcome).toBe("counterexample");

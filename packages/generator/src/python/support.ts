@@ -176,10 +176,11 @@ export function pyString(s: string): string {
   return json;
 }
 
-export interface PyTypeOptions {
-  /** Use pydantic AwareDatetime for DateTime fields (model fields only). */
-  field: boolean;
-}
+/**
+ * `field`: the annotation of a Pydantic model field, which validates: pydantic AwareDatetime for a DateTime, the
+ * runtime's (module `runtime`) range-checked `Integer` for an Integer.
+ */
+export type PyTypeOptions = { field: true; runtime: string } | { field: false };
 
 /** Python annotation for a resolved type. Returns the annotation and records required imports. */
 export function pyType(t: Type, imp: Imports, typeModule: (kind: "enum" | "vo" | "entity" | "aggregate" | "event", name: string) => string, opts: PyTypeOptions): string {
@@ -189,7 +190,9 @@ export function pyType(t: Type, imp: Imports, typeModule: (kind: "enum" | "vo" |
         case "String":
           return "str";
         case "Integer":
-          return "int";
+          if (!opts.field) return "int";
+          imp.from(opts.runtime, "Integer");
+          return "Integer";
         case "Boolean":
           return "bool";
         case "Decimal":

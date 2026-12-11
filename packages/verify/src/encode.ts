@@ -18,6 +18,7 @@ import {
   normalizeGrowth,
   quotientErrorBound,
   recordPlan,
+  SEMANTICS,
   stringLength,
   type AggregateIR,
   type Constraints,
@@ -201,8 +202,11 @@ export class Encoder {
         switch (t.name) {
           case "Boolean":
             return { k: "bool", e: z.Bool.const(this.name(prefix)) };
-          case "Integer":
-            return { k: "int", e: z.Int.const(this.name(prefix)) };
+          case "Integer": {
+            const v: V = { k: "int", e: z.Int.const(this.name(prefix)) };
+            this.facts.push(this.inRange(v));
+            return v;
+          }
           case "Decimal":
             return { k: "real", e: z.Real.const(this.name(prefix)) };
           case "DateTime":
@@ -284,12 +288,27 @@ export class Encoder {
     return { kind: "division", owner: this.aggregate.name, name: "division", error: "ConstraintViolation", expression: "割る数 ≠ 0", path: this.aggregate.path };
   }
 
-  /** The field constraints as a condition on `v` (true for an absent optional value). */
+  /** The field constraints as a condition on `v` (true for an absent optional value), with the Integer range. */
   constraint(c: Constraints, v: V): ZBool {
     const z = this.z;
     if (v.k === "opt") return z.Or(v.isNull, this.constraint(c, v.v));
     const parts = (Object.keys(c) as (keyof Constraints)[]).filter((k) => c[k] !== undefined).map((k) => this.constraintKind(k, c, v));
-    return parts.length ? z.And(...parts) : z.Bool.val(true);
+    return z.And(...parts, this.inRange(v));
+  }
+
+  /** `SEMANTICS.integer` on an Integer, an optional one or the items of a list (true for any other value). */
+  inRange(v: V): ZBool {
+    const z = this.z;
+    switch (v.k) {
+      case "int":
+        return z.And(v.e.ge(z.Int.val(SEMANTICS.integer.min)), v.e.le(z.Int.val(SEMANTICS.integer.max)));
+      case "opt":
+        return z.Or(v.isNull, this.inRange(v.v));
+      case "list":
+        return z.And(...v.slots.map((s) => z.Implies(s.present, this.inRange(s.v))));
+      default:
+        return z.Bool.val(true);
+    }
   }
 
   /**
@@ -469,7 +488,7 @@ export class Encoder {
     for (const c of plan.checks) {
       if (c.phase === "field-constraint") {
         const v = rec.fields.get(c.field.name);
-        if (v && hasConstraints(c.field.constraints)) this.checks.push({ source: c.source, ok: this.constraint(c.field.constraints, v), when });
+        if (v) this.checks.push({ source: c.source, ok: this.constraint(c.field.constraints, v), when });
       } else this.checks.push({ source: c.source, ok: this.invariant(owner, c.invariant, rec), when });
     }
     return rec;
@@ -830,10 +849,6 @@ const BASE = Date.UTC(2026, 0, 1);
 
 export function unwrap(v: V): V {
   return v.k === "opt" ? v.v : v;
-}
-
-export function hasConstraints(c: Constraints): boolean {
-  return Object.values(c).some((x) => x !== undefined);
 }
 
 /** 10^k as a decimal string (exact for any k). */

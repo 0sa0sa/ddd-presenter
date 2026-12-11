@@ -42,7 +42,7 @@ export function fieldLines(L: Layout, owner: string, fields: FieldIR[], imp: Imp
   for (const f of fields) {
     const t = types.get(f.name);
     if (!t) continue;
-    const ann = pyType(t, imp, L.typeModule, { field: true });
+    const ann = pyType(t, imp, L.typeModule, { field: true, runtime: L.runtime });
     const args = fieldArgs(f.constraints);
     if (f.description) args.push(`description=${pyString(f.description)}`);
     if (t.k === "optional" && args.length === 0) {
@@ -233,7 +233,7 @@ export function eventsFile(L: Layout): PyFile {
         c.line("tenant_id: TenantId");
       }
       for (const f of ev.fields) {
-        const ann = pyType(f.type, imp, L.typeModule, { field: true });
+        const ann = pyType(f.type, imp, L.typeModule, { field: true, runtime: L.runtime });
         c.line(`${f.name}: ${ann}${f.type.k === "optional" ? " = None" : ""}`);
       }
     });
