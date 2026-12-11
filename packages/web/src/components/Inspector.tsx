@@ -1,6 +1,6 @@
-import { formatPath, symbolId, templates, type Analysis, type Diagnostic, type EditOp, type ModelIR, type Path, type RuleUsage, type SymbolKind } from "@ddd/core";
+import { formatPath, symbolId, templates, useCaseFlowText, type Analysis, type Diagnostic, type EditOp, type ModelIR, type Path, type RuleUsage, type SymbolKind } from "@ddd/core";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { describeSteps, KIND_GLYPH, KIND_LABEL, scenarioCards, type OutlineNode } from "../lib/outline.ts";
+import { KIND_GLYPH, KIND_LABEL, scenarioCards, type OutlineNode } from "../lib/outline.ts";
 import { PROPOSE_KINDS, type ProposeKind } from "../lib/propose.ts";
 import { ScenarioCardView } from "./ScenariosView.tsx";
 import { askConfirm } from "./Modal.tsx";
@@ -337,7 +337,7 @@ function Details(props: Props & { node: OutlineNode }) {
           <section>
             <h3>手順</h3>
             <pre className="expr" style={{ whiteSpace: "pre-wrap", margin: 0 }}>
-              {describeSteps(uc.steps).join("\n") || "手順がありません"}
+              {uc.steps.length ? useCaseFlowText(uc) : "手順がありません"}
             </pre>
           </section>
           <section>

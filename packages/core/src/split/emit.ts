@@ -790,6 +790,13 @@ function writeUseCase(w: Writer, u: UseCaseIR, doc: Document): void {
   w.close();
 }
 
+/** A use case as its `.flow` block (`flow name(input) { ... }`), without the YAML comments: how the editors show it. */
+export function useCaseFlowText(u: UseCaseIR): string {
+  const w = new Writer();
+  writeUseCase(w, u, new Document());
+  return w.toString().replace(/\s+$/, "");
+}
+
 // ---------------------------------------------------------------------------
 // Settings and scenarios (YAML, comments kept)
 // ---------------------------------------------------------------------------
