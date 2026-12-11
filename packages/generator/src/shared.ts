@@ -12,6 +12,7 @@ import {
   resolveType,
   SEMANTICS,
   tableOf,
+  useCaseScope,
   walkExpr,
   type AggregateIR,
   type ColumnIR,
@@ -49,6 +50,59 @@ export function paramTypes(L: ContextView, owner: AggregateIR | undefined, param
     m.set(p.name, p.required ? r.type : { k: "optional", inner: r.type });
   }
   return m;
+}
+
+/**
+ * The operands of `and` / `or` as written: a child with the same operator associates freely, any other child at or
+ * below `and` (precedence `andPrec`) is parenthesized for readability.
+ */
+export function logicalOperands(e: Extract<TExpr, { t: "binary" }>, emit: (x: TExpr) => [string, number], andPrec: number): [string, string] {
+  const side = (x: TExpr) => {
+    const [text, prec] = emit(x);
+    return (x.t === "binary" && x.op === e.op) || prec > andPrec ? text : `(${text})`;
+  };
+  return [side(e.left), side(e.right)];
+}
+
+/** Where an error class is defined: the runtime (constraint violation, not found), the security module, or the context. */
+export function errorHome(name: string): "runtime" | "security" | "errors" {
+  if (name === "ConstraintViolation" || name === "AggregateNotFound") return "runtime";
+  if (name === "NotAuthorized" || name === "Unauthenticated") return "security";
+  return "errors";
+}
+
+/** What a use case's class is constructed with. */
+export interface UseCaseDeps {
+  /** Aggregates whose repositories the steps use. */
+  readonly repos: string[];
+  readonly clock: boolean;
+  readonly ids: boolean;
+  readonly extensions: boolean;
+  readonly publisher: boolean;
+  /** `transaction: required`: the steps commit once, at the end. */
+  readonly transactional: boolean;
+  /** The use case opens a unit of work (it uses a repository, a transaction or the idempotency store). */
+  readonly unitOfWork: boolean;
+  /** The use case declares an idempotency_key. */
+  readonly idempotency: boolean;
+  /** Cross-tenant use cases record each access (`CrossTenantAudit`). */
+  readonly audit?: boolean;
+}
+
+export function useCaseDeps(L: ContextView, uc: UseCaseIR): UseCaseDeps {
+  const info = L.ca.useCases.get(uc.name)!;
+  const transactional = uc.transaction === "required";
+  return {
+    repos: info.repositories,
+    clock: info.usesClock,
+    ids: info.usesIds,
+    extensions: info.extensions.length > 0,
+    publisher: info.publishes.length > 0,
+    transactional,
+    unitOfWork: transactional || info.repositories.length > 0 || !!uc.idempotencyKey,
+    idempotency: !!uc.idempotencyKey,
+    ...(useCaseScope(L.model.security, L.ca.ir, uc) === "cross_tenant" ? { audit: true } : {}),
+  };
 }
 
 export function isDecimal(t: Type | undefined): boolean {

@@ -216,6 +216,25 @@ export interface UseCaseRefusal {
   readonly details: { readonly missingTenant?: true; readonly requiredRoles?: string[]; readonly requiredPermissions?: string[] };
 }
 
+/**
+ * Who runs a use case scenario: no one to pass (no security), a tenant context (an internal use case on tenant data
+ * runs in the tenant it is given, as a policy would pass it), no principal, or the scenario's principal.
+ */
+export type ScenarioCaller =
+  | { readonly kind: "none" }
+  | { readonly kind: "tenant"; readonly tenant: string }
+  | { readonly kind: "anonymous" }
+  | { readonly kind: "principal"; readonly principal: ResolvedPrincipal };
+
+export function scenarioCaller(L: ContextView, uc: UseCaseIR, sc: UseCaseScenarioIR): ScenarioCaller {
+  const sec = L.model.security;
+  const auth = useCaseAuthorization(L, uc);
+  if (sec?.tenancy && !auth && useCaseScope(sec, L.ca.ir, uc) === "tenant") return { kind: "tenant", tenant: DEFAULT_TENANT_IDS[tenantIdType(sec)] };
+  if (!sec || !auth) return { kind: "none" };
+  const principal = scenarioPrincipal(sec, uc, sc);
+  return principal.anonymous ? { kind: "anonymous" } : { kind: "principal", principal };
+}
+
 /** The refusal tests of a use case (needs a scenario for the command input). */
 export function useCaseRefusals(L: ContextView, uc: UseCaseIR): UseCaseRefusal[] {
   const sec = L.model.security;

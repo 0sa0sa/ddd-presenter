@@ -11,7 +11,7 @@
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
 import { principalAuthorize, queryParamsOwner, type ColumnIR, type QueryScenarioIR, type TableIR, type Type, usesPermissions } from "@ddd/core";
-import type { QueryPlan } from "../query-plan.ts";
+import { setInputs, type QueryPlan } from "../query-plan.ts";
 
 import { Code, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
@@ -676,10 +676,7 @@ function otherInput(L: TsLayout, t: Type, value: unknown, imp: TsImports): strin
 
 /** `{ status: "active", q: "x" }` as the query's input. */
 export function inputObject(L: TsLayout, plan: QueryPlan, params: Record<string, unknown>, imp: TsImports, extra: string[] = []): string {
-  const parts: string[] = [];
-  for (const p of plan.params) if (p.field.name in params) parts.push(`${prop(p.field.name)}: ${inputValue(params[p.field.name], p.type, imp, L)}`);
-  if (plan.search && plan.search.ir.param in params) parts.push(`${searchProp(plan)}: ${tsString(String(params[plan.search.ir.param]))}`);
-  parts.push(...extra);
+  const parts = [...setInputs(plan, params).map((i) => (i.kind === "param" ? `${prop(i.name)}: ${inputValue(i.value, i.type, imp, L)}` : `${searchProp(plan)}: ${tsString(i.text)}`)), ...extra];
   return parts.length ? `{ ${parts.join(", ")} }` : "{}";
 }
 

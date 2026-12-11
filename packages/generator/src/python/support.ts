@@ -1,5 +1,5 @@
 import { pascal, T, toSnake, type AccessScope, type TExpr, type Type } from "@ddd/core";
-import { isDecimal, ROUND, wrapWords } from "../shared.ts";
+import { isDecimal, logicalOperands, ROUND, wrapWords } from "../shared.ts";
 
 export { pascal, toSnake };
 
@@ -453,14 +453,8 @@ function emit(e: TExpr, ctx: ExprContext): [string, Prec] {
       return [`${wrap(emit(e.target, ctx), ATOM)}._replace(${e.fields.map((f) => `${f.name}=${emitAs(f.value, f.fieldType, ctx)}`).join(", ")})`, ATOM];
     case "binary": {
       if (e.op === "and" || e.op === "or") {
-        const p: Prec = e.op === "and" ? 1 : 0;
-        // Same-op children associate freely; everything else is parenthesized for readability.
-        const side = (x: TExpr) => {
-          const r = emit(x, ctx);
-          if (x.t === "binary" && x.op === e.op) return r[0];
-          return r[1] <= 1 ? `(${r[0]})` : r[0];
-        };
-        return [`${side(e.left)} ${e.op} ${side(e.right)}`, p];
+        const [left, right] = logicalOperands(e, (x) => emit(x, ctx), 1);
+        return [`${left} ${e.op} ${right}`, e.op === "and" ? 1 : 0];
       }
       if (e.op === "/") {
         ctx.imports.from(ctx.runtime, "divide");

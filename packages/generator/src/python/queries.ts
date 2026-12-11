@@ -6,7 +6,7 @@
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
 import { principalAuthorize, queryParamsOwner, type ColumnIR, type QueryScenarioIR, type TableIR, type Type, usesPermissions } from "@ddd/core";
-import type { QueryPlan } from "../query-plan.ts";
+import { setInputs, type QueryPlan } from "../query-plan.ts";
 import { requirementKwargs, rolesTuple, securityModule } from "./security.ts";
 import { constructAggregate, defaultTenantPy, otherTenantPy, principalPy, tenantPy } from "./tests.ts";
 
@@ -596,11 +596,8 @@ class Givens {
 
 /** `SearchMembersInput(status=MemberStatus.ACTIVE, q="x", limit=1)`. */
 function inputCall(L: Layout, plan: QueryPlan, params: Record<string, unknown>, imp: Imports, extra: string[] = []): string {
-  const parts: string[] = [];
-  for (const p of plan.params) if (p.field.name in params) parts.push(`${p.field.name}=${pyValue(params[p.field.name], p.type, vctxOf(L, imp))}`);
-  if (plan.search && plan.search.ir.param in params) parts.push(`${plan.search.ir.param}=${pyString(String(params[plan.search.ir.param]))}`);
-  parts.push(...extra);
-  return `${inputName(plan)}(${parts.join(", ")})`;
+  const parts = setInputs(plan, params).map((i) => (i.kind === "param" ? `${i.name}=${pyValue(i.value, i.type, vctxOf(L, imp))}` : `${plan.search!.ir.param}=${pyString(i.text)}`));
+  return `${inputName(plan)}(${[...parts, ...extra].join(", ")})`;
 }
 
 /** A value from `otherValue` as a Python expression. */

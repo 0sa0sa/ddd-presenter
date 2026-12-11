@@ -4,7 +4,7 @@
  * protobuf JSON by translating each call to the REST endpoint that serves it.
  */
 import { toSnake, type ApiSettings } from "@ddd/core";
-import type { CField, ServicePlan, Procedure, CType } from "../service-plan.ts";
+import { renderCType, type CField, type ServicePlan, type Procedure, type CType } from "../service-plan.ts";
 import { queryPath, useCasePath } from "./api.ts";
 import { Code, header, assemble, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
@@ -19,21 +19,8 @@ function enumConst(context: string, name: string): string {
 }
 
 /** The ConnectType expression of a planned type. */
-function typeExpr(t: CType): string {
-  switch (t.t) {
-    case "string":
-    case "int64":
-    case "bool":
-    case "timestamp":
-      return `T.${t.t}`;
-    case "enum":
-      return enumConst(t.context, t.name);
-    case "message":
-      return `msg(${tsString(t.name)})`;
-    case "list":
-      return `list(${typeExpr(t.item)})`;
-  }
-}
+const typeExpr = (t: CType): string =>
+  renderCType(t, { scalar: (name) => `T.${name}`, enum: enumConst, message: (name) => `msg(${tsString(name)})`, list: (item) => `list(${item})` });
 
 /** `f(no, name, type[, true])`. */
 function fieldExpr(field: CField): string {

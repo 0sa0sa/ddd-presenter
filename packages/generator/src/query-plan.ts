@@ -25,6 +25,14 @@ export interface QueryPlan {
   returns: string[];
 }
 
+/** The inputs a scenario sets, in parameter order, then the search text. */
+export function setInputs(plan: QueryPlan, params: Record<string, unknown>): ({ kind: "param"; name: string; value: unknown; type: Type } | { kind: "search"; text: string })[] {
+  return [
+    ...plan.params.filter((p) => p.field.name in params).map((p) => ({ kind: "param" as const, name: p.field.name, value: params[p.field.name], type: p.type })),
+    ...(plan.search && plan.search.ir.param in params ? [{ kind: "search" as const, text: String(params[plan.search.ir.param]) }] : []),
+  ];
+}
+
 /** Resolves a validated query. Returns undefined if something does not resolve (the model has errors). */
 export function planQuery(ctx: ContextIR, fieldTypes: Map<string, Map<string, Type>>, q: QueryIR, security?: SecurityIR): QueryPlan | undefined {
   const aggregate = ctx.aggregates.find((a) => a.name === q.from);

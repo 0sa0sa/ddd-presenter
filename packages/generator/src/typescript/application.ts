@@ -9,7 +9,7 @@ import { camel, ident, pascal, prop, toSnake } from "./names.ts";
 import { rolesLiteral } from "./security.ts";
 import { tsType } from "./types.ts";
 import { stepLines } from "../docs.ts";
-import { bindings, paramTypes, requirementText, useCaseAuthorization, type UseCaseAuthorization } from "../shared.ts";
+import { bindings, paramTypes, requirementText, useCaseAuthorization, useCaseDeps, type UseCaseAuthorization, type UseCaseDeps } from "../shared.ts";
 
 export function repoName(aggregate: string): string {
   return `${camel(toSnake(aggregate))}Repository`;
@@ -83,40 +83,14 @@ export function extensionSignature(L: TsLayout, x: { name: string; parameters: {
   return `${prop(x.name)}(${x.parameters.map((p) => `${ident(p.name)}: ${tsType(types.get(p.name)!, imp, L)}`).join(", ")})`;
 }
 
-interface Deps {
-  repos: string[];
-  clock: boolean;
-  ids: boolean;
-  extensions: boolean;
-  publisher: boolean;
-  uow: boolean;
-  idempotency: boolean;
-  /** Cross-tenant use cases record each access (`CrossTenantAudit`). */
-  audit?: boolean;
-}
-
-export function useCaseDeps(L: TsLayout, uc: UseCaseIR): Deps {
-  const info = L.ca.useCases.get(uc.name)!;
-  return {
-    repos: info.repositories,
-    clock: info.usesClock,
-    ids: info.usesIds,
-    extensions: info.extensions.length > 0,
-    publisher: info.publishes.length > 0,
-    uow: uc.transaction === "required",
-    idempotency: !!uc.idempotencyKey,
-    ...(L.scopeOf(uc) === "cross_tenant" ? { audit: true } : {}),
-  };
-}
-
 /** Constructor dependencies in a stable order (shared with the test generator), like the Python target. */
-export function depParams(d: Deps): { name: string; type: string }[] {
+export function depParams(d: UseCaseDeps): { name: string; type: string }[] {
   const out = d.repos.map((r) => ({ name: repoName(r), type: `${r}Repository` }));
   if (d.clock) out.push({ name: "clock", type: "Clock" });
   if (d.ids) out.push({ name: "ids", type: "IdGenerator" });
   if (d.extensions) out.push({ name: "extensions", type: "Extensions" });
   if (d.publisher) out.push({ name: "eventPublisher", type: "EventPublisher" });
-  if (d.uow) out.push({ name: "unitOfWork", type: "UnitOfWork" });
+  if (d.transactional) out.push({ name: "unitOfWork", type: "UnitOfWork" });
   if (d.idempotency) out.push({ name: "idempotencyStore", type: "IdempotencyStore" });
   if (d.audit) out.push({ name: "audit", type: "CrossTenantAudit" });
   return out;
@@ -205,7 +179,7 @@ function useCase(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
       c.line();
     }
     const doc = [
-      deps.uow
+      deps.transactional
         ? "Runs the steps in one transaction. Events marked publish_after_commit are published only after a successful commit."
         : "Runs the steps without a transaction boundary.",
     ];
@@ -265,7 +239,7 @@ function useCase(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
       ...(runUsesTenant ? ["tenant: TenantId"] : []),
       ...(afterCommitSteps ? ["afterCommit: DomainEvent[]"] : []),
     ];
-    const executeAwaits = runIsAsync || !!uc.idempotencyKey || deps.uow || (afterCommitSteps && deps.publisher) || !!deps.audit;
+    const executeAwaits = runIsAsync || !!uc.idempotencyKey || deps.transactional || (afterCommitSteps && deps.publisher) || !!deps.audit;
     const authorizeFirst = () => {
       if (!auth) return;
       if (!rbac) {
@@ -324,7 +298,7 @@ function useCase(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
       const record = () => {
         if (uc.idempotencyKey) c.line(`await this.#idempotencyStore.record(${useCaseName}, key, { value: ${ret === "void" ? "null" : "result"} });`);
       };
-      if (deps.uow) {
+      if (deps.transactional) {
         if (ret !== "void") c.line(`let result: ${ret};`);
         c.line("try {");
         c.indent(() => {

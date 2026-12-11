@@ -5,7 +5,7 @@ import { Code, EXIT_PARAMS, comment, emitAs, emitExpr, MAX_LINE, pascal, pyStrin
 
 import { accessCtx, requirementKwargs, rolesTuple, securityModule } from "./security.ts";
 import { stepLines } from "../docs.ts";
-import { bindings, paramTypes, requirementText, useCaseAuthorization } from "../shared.ts";
+import { bindings, paramTypes, requirementText, useCaseAuthorization, useCaseDeps, type UseCaseDeps } from "../shared.ts";
 
 export function repoAttr(aggregate: string): string {
   return `${toSnake(aggregate)}_repository`;
@@ -161,41 +161,8 @@ export function resolveReturn(L: Layout, src: string): Type {
   return r.type;
 }
 
-interface Deps {
-  /** Aggregates whose repositories the steps use (through the unit of work). */
-  repos: string[];
-  clock: boolean;
-  ids: boolean;
-  extensions: boolean;
-  publisher: boolean;
-  /** `transaction: required`: the steps commit once, at the end. */
-  transactional: boolean;
-  /** The use case opens a unit of work (it uses a repository, a transaction or the idempotency store). */
-  unitOfWork: boolean;
-  /** The use case declares an idempotency_key. */
-  idempotency: boolean;
-  /** Cross-tenant use cases record each access (`CrossTenantAudit`). */
-  audit?: boolean;
-}
-
-export function useCaseDeps(L: Layout, uc: UseCaseIR): Deps {
-  const info = L.ca.useCases.get(uc.name)!;
-  const transactional = uc.transaction === "required";
-  return {
-    repos: info.repositories,
-    clock: info.usesClock,
-    ids: info.usesIds,
-    extensions: info.extensions.length > 0,
-    publisher: info.publishes.length > 0,
-    transactional,
-    unitOfWork: transactional || info.repositories.length > 0 || !!uc.idempotencyKey,
-    idempotency: !!uc.idempotencyKey,
-    ...(L.scopeOf(uc) === "cross_tenant" ? { audit: true } : {}),
-  };
-}
-
 /** Constructor keyword names, in a stable order (shared with the test generator). */
-export function depParams(d: Deps): { name: string; type: string }[] {
+export function depParams(d: UseCaseDeps): { name: string; type: string }[] {
   const out: { name: string; type: string }[] = [];
   if (d.unitOfWork) out.push({ name: "unit_of_work", type: "UnitOfWork" });
   if (d.clock) out.push({ name: "clock", type: "Clock" });

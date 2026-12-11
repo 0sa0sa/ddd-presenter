@@ -6,7 +6,6 @@ import {
   derivedTestName,
   OTHER_TENANT_IDS,
   principalAuthorize,
-  scenarioPrincipal,
   TENANT_FIELD,
   type ResolvedPrincipal,
   type SecurityIR,
@@ -18,7 +17,7 @@ import {
   type UseCaseScenarioIR,
 } from "@ddd/core";
 
-import { depParams, repoName, useCaseClass, useCaseDeps } from "./application.ts";
+import { depParams, repoName, useCaseClass } from "./application.ts";
 import { assemble, Code, header, relativeSpecifier, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
@@ -26,8 +25,8 @@ import { prop } from "./names.ts";
 import { inMemoryReaders } from "./queries.ts";
 import { tsType } from "./types.ts";
 import { expectEqual, record, typedValue } from "./values.ts";
-import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
-import { aggregateScenarioPlan, otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
+import { describeThen, errorHome, scenarioDoc, useCaseAuthorization, useCaseDeps } from "../shared.ts";
+import { aggregateScenarioPlan, otherTenantCase, scenarioCaller, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.ts — in-memory adapters for the ports of one context
@@ -113,9 +112,8 @@ export function testFile(L: TsLayout, module: string, doc: string, imp: TsImport
 }
 
 export function importError(L: TsLayout, imp: TsImports, name: string): void {
-  if (name === "ConstraintViolation" || name === "AggregateNotFound") imp.value(L.runtime, name);
-  else if (name === "NotAuthorized" || name === "Unauthenticated") imp.value(L.security, name);
-  else imp.value(L.mod("errors"), name);
+  const home = errorHome(name);
+  imp.value(home === "runtime" ? L.runtime : home === "security" ? L.security : L.mod("errors"), name);
 }
 
 /** Whether values of `t` survive JSON (entities are class instances, which a schema accepts only as instances). */
@@ -321,14 +319,14 @@ export function useCaseSetup(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseSce
   imp.value(L.useCases, cls);
   const g = sc.given;
   const T = (p: string) => imp.value(L.contextTesting, p);
-  if (deps.uow) {
+  if (deps.transactional) {
     T("FakeUnitOfWork");
     c.line("const unitOfWork = new FakeUnitOfWork();");
   }
   const repos = new Set([...deps.repos, ...g.aggregates.map((a) => a.type), ...(Array.isArray(then.state) ? then.state.map((s) => s.aggregate) : [])]);
   for (const r of [...repos].sort()) {
     T(`InMemory${r}Repository`);
-    c.line(`const ${repoName(r)} = new InMemory${r}Repository(${deps.uow ? "unitOfWork" : ""});`);
+    c.line(`const ${repoName(r)} = new InMemory${r}Repository(${deps.transactional ? "unitOfWork" : ""});`);
   }
   const tenant = scenarioTenant(L, uc, sc);
   for (const a of g.aggregates) c.line(`${repoName(a.type)}.seed(${build(L, a.type, "aggregate", a.fields, imp, tenant)});`);
@@ -354,7 +352,7 @@ export function useCaseSetup(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseSce
   }
   if (deps.idempotency) {
     T("InMemoryIdempotencyStore");
-    c.line(`const idempotencyStore = new InMemoryIdempotencyStore(${deps.uow ? "unitOfWork" : ""});`);
+    c.line(`const idempotencyStore = new InMemoryIdempotencyStore(${deps.transactional ? "unitOfWork" : ""});`);
   }
   if (deps.audit) {
     T("RecordingCrossTenantAudit");
@@ -391,7 +389,7 @@ function useCaseScenario(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenari
       importError(L, imp, then.raises);
       T("expectRejects");
       c.line(`await expectRejects(() => ${call}, ${then.raises});`);
-      if (deps.uow) {
+      if (deps.transactional) {
         c.line("expect(unitOfWork.committed).toBe(false);");
         // Authorization may refuse before the transaction starts (nothing to roll back).
         if (then.raises !== "NotAuthorized" && then.raises !== "Unauthenticated") c.line("expect(unitOfWork.rolledBack).toBe(true);");
@@ -399,7 +397,7 @@ function useCaseScenario(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenari
     } else {
       c.line(needsResult ? `const result = await ${call};` : `await ${call};`);
       if (then.returns && info.returnType) c.line(expectEqual("result", then.returns.value, info.returnType, imp, L));
-      if (deps.uow) c.line("expect(unitOfWork.committed).toBe(true);");
+      if (deps.transactional) c.line("expect(unitOfWork.committed).toBe(true);");
     }
     if (deps.audit) {
       // Cross-tenant: the access was recorded (before anything was loaded) — unless authorization refused it.
@@ -472,17 +470,19 @@ export function commandRecord(L: TsLayout, uc: UseCaseIR, input: Record<string, 
 
 /** Declares `principal` for a scenario of a use case that needs one; returns the extra execute argument. */
 function principalArg(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR, imp: TsImports): string {
-  const sec = L.model.security;
-  if (sec?.tenancy && !useCaseAuthorization(L, uc) && L.scopeOf(uc) === "tenant") {
-    // An internal use case on tenant data runs in the tenant it is given (as a policy would pass it).
-    c.line(`const context = { tenantId: ${tenantLiteral(L, imp, defaultTenant(L))} };`);
-    return ", context";
+  const caller = scenarioCaller(L, uc, sc);
+  switch (caller.kind) {
+    case "none":
+      return "";
+    case "anonymous":
+      return ", null";
+    case "tenant":
+      c.line(`const context = { tenantId: ${tenantLiteral(L, imp, caller.tenant)} };`);
+      return ", context";
+    case "principal":
+      c.line(`const principal = ${principalLiteral(L, caller.principal, imp)};`);
+      return ", principal";
   }
-  if (!sec || !useCaseAuthorization(L, uc)) return "";
-  const p = scenarioPrincipal(sec, uc, sc);
-  if (p.anonymous) return ", null";
-  c.line(`const principal = ${principalLiteral(L, p, imp)};`);
-  return ", principal";
 }
 
 /** Test doubles of a use case whose repositories fail the test when touched (authorization must come first). */
@@ -496,7 +496,7 @@ function untouchedSetup(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): vo
       c.block("save: (): never =>", () => c.line('throw new Error("saved before authorization");'), ",");
     }, ";");
   }
-  if (deps.uow) {
+  if (deps.transactional) {
     T("FakeUnitOfWork");
     c.line("const unitOfWork = new FakeUnitOfWork();");
   }
@@ -572,7 +572,7 @@ function authorizationTests(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports)
       if (k.principal !== "null") c.line(`const principal = ${k.principal};`);
       c.line(`const error = await expectRejects(() => useCase.execute(command, ${k.principal === "null" ? "null" : "principal"}), ${k.error});`);
       c.line(`expect(error.details).toEqual(${k.details});`);
-      if (deps.uow) c.line("expect(unitOfWork.committed).toBe(false);");
+      if (deps.transactional) c.line("expect(unitOfWork.committed).toBe(false);");
       if (deps.publisher) c.line("expect(eventPublisher.published).toEqual([]);");
       if (deps.audit) c.line("expect(audit.accesses).toEqual([]);");
     }, ");");
@@ -599,7 +599,7 @@ function otherTenantTest(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): v
     c.line(`const command = ${uc.command}.create(${commandRecord(L, uc, sc.when.input, imp)});`);
     c.line(`const principal = ${principalLiteral(L, other.principal, imp)};`);
     c.line(`await expectRejects(() => useCase.execute(command, principal), ${error});`);
-    if (deps.uow) c.line("expect(unitOfWork.committed).toBe(false);");
+    if (deps.transactional) c.line("expect(unitOfWork.committed).toBe(false);");
     if (deps.publisher) c.line("expect(eventPublisher.published).toEqual([]);");
   }, ");");
   const given = sc.given.aggregates.find((a) => a.type === aggregate)!;

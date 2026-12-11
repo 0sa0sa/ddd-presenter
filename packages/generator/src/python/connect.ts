@@ -4,7 +4,7 @@
  * procedures of the model's contract over its use cases and queries), plus `tests/generated/test_connect.py`.
  */
 import { tenantIdType, DEFAULT_TENANT_IDS, pascal, toSnake, type ModelIR } from "@ddd/core";
-import type { CField, ServicePlan, CType } from "../service-plan.ts";
+import { renderCType, type CField, type ServicePlan, type CType } from "../service-plan.ts";
 import { assemble, header, ModuleImports } from "./layout.ts";
 import type { PyFile } from "./domain.ts";
 import { Code, docstringLines, pyString } from "./support.ts";
@@ -26,21 +26,8 @@ function enumConst(context: string, name: string): string {
   return `_${toSnake(context).toUpperCase()}_${toSnake(name).toUpperCase()}`;
 }
 
-function typeExpr(t: CType): string {
-  switch (t.t) {
-    case "string":
-    case "int64":
-    case "bool":
-    case "timestamp":
-      return t.t.toUpperCase();
-    case "enum":
-      return enumConst(t.context, t.name);
-    case "message":
-      return `msg(${pyString(t.name)})`;
-    case "list":
-      return `lst(${typeExpr(t.item)})`;
-  }
-}
+const typeExpr = (t: CType): string =>
+  renderCType(t, { scalar: (name) => name.toUpperCase(), enum: enumConst, message: (name) => `msg(${pyString(name)})`, list: (item) => `lst(${item})` });
 
 function fieldExpr(field: CField): string {
   return `f(${field.no}, ${pyString(field.name)}, ${typeExpr(field.type)}${field.optional ? ", True" : ""})`;
