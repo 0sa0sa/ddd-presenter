@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Board, BoardItem } from "@ddd/core";
+import { applyBoardOps, toggleVote, type Board, type BoardItem } from "@ddd/core";
 import { ApiError } from "../src/api.ts";
 import { setCurrentUser } from "../src/lib/currentUser.ts";
 import { ProjectSession, projectSession, type Api } from "../src/lib/projectSession.ts";
@@ -63,7 +63,7 @@ interface Stored<T> {
   value: T;
 }
 
-/** An in-memory server with the API's optimistic-concurrency rules; responses can be held to simulate a slow network. */
+/** An in-memory server with the API's concurrency rules (409 for the model, item-level operations for boards); responses can be held to simulate a slow network. */
 function fakeServer(init: { model?: string; board?: Board } = {}) {
   const model: Stored<string> = { version: 1, value: init.model ?? "a" };
   const boards = new Map<string, Stored<Board>>([["main", { version: 1, value: init.board ?? board() }]]);
@@ -82,7 +82,7 @@ function fakeServer(init: { model?: string; board?: Board } = {}) {
       concurrent--;
     }
   };
-  const api: Api = {
+  const apiAs = (user: string): Api => ({
     model: async () => {
       log.push("GET model");
       return { version: model.version, yaml: model.value, role: "editor" };
@@ -101,24 +101,25 @@ function fakeServer(init: { model?: string; board?: Board } = {}) {
       log.push(`GET board ${boardId}`);
       const b = boards.get(boardId)!;
       await wait();
-      return { id: boardId, name: boardId, version: b.version, board: b.value, updated_at: null, updated_by: "bob", role: "editor" };
+      return { id: boardId, name: boardId, version: b.version, board: b.value, updated_at: null, updated_by: "bob", role: "editor", user };
     },
-    saveBoard: async (_id, value, base, boardId = "main") => {
-      log.push(`PUT board ${boardId} base=${base}`);
+    boardOps: async (_id, ops, boardId = "main") => {
+      log.push(`POST board ${boardId} by ${user}`);
       const b = boards.get(boardId)!;
-      const conflict = base !== b.version ? { current_version: b.version, board: b.value } : undefined;
-      if (!conflict) Object.assign(b, { version: b.version + 1, value });
-      const v = b.version;
+      const r = applyBoardOps(b.value, ops, user);
+      if ("board" in r) Object.assign(b, { version: b.version + 1, value: r.board });
+      const answer = { version: b.version, board: b.value };
       await wait();
-      if (conflict) throw new ApiError(409, "The board was changed by someone else", conflict);
-      return { version: v, board: value };
+      if ("error" in r) throw new ApiError(403, r.error, { error: r.error, code: "forbidden" });
+      return answer;
     },
     boards: async () => ({ boards: [...boards.keys()].map((id) => ({ id, name: id, version: 1, stickies: 0, updated_at: null, updated_by: null })) }),
     architectureLayout: async () => ({ levels: {} }),
     saveArchitectureLayout: async (_id, _level, positions, base) => ({ version: base + 1, positions }),
-  };
+  });
   return {
-    api,
+    api: apiAs("alice"),
+    apiAs,
     log,
     model,
     boards,
@@ -144,14 +145,14 @@ function fakeServer(init: { model?: string; board?: Board } = {}) {
     fail(e: ApiError | undefined) {
       failWith = e;
     },
-    puts: () => log.filter((l) => l.startsWith("PUT")),
+    puts: () => log.filter((l) => l.startsWith("PUT") || l.startsWith("POST")),
   };
 }
 
 async function openBoard(init: Board) {
   const server = fakeServer({ board: init });
   const clock = new Clock();
-  const session = new ProjectSession("p", { user: "alice", api: server.api, timers: clock, storage: new MemoryStorage() });
+  const session = new ProjectSession("p", { user: "user-id-1", api: server.api, timers: clock, storage: new MemoryStorage() });
   const store = session.board("main");
   const leave = store.subscribe(() => undefined);
   await clock.advance(0);
@@ -164,18 +165,18 @@ describe("board sync", () => {
     store.edit((b) => ({ ...b, items: [...b.items, sticky("b", "B")] }));
     expect(store.get().dirty).toBe(true);
     await clock.advance(800);
-    expect(server.puts()).toEqual(["PUT board main base=1"]);
+    expect(server.puts()).toEqual(["POST board main by alice"]);
     expect(texts(server.boards.get("main")!.value)).toEqual(["A", "B"]);
     expect(store.get().dirty).toBe(false);
   });
 
-  test("leaving the board right after an edit, when someone else saved meanwhile, merges once and stops (no 409 loop)", async () => {
+  test("leaving the board right after an edit, when someone else saved meanwhile, sends the edit once on top of theirs", async () => {
     const { server, clock, store, leave } = await openBoard(board(sticky("a", "A")));
     store.edit((b) => ({ ...b, items: [...b.items, sticky("mine", "Mine")] }));
     server.otherSavesBoard(board(sticky("a", "A"), sticky("theirs", "Theirs")));
     leave();
     await clock.advance(60_000);
-    expect(server.puts()).toEqual(["PUT board main base=1", "PUT board main base=2"]);
+    expect(server.puts()).toEqual(["POST board main by alice"]);
     expect(texts(server.boards.get("main")!.value)).toEqual(["A", "Mine", "Theirs"]);
     expect(clock.pending).toBe(0);
   });
@@ -213,19 +214,18 @@ describe("board sync", () => {
     expect(texts(store.get().local)).toEqual(["A", "Theirs"]);
   });
 
-  test("on a slow network, saves never overlap and the last edit is saved without a self-inflicted conflict", async () => {
+  test("on a slow network, saves never overlap and the last edit is saved", async () => {
     const { server, clock, store } = await openBoard(board());
     const release = server.hold();
     store.edit((b) => ({ ...b, items: [sticky("1", "one")] }));
     await clock.advance(800); // first PUT is out and does not answer
     store.edit((b) => ({ ...b, items: [...b.items, sticky("2", "two")] }));
     await clock.advance(5000);
-    expect(server.puts()).toEqual(["PUT board main base=1"]);
+    expect(server.puts()).toEqual(["POST board main by alice"]);
     release();
     await clock.advance(5000);
     expect(server.maxConcurrent).toBe(1);
-    expect(server.puts()).toEqual(["PUT board main base=1", "PUT board main base=2"]);
-    expect(store.get().note).toBeUndefined();
+    expect(server.puts()).toEqual(["POST board main by alice", "POST board main by alice"]);
     expect(texts(server.boards.get("main")!.value)).toEqual(["one", "two"]);
   });
 
@@ -263,13 +263,11 @@ describe("board sync", () => {
     });
   }
 
-  test("a save refused for good (someone else's votes, 403) is dropped by reloading the server's board", async () => {
-    const { server, clock, store } = await openBoard(board(sticky("a", "A")));
-    server.fail(new ApiError(403, "Only bob can change their own votes", { error: "Only bob can change their own votes", code: "forbidden" }));
-    store.edit((b) => ({ ...b, items: [{ ...b.items[0]!, votes: [] }] }));
+  test("a save refused for good (removing someone else's comment, 403) is dropped by reloading the server's board", async () => {
+    const { server, clock, store } = await openBoard(board({ ...sticky("a", "A"), comments: [{ id: "c1", author: "bob", text: "!", at: "t" }] }));
+    store.edit((b) => ({ ...b, items: [sticky("a", "A")] }));
     await clock.advance(800);
-    expect(store.get().error).toMatchObject({ status: 403, retrying: false });
-    server.fail(undefined);
+    expect(store.get().error).toMatchObject({ status: 403, retrying: false, message: "bob さんのコメントは本人しか消せません。ボードを読み込み直してください" });
     server.otherSavesBoard(board(sticky("a", "A"), sticky("b", "B")));
     await store.reload();
     expect(store.get().error).toBeUndefined();
@@ -279,11 +277,6 @@ describe("board sync", () => {
 
   test("the board the server stored (comments signed with the session user) becomes the shown board", async () => {
     const { server, clock, store } = await openBoard(board(sticky("a", "A")));
-    const save = server.api.saveBoard;
-    server.api.saveBoard = async (...args) => {
-      const r = await save(...args);
-      return { ...r, board: { ...r.board, items: r.board.items.map((i) => ({ ...i, comments: i.comments?.map((c) => ({ ...c, author: "alice" })) })) } };
-    };
     store.edit((b) => ({ ...b, items: [{ ...b.items[0]!, comments: [{ id: "c1", author: "", text: "hi", at: "" }] }] }));
     await clock.advance(800);
     expect(store.get().local?.items[0]?.comments?.[0]?.author).toBe("alice");
@@ -310,14 +303,47 @@ describe("board sync", () => {
     expect(texts(server.boards.get("main")!.value)).toEqual(["one", "two"]);
   });
 
-  test("a sticky both sides changed keeps ours and reports the conflict", async () => {
+  test("someone moving a sticky while we rename it keeps both changes, with nothing to resolve", async () => {
     const { server, clock, store } = await openBoard(board(sticky("a", "A")));
     store.edit((b) => ({ ...b, items: [sticky("a", "ours")] }));
-    server.otherSavesBoard(board(sticky("a", "theirs")));
+    server.otherSavesBoard(board(sticky("a", "A", 300)));
     await clock.advance(800);
+    expect(server.boards.get("main")!.value.items).toEqual([sticky("a", "ours", 300)]);
+    expect(store.get()).toMatchObject({ dirty: false, local: { items: [sticky("a", "ours", 300)] } });
+  });
+
+  test("edits made while a save is out are kept on top of the board the save returns, without undoing other people's stickies", async () => {
+    const { server, clock, store } = await openBoard(board(sticky("a", "A")));
+    const release = server.hold();
+    server.otherSavesBoard(board(sticky("a", "A"), sticky("theirs", "Theirs")));
+    store.edit((b) => ({ ...b, items: [...b.items, sticky("1", "one")] }));
+    await clock.advance(800); // the save is out
+    store.edit((b) => ({ ...b, items: [...b.items, sticky("2", "two")] }));
+    release();
     await clock.advance(0);
-    expect(texts(server.boards.get("main")!.value)).toEqual(["ours"]);
-    expect(store.get().note?.conflicts.map((c) => c.id)).toEqual(["a"]);
+    expect(texts(store.get().local)).toEqual(["A", "Theirs", "one", "two"]);
+    await clock.advance(800);
+    expect(texts(server.boards.get("main")!.value)).toEqual(["A", "Theirs", "one", "two"]);
+    expect(store.get().dirty).toBe(false);
+  });
+
+  test("two people voting on the same sticky at once both keep their vote", async () => {
+    const server = fakeServer({ board: board(sticky("a", "A")) });
+    const clock = new Clock();
+    const open = async (user: string) => {
+      const s = new ProjectSession("p", { user: `id-of-${user}`, api: server.apiAs(user), timers: clock, storage: new MemoryStorage() }).board("main");
+      s.subscribe(() => undefined);
+      return s;
+    };
+    const [alice, bob] = [await open("alice"), await open("bob")];
+    await clock.advance(0);
+    alice.edit((b) => toggleVote(b, "a", "alice"));
+    bob.edit((b) => toggleVote(b, "a", "bob"));
+    await clock.advance(800);
+    expect(server.boards.get("main")!.value.items[0]!.votes).toEqual(["alice", "bob"]);
+    for (const s of [alice, bob]) expect([s.get().dirty, s.get().error, s.get().conflict]).toEqual([false, undefined, undefined]);
+    await clock.advance(4000);
+    expect(alice.get().local?.items[0]?.votes).toEqual(["alice", "bob"]);
   });
 
   test("polling stops when nobody looks at the board", async () => {

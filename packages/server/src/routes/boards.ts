@@ -1,5 +1,5 @@
 /** Discovery boards (EventStorming canvas). */
-import { type Board, emptyBoard } from "@ddd/core";
+import { applyBoardOps, type Board, emptyBoard, parseBoardOps } from "@ddd/core";
 import type { Context, Hono } from "hono";
 import { checkAuthorship } from "../board-authorship.ts";
 import { newId, now } from "../db.ts";
@@ -27,7 +27,7 @@ export function boardsRoutes(app: Hono<Env>, deps: Deps): void {
   const getBoard = (c: Context<Env>, boardId: string) => {
     const { project, role } = loadProject(c);
     const row = requireBoard(project.id, boardId);
-    return c.json({ id: boardId, name: row?.name ?? "メイン", version: row?.version ?? 0, board: row ? JSON.parse(row.json) : emptyBoard(), updated_at: row?.updated_at ?? null, updated_by: row?.updated_by ?? null, role });
+    return c.json({ id: boardId, name: row?.name ?? "メイン", version: row?.version ?? 0, board: row ? JSON.parse(row.json) : emptyBoard(), updated_at: row?.updated_at ?? null, updated_by: row?.updated_by ?? null, role, user: c.get("user").username });
   };
 
   const putBoard = async (c: Context<Env>, boardId: string) => {
@@ -51,6 +51,31 @@ export function boardsRoutes(app: Hono<Env>, deps: Deps): void {
         return;
       }
       version = current + 1;
+      if (row) db.query("UPDATE project_boards SET version = ?, json = ?, updated_by = ?, updated_at = ? WHERE project_id = ? AND board_id = ?").run(version, json, c.get("user").id, now(), project.id, boardId);
+      else
+        db.query("INSERT INTO project_boards (project_id, board_id, name, position, created_at, version, json, updated_by, updated_at) VALUES (?, ?, 'メイン', 0, ?, ?, ?, ?, ?)").run(project.id, boardId, now(), version, json, c.get("user").id, now());
+    })();
+    return c.json({ version, board });
+  };
+
+  /** Applies the sender's item-level changes on top of the board as it is now: concurrent edits never conflict. */
+  const applyOps = async (c: Context<Env>, boardId: string) => {
+    const { project } = loadProject(c, "editor");
+    const b = await body<{ ops?: unknown }>(c, BODY_BOARD);
+    const ops = parseBoardOps(b.ops);
+    if (!ops) return fail(400, "invalid_request", "ops is invalid");
+    let board = emptyBoard();
+    let version = 0;
+    db.transaction(() => {
+      const row = requireBoard(project.id, boardId);
+      const stored: Board = row ? JSON.parse(row.json) : emptyBoard();
+      const applied = applyBoardOps(stored, ops, c.get("user").username);
+      if ("error" in applied) return fail(403, "forbidden", applied.error);
+      board = checkedBoard(applied.board);
+      const json = JSON.stringify(board);
+      version = row?.version ?? 0;
+      if (row && row.json === json) return;
+      version++;
       if (row) db.query("UPDATE project_boards SET version = ?, json = ?, updated_by = ?, updated_at = ? WHERE project_id = ? AND board_id = ?").run(version, json, c.get("user").id, now(), project.id, boardId);
       else
         db.query("INSERT INTO project_boards (project_id, board_id, name, position, created_at, version, json, updated_by, updated_at) VALUES (?, ?, 'メイン', 0, ?, ?, ?, ?, ?)").run(project.id, boardId, now(), version, json, c.get("user").id, now());
@@ -109,4 +134,5 @@ export function boardsRoutes(app: Hono<Env>, deps: Deps): void {
 
   app.get("/api/projects/:projectId/boards/:boardId", (c) => getBoard(c, c.req.param("boardId")));
   app.put("/api/projects/:projectId/boards/:boardId", (c) => putBoard(c, c.req.param("boardId")));
+  app.post("/api/projects/:projectId/boards/:boardId/ops", (c) => applyOps(c, c.req.param("boardId")));
 }
