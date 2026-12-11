@@ -1,7 +1,7 @@
-import { operationPlan, principalAuthorize, recordPlan, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type FieldIR, type InvariantIR, type PlannedEvent, type Type, type ValueObjectIR } from "@ddd/core";
+import { operationPlan, principalAuthorize, recordPlan, typeToString, type AggregateIR, type Constraints, type EntityIR, type FieldIR, type InvariantIR, type PlannedEvent, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
-import { namedDeps, topoSort } from "../shared.ts";
+import { namedDeps, paramTypes, topoSort } from "../shared.ts";
 
 export interface PyFile {
   path: string;
@@ -318,22 +318,6 @@ function paramSig(L: Layout, params: { name: string; type: string; required: boo
       return `${p.name}: ${pyType(t, imp, L.typeModule, { field: false })}${t.k === "optional" ? " = None" : ""}`;
     })
     .join(", ");
-}
-
-export function paramTypes(L: Layout, owner: AggregateIR | undefined, params: { name: string; type: string; required: boolean }[]): Map<string, Type> {
-  // Parameter types are resolved the same way as fields; reuse the resolver through core.
-  const m = new Map<string, Type>();
-  for (const p of params) {
-    const r = resolve(L, p.type, owner?.name);
-    m.set(p.name, p.required ? r : { k: "optional", inner: r });
-  }
-  return m;
-}
-
-function resolve(L: Layout, src: string, aggregate?: string): Type {
-  const r = resolveType(src, { context: L.ca.ir, aggregate });
-  if (!r.ok) throw new Error(`unresolved type ${src} (model must be validated before generation)`);
-  return r.type;
 }
 
 function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {

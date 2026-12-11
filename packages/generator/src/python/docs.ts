@@ -2,7 +2,7 @@ import type { Analysis } from "@ddd/core";
 import { contextReadme as readme } from "../docs.ts";
 import type { PyFile } from "./domain.ts";
 import type { Layout } from "./layout.ts";
-import { policyClass } from "./policies.ts";
+import { policyClass } from "../policy-plan.ts";
 
 export function contextReadme(L: Layout, analysis: Analysis): PyFile {
   const content = readme(L, analysis, {

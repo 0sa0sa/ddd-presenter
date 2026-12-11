@@ -6,7 +6,6 @@ import {
   derivedTestName,
   OTHER_TENANT_IDS,
   principalAuthorize,
-  scenarioPrincipal,
   TENANT_FIELD,
   type ResolvedPrincipal,
   type AggregateIR,
@@ -17,14 +16,14 @@ import {
   type UseCaseScenarioIR,
 } from "@ddd/core";
 
-import { depParams, repoAttr, resolveReturn, useCaseDeps } from "./application.ts";
+import { depParams, repoAttr, resolveReturn } from "./application.ts";
 import { securityModule } from "./security.ts";
-import { paramTypes, type PyFile } from "./domain.ts";
+import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { pyInMemoryReaders } from "./queries.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
-import { describeThen, scenarioDoc, useCaseAuthorization } from "../shared.ts";
-import { otherTenantCase, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
+import { describeThen, errorHome, paramTypes, scenarioDoc, useCaseAuthorization, useCaseDeps } from "../shared.ts";
+import { aggregateScenarioPlan, otherTenantCase, scenarioCaller, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.py — in-memory adapters for the generated ports
@@ -384,46 +383,36 @@ export function aggregateTestFile(L: Layout, ag: AggregateIR): PyFile | undefine
 }
 
 function importError(L: Layout, imp: Imports, name: string): void {
-  if (name === "ConstraintViolation" || name === "AggregateNotFound") imp.from(L.runtime, name);
-  else if (name === "NotAuthorized" || name === "Unauthenticated") imp.from(securityModule(L.model), name);
-  else imp.from(L.mod("errors"), name);
+  const home = errorHome(name);
+  imp.from(home === "runtime" ? L.runtime : home === "security" ? securityModule(L.model) : L.mod("errors"), name);
 }
 
 function aggregateScenario(L: Layout, c: Code, ag: AggregateIR, sc: AggregateScenarioIR, types: Map<string, Type>, imp: Imports, vctx: ValueContext): void {
-  const w = sc.when;
-  const then = sc.then;
-  const whenText =
-    w.kind === "construct" ? `construct ${ag.name}` : w.kind === "operation" ? `${ag.name}.${w.operation}(...)` : `${ag.name}.${w.factory}(...)`;
+  const plan = aggregateScenarioPlan(L, ag, sc);
+  const w = plan.call;
   c.line().line();
   c.line(`def test_${sc.name}() -> None:`);
   c.indent(() => {
-    c.docstring(scenarioDoc(sc, [...(sc.given ? ["Given: an existing aggregate"] : []), `When: ${whenText}`, `Then: ${describeThen(then).join("; ")}`]));
-    if (sc.given) c.line(`aggregate = ${constructAggregate(L, ag.name, sc.given.aggregate, vctx, imp)}`);
+    c.docstring(plan.doc);
+    if (plan.given) c.line(`aggregate = ${constructAggregate(L, ag.name, plan.given, vctx, imp)}`);
     let call: string;
     if (w.kind === "construct") call = constructAggregate(L, ag.name, w.fields, vctx, imp);
     else {
-      const member = w.kind === "operation" ? ag.operations.find((o) => o.name === w.operation)! : ag.factories.find((f) => f.name === w.factory)!;
-      const pt = paramTypes(L, ag, member.parameters);
-      // A factory of a tenant-scoped aggregate takes the tenant it creates the aggregate in.
-      const tenantArg = w.kind === "factory" && L.tenantScoped(ag) ? [`tenant_id=${tenantPy(L, imp, defaultTenantPy(L))}`] : [];
-      const args = [...tenantArg, ...member.parameters.filter((p) => p.name in w.args).map((p) => `${p.name}=${pyValue(w.args[p.name], pt.get(p.name)!, vctx)}`)];
-      call = w.kind === "operation" ? `aggregate.${w.operation}(${args.join(", ")})` : `${ag.name}.${w.factory}(${args.join(", ")})`;
+      const tenantArg = w.tenant !== undefined ? [`tenant_id=${tenantPy(L, imp, w.tenant)}`] : [];
+      const args = [...tenantArg, ...w.args.map((a) => `${a.name}=${pyValue(a.value, a.type, vctx)}`)];
+      call = `${w.kind === "operation" ? "aggregate" : ag.name}.${w.member}(${args.join(", ")})`;
     }
-    if (then.raises) {
+    if (plan.raises) {
       imp.import("pytest");
-      importError(L, imp, then.raises);
-      c.line(`with pytest.raises(${then.raises}):`);
+      importError(L, imp, plan.raises);
+      c.line(`with pytest.raises(${plan.raises}):`);
       c.indent(() => c.line(call));
       return;
     }
-    if (w.kind === "construct") {
-      c.line(`result = ${call}`);
-      if (then.state && !Array.isArray(then.state)) recordAsserts(c, "result", then.state, types, vctx);
-      return;
-    }
-    c.line(`transition = ${call}`);
-    if (then.state && !Array.isArray(then.state)) recordAsserts(c, "transition.aggregate", then.state, types, vctx);
-    eventAsserts(L, c, "transition.events", then, imp, vctx);
+    const target = w.kind === "construct" ? "result" : "transition";
+    c.line(`${target} = ${call}`);
+    if (plan.state) recordAsserts(c, w.kind === "construct" ? "result" : "transition.aggregate", plan.state, types, vctx);
+    if (w.kind !== "construct") eventAsserts(L, c, "transition.events", sc.then, imp, vctx);
   });
 }
 
@@ -629,18 +618,16 @@ export function principalPy(L: Layout, p: ResolvedPrincipal, imp: Imports): stri
 
 /** Declares `principal` for a scenario of a use case that needs one; returns the extra execute argument. */
 function principalArg(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR, imp: Imports): string {
-  const sec = L.model.security;
-  if (sec?.tenancy && !useCaseAuthorization(L, uc) && L.scopeOf(uc) === "tenant") {
-    // An internal use case on tenant data runs in the tenant it is given (as a policy would pass it).
-    imp.from(L.securityModule, "TenantContext");
-    c.line(`context = TenantContext(tenant_id=${tenantPy(L, imp, defaultTenantPy(L))})`);
-    return ", context";
+  const caller = scenarioCaller(L, uc, sc);
+  if (caller.kind === "none") return "";
+  if (caller.kind === "anonymous") return ", None";
+  if (caller.kind === "principal") {
+    c.line(`principal = ${principalPy(L, caller.principal, imp)}`);
+    return ", principal";
   }
-  if (!sec || !useCaseAuthorization(L, uc)) return "";
-  const p = scenarioPrincipal(sec, uc, sc);
-  if (p.anonymous) return ", None";
-  c.line(`principal = ${principalPy(L, p, imp)}`);
-  return ", principal";
+  imp.from(L.securityModule, "TenantContext");
+  c.line(`context = TenantContext(tenant_id=${tenantPy(L, imp, caller.tenant)})`);
+  return ", context";
 }
 
 /** A repository class per aggregate that fails the test when the use case touches it before authorization. */

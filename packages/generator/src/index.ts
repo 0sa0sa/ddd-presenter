@@ -3,7 +3,7 @@ import { servicePlan } from "./service-plan.ts";
 import { pyConnectFiles, pyConnectTestFile } from "./python/connect.ts";
 import { portsFile, resolveReturn, useCasesFile } from "./python/application.ts";
 import { contextReadme } from "./python/docs.ts";
-import { aggregatesFile, commandsFile, entitiesFile, enumsFile, errorsFile, eventsFile, paramTypes, rulesFile, valueObjectsFile } from "./python/domain.ts";
+import { aggregatesFile, commandsFile, entitiesFile, enumsFile, errorsFile, eventsFile, rulesFile, valueObjectsFile } from "./python/domain.ts";
 import { assemble, header, Layout, ModuleImports } from "./python/layout.ts";
 import { policiesFile, policyTestFile, translatorScaffolds } from "./python/policies.ts";
 import { ADAPTERS_PY, RUNTIME_PY } from "./python/runtime.ts";
@@ -16,7 +16,7 @@ import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFil
 import { generateTypeScript } from "./typescript/index.ts";
 import { persistenceRuntime } from "./python/persistence.ts";
 import { pyPersistenceTestFile, pyPostgresFile, pyQueriesFile, pyQueryTestFile, pyRowsFile } from "./python/queries.ts";
-import { contextQueryPlans, hasQueries } from "./shared.ts";
+import { contextQueryPlans, hasQueries, paramTypes } from "./shared.ts";
 import { contextSqlFile } from "./sql.ts";
 
 export * from "./plan.ts";

@@ -43,6 +43,17 @@ export type CType =
   | { t: "message"; name: string }
   | { t: "list"; item: CType };
 
+/** A Connect type rendered by a target: one walk of the type, the target names each kind. */
+export function renderCType(
+  t: CType,
+  r: { scalar(name: "string" | "int64" | "bool" | "timestamp"): string; enum(context: string, name: string): string; message(name: string): string; list(item: string): string },
+): string {
+  if (t.t === "enum") return r.enum(t.context, t.name);
+  if (t.t === "message") return r.message(t.name);
+  if (t.t === "list") return r.list(renderCType(t.item, r));
+  return r.scalar(t.t);
+}
+
 export interface CField {
   no: number;
   name: string;

@@ -4,7 +4,7 @@ import { tsString, type TsImports } from "./code.ts";
 import type { TsLayout } from "./layout.ts";
 import { ident, prop } from "./names.ts";
 import { isPrim, strip } from "./types.ts";
-import { isDecimal, ROUND } from "../shared.ts";
+import { isDecimal, logicalOperands, paramTypes, ROUND } from "../shared.ts";
 
 /**
  * TypeScript emission of typed rule expressions.
@@ -335,7 +335,7 @@ function emit(e: TExpr, ctx: ExprContext): Out {
       const recv = e.receiver ? wrap(emit(e.receiver, ctx), P.atom) : ctx.self;
       const ag = ctx.L.aggregate(e.aggregate);
       const g = ag?.stateGuards.find((x) => x.name === e.guard);
-      const types = g && ag ? ctx.L.paramTypes(ag, g.parameters) : new Map<string, Type>();
+      const types = g && ag ? paramTypes(ctx.L, ag, g.parameters) : new Map<string, Type>();
       const args = e.args.map((a, i) => emitAs(a, g ? types.get(g.parameters[i]!.name) : undefined, ctx)).join(", ");
       return [`${recv}.${prop(e.guard)}(${args}).${ctx.guardMode ?? "checks"}()`, P.atom];
     }
@@ -344,7 +344,7 @@ function emit(e: TExpr, ctx: ExprContext): Out {
     case "extension": {
       if (!ctx.ports) throw new Error("extensions are not available in this context");
       const x = ctx.L.ca.ir.extensionPoints.find((p) => p.name === e.name);
-      const types = x ? ctx.L.paramTypes(undefined, x.parameters) : new Map<string, Type>();
+      const types = x ? paramTypes(ctx.L, undefined, x.parameters) : new Map<string, Type>();
       const args = e.args.map((a, i) => emitAs(a, x ? types.get(x.parameters[i]!.name) : undefined, ctx)).join(", ");
       return [`(await ${ctx.ports.extensions}.${prop(e.name)}(${args}))`, P.atom];
     }
@@ -369,15 +369,8 @@ function emit(e: TExpr, ctx: ExprContext): Out {
     }
     case "binary": {
       if (e.op === "and" || e.op === "or") {
-        const p: Prec = e.op === "and" ? P.and : P.or;
-        const op = e.op === "and" ? "&&" : "||";
-        // Same-op children associate freely; everything else at or below `&&` is parenthesized for readability.
-        const side = (x: TExpr) => {
-          const r = emit(x, ctx);
-          if (x.t === "binary" && x.op === e.op) return r[0];
-          return r[1] <= P.and ? `(${r[0]})` : r[0];
-        };
-        return [`${side(e.left)} ${op} ${side(e.right)}`, p];
+        const [left, right] = logicalOperands(e, (x) => emit(x, ctx), P.and);
+        return e.op === "and" ? [`${left} && ${right}`, P.and] : [`${left} || ${right}`, P.or];
       }
       if (e.op === "==" || e.op === "!=") return emitEquality(e, ctx);
       if (e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=") return emitOrdering(e, ctx);

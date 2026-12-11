@@ -4,7 +4,7 @@ import { emitExpr, emitNegated, paramRefs, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
 import { ident, prop } from "./names.ts";
 import { tsType, zodSchema } from "./types.ts";
-import { namedDeps, topoSort } from "../shared.ts";
+import { namedDeps, paramTypes, topoSort } from "../shared.ts";
 
 export interface TsFile {
   path: string;
@@ -196,7 +196,7 @@ function isAggregate(x: EntityIR | AggregateIR): x is AggregateIR {
 
 /** Argument object type of a factory / operation: `{ readonly at: Instant; readonly note?: string | null }`. */
 function argsType(L: TsLayout, owner: AggregateIR, params: ParameterIR[], imp: TsImports, leading: string[] = []): string {
-  const types = L.paramTypes(owner, params);
+  const types = paramTypes(L, owner, params);
   const fields = [...leading, ...params.map((p) => {
     const t = types.get(p.name)!;
     return `readonly ${prop(p.name)}${t.k === "optional" ? "?" : ""}: ${tsType(t, imp, L)}`;
@@ -349,7 +349,7 @@ function guards(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports, base: Exp
   for (const g of ag.stateGuards) {
     imp.value(L.runtime, "StateGuard");
     imp.value(L.mod("errors"), g.error);
-    const types = L.paramTypes(ag, g.parameters);
+    const types = paramTypes(L, ag, g.parameters);
     const sig = g.parameters.map((p) => {
       const t = types.get(p.name)!;
       return `${ident(p.name)}: ${tsType(t, imp, L)}${t.k === "optional" ? " = null" : ""}`;
@@ -387,7 +387,7 @@ function factories(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void 
   for (const f of ag.factories) {
     imp.value(L.runtime, "transition");
     imp.type(L.runtime, "Transition");
-    const types = L.paramTypes(ag, f.parameters);
+    const types = paramTypes(L, ag, f.parameters);
     const ctx: ExprContext = { L, imports: imp, self: ag.name, selfOwner: ag.name, params: types };
     const plan = operationPlan(L.ca, ag, f, "factory");
     const used = usedParams(plan);
@@ -411,7 +411,7 @@ function operations(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void
   for (const op of ag.operations) {
     imp.value(L.runtime, "transition");
     imp.type(L.runtime, "Transition");
-    const types = L.paramTypes(ag, op.parameters);
+    const types = paramTypes(L, ag, op.parameters);
     const ctx: ExprContext = { L, imports: imp, self: "this", selfOwner: ag.name, params: types };
     const plan = operationPlan(L.ca, ag, op, "operation");
     const used = usedParams(plan);
@@ -441,7 +441,7 @@ function emitEvents(L: TsLayout, c: Code, ag: AggregateIR, emits: PlannedEvent[]
     return;
   }
   imp.type(L.runtime, "DomainEvent");
-  const ctx: ExprContext = { L, imports: imp, self: "aggregate", selfOwner: ag.name, params: L.paramTypes(ag, []) };
+  const ctx: ExprContext = { L, imports: imp, self: "aggregate", selfOwner: ag.name, params: paramTypes(L, ag, []) };
   c.line("const events: DomainEvent[] = [];");
   for (const { emission: em, when, fields: payload } of emits) {
     imp.value(L.mod("events"), em.name);

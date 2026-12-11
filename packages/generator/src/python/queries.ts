@@ -6,7 +6,7 @@
  * Contract: docs/product/05-generation-and-architecture.md §9; decisions: docs/09 §19.
  */
 import { principalAuthorize, queryParamsOwner, type ColumnIR, type QueryScenarioIR, type TableIR, type Type, usesPermissions } from "@ddd/core";
-import type { QueryPlan } from "../query-plan.ts";
+import { setInputs, type QueryPlan } from "../query-plan.ts";
 import { requirementKwargs, rolesTuple, securityModule } from "./security.ts";
 import { constructAggregate, defaultTenantPy, otherTenantPy, principalPy, tenantPy } from "./tests.ts";
 
@@ -15,7 +15,7 @@ import { fieldLines, type PyFile } from "./domain.ts";
 import { repoAttr } from "./application.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, toSnake, type ValueContext } from "./support.ts";
-import { contextQueryPlans, contextTables, protectedQuery, requirementText, scopeMembers, valueKind } from "../shared.ts";
+import { contextQueryPlans, contextTables, protectedQuery, requirementText, rowLines, rowTree, scopeMembers, valueKind } from "../shared.ts";
 import { queryTestPlan, sampleAggregates, type QueryCall } from "../test-plan.ts";
 
 
@@ -275,24 +275,6 @@ function decode(c: ColumnIR): string {
   return c.sql === "jsonb" ? `sql_json(row[${pyString(c.name)}])` : `row[${pyString(c.name)}]`;
 }
 
-/** `{"field": <decoded>, …}` lines for the top-level `fields` (value objects rebuilt from their columns). */
-function rowDict(table: TableIR, fields: string[]): string[] {
-  const build = (prefix: string[], indent: string, only?: string[]): string[] => {
-    const lines: string[] = [];
-    const seen = new Set<string>();
-    for (const c of table.columns) {
-      if (!(c.path.length > prefix.length && prefix.every((p, i) => c.path[i] === p))) continue;
-      const name = c.path[prefix.length]!;
-      if (seen.has(name) || (only && !only.includes(name))) continue;
-      seen.add(name);
-      if (c.path.length === prefix.length + 1) lines.push(`${indent}${pyString(name)}: ${decode(c)},`);
-      else lines.push(`${indent}${pyString(name)}: {`, ...build([...prefix, name], `${indent}    `), `${indent}},`);
-    }
-    return lines;
-  };
-  return build([], "", fields);
-}
-
 export function pyRowsFile(L: Layout): PyFile {
   const mod = L.rows;
   const imp = new ModuleImports(mod);
@@ -337,7 +319,7 @@ export function pyRowsFile(L: Layout): PyFile {
       c.line(`return ${ag}.model_validate(`);
       c.indent(() => {
         c.line("{");
-        c.indent(() => c.lines_([...(t.tenant ? [`${pyString(t.tenant.name)}: row[${pyString(t.tenant.name)}],`] : []), ...rowDict(t, [...L.fieldTypes(ag).keys()])]));
+        c.indent(() => c.lines_([...(t.tenant ? [`${pyString(t.tenant.name)}: row[${pyString(t.tenant.name)}],`] : []), ...rowLines(rowTree(t, [...L.fieldTypes(ag).keys()]), pyString, decode, "    ")]));
         c.line("}");
       });
       c.line(")");
@@ -353,7 +335,7 @@ export function pyRowsFile(L: Layout): PyFile {
       c.line(`return ${itemName(plan)}.model_validate(`);
       c.indent(() => {
         c.line("{");
-        c.indent(() => c.lines_(rowDict(plan.table, plan.returns)));
+        c.indent(() => c.lines_(rowLines(rowTree(plan.table, plan.returns), pyString, decode, "    ")));
         c.line("}");
       });
       c.line(")");
@@ -614,11 +596,8 @@ class Givens {
 
 /** `SearchMembersInput(status=MemberStatus.ACTIVE, q="x", limit=1)`. */
 function inputCall(L: Layout, plan: QueryPlan, params: Record<string, unknown>, imp: Imports, extra: string[] = []): string {
-  const parts: string[] = [];
-  for (const p of plan.params) if (p.field.name in params) parts.push(`${p.field.name}=${pyValue(params[p.field.name], p.type, vctxOf(L, imp))}`);
-  if (plan.search && plan.search.ir.param in params) parts.push(`${plan.search.ir.param}=${pyString(String(params[plan.search.ir.param]))}`);
-  parts.push(...extra);
-  return `${inputName(plan)}(${parts.join(", ")})`;
+  const parts = setInputs(plan, params).map((i) => (i.kind === "param" ? `${i.name}=${pyValue(i.value, i.type, vctxOf(L, imp))}` : `${plan.search!.ir.param}=${pyString(i.text)}`));
+  return `${inputName(plan)}(${[...parts, ...extra].join(", ")})`;
 }
 
 /** A value from `otherValue` as a Python expression. */

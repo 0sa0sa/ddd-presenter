@@ -4,6 +4,10 @@
  * JSON-like scenario values and resolved principals.
  */
 import {
+  type AggregateIR,
+  type AggregateScenarioIR,
+  type ScenarioValue,
+  type Type,
   roleNames,
   tenantIdType,
   DEFAULT_TENANT_IDS,
@@ -22,7 +26,7 @@ import {
   type UseCaseScenarioIR,
 } from "@ddd/core";
 import type { QueryPlan } from "./query-plan.ts";
-import { otherPrincipalId, otherValue, protectedQuery, scopeMembers, spaced, useCaseAuthorization, type ContextView } from "./shared.ts";
+import { describeThen, otherPrincipalId, otherValue, paramTypes, protectedQuery, scenarioDoc, scopeMembers, spaced, useCaseAuthorization, type ContextView } from "./shared.ts";
 
 type Params = Record<string, unknown>;
 type GivenRows = QueryScenarioIR["given"]["aggregates"];
@@ -148,6 +152,54 @@ function queryPaging(L: ContextView, plan: QueryPlan, sample: QueryScenarioIR, p
 }
 
 // ---------------------------------------------------------------------------
+// Aggregates
+// ---------------------------------------------------------------------------
+
+/** What an aggregate scenario runs: the constructor with the given fields, or an operation or factory with arguments. */
+export type AggregateCall =
+  | { readonly kind: "construct"; readonly fields: Record<string, ScenarioValue> }
+  | {
+      readonly kind: "operation" | "factory";
+      readonly member: string;
+      /** A factory of a tenant-scoped aggregate takes the tenant it creates the aggregate in. */
+      readonly tenant: string | undefined;
+      /** The arguments the scenario sets, in parameter order. */
+      readonly args: { readonly name: string; readonly value: ScenarioValue; readonly type: Type }[];
+    };
+
+export interface AggregateScenarioPlan {
+  readonly doc: string;
+  /** The stored aggregate the operation runs on. */
+  readonly given: Record<string, ScenarioValue> | undefined;
+  readonly call: AggregateCall;
+  /** The error the call raises (nothing else is checked then). */
+  readonly raises: string | undefined;
+  /** The fields expected on the result (a list of states is checked elsewhere). */
+  readonly state: Record<string, unknown> | undefined;
+}
+
+export function aggregateScenarioPlan(L: ContextView, ag: AggregateIR, sc: AggregateScenarioIR): AggregateScenarioPlan {
+  const w = sc.when;
+  const whenText = w.kind === "construct" ? `construct ${ag.name}` : w.kind === "operation" ? `${ag.name}.${w.operation}(...)` : `${ag.name}.${w.factory}(...)`;
+  const doc = scenarioDoc(sc, [...(sc.given ? ["Given: an existing aggregate"] : []), `When: ${whenText}`, `Then: ${describeThen(sc.then).join("; ")}`]);
+  let call: AggregateCall;
+  if (w.kind === "construct") call = { kind: "construct", fields: w.fields };
+  else {
+    const member = w.kind === "operation" ? ag.operations.find((o) => o.name === w.operation)! : ag.factories.find((f) => f.name === w.factory)!;
+    const types = paramTypes(L, ag, member.parameters);
+    const sec = L.model.security;
+    call = {
+      kind: w.kind,
+      member: member.name,
+      tenant: w.kind === "factory" && isTenantScoped(sec, ag) ? DEFAULT_TENANT_IDS[tenantIdType(sec!)] : undefined,
+      args: member.parameters.filter((p) => p.name in w.args).map((p) => ({ name: p.name, value: w.args[p.name]!, type: types.get(p.name)! })),
+    };
+  }
+  const state = sc.then.state && !Array.isArray(sc.then.state) ? sc.then.state : undefined;
+  return { doc, given: sc.given?.aggregate, call, raises: sc.then.raises, state };
+}
+
+// ---------------------------------------------------------------------------
 // Use cases
 // ---------------------------------------------------------------------------
 
@@ -162,6 +214,25 @@ export interface UseCaseRefusal {
   readonly error: "Unauthenticated" | "NotAuthorized";
   /** The details after `action`: `error: missing_tenant` (Unauthenticated), or the requirement it names (NotAuthorized). */
   readonly details: { readonly missingTenant?: true; readonly requiredRoles?: string[]; readonly requiredPermissions?: string[] };
+}
+
+/**
+ * Who runs a use case scenario: no one to pass (no security), a tenant context (an internal use case on tenant data
+ * runs in the tenant it is given, as a policy would pass it), no principal, or the scenario's principal.
+ */
+export type ScenarioCaller =
+  | { readonly kind: "none" }
+  | { readonly kind: "tenant"; readonly tenant: string }
+  | { readonly kind: "anonymous" }
+  | { readonly kind: "principal"; readonly principal: ResolvedPrincipal };
+
+export function scenarioCaller(L: ContextView, uc: UseCaseIR, sc: UseCaseScenarioIR): ScenarioCaller {
+  const sec = L.model.security;
+  const auth = useCaseAuthorization(L, uc);
+  if (sec?.tenancy && !auth && useCaseScope(sec, L.ca.ir, uc) === "tenant") return { kind: "tenant", tenant: DEFAULT_TENANT_IDS[tenantIdType(sec)] };
+  if (!sec || !auth) return { kind: "none" };
+  const principal = scenarioPrincipal(sec, uc, sc);
+  return principal.anonymous ? { kind: "anonymous" } : { kind: "principal", principal };
 }
 
 /** The refusal tests of a use case (needs a scenario for the command input). */

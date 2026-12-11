@@ -9,8 +9,10 @@ import {
   principalAuthorize,
   queryScope,
   requiresPrincipal,
+  resolveType,
   SEMANTICS,
   tableOf,
+  useCaseScope,
   walkExpr,
   type AggregateIR,
   type ColumnIR,
@@ -38,6 +40,70 @@ export interface ContextView {
 // ---------------------------------------------------------------------------
 // The model
 // ---------------------------------------------------------------------------
+
+/** Types of a member's parameters, an optional one wrapped (the model must be validated before generation). */
+export function paramTypes(L: ContextView, owner: AggregateIR | undefined, params: { name: string; type: string; required: boolean }[]): Map<string, Type> {
+  const m = new Map<string, Type>();
+  for (const p of params) {
+    const r = resolveType(p.type, { context: L.ca.ir, aggregate: owner?.name });
+    if (!r.ok) throw new Error(`unresolved type ${p.type} (model must be validated before generation)`);
+    m.set(p.name, p.required ? r.type : { k: "optional", inner: r.type });
+  }
+  return m;
+}
+
+/**
+ * The operands of `and` / `or` as written: a child with the same operator associates freely, any other child at or
+ * below `and` (precedence `andPrec`) is parenthesized for readability.
+ */
+export function logicalOperands(e: Extract<TExpr, { t: "binary" }>, emit: (x: TExpr) => [string, number], andPrec: number): [string, string] {
+  const side = (x: TExpr) => {
+    const [text, prec] = emit(x);
+    return (x.t === "binary" && x.op === e.op) || prec > andPrec ? text : `(${text})`;
+  };
+  return [side(e.left), side(e.right)];
+}
+
+/** Where an error class is defined: the runtime (constraint violation, not found), the security module, or the context. */
+export function errorHome(name: string): "runtime" | "security" | "errors" {
+  if (name === "ConstraintViolation" || name === "AggregateNotFound") return "runtime";
+  if (name === "NotAuthorized" || name === "Unauthenticated") return "security";
+  return "errors";
+}
+
+/** What a use case's class is constructed with. */
+export interface UseCaseDeps {
+  /** Aggregates whose repositories the steps use. */
+  readonly repos: string[];
+  readonly clock: boolean;
+  readonly ids: boolean;
+  readonly extensions: boolean;
+  readonly publisher: boolean;
+  /** `transaction: required`: the steps commit once, at the end. */
+  readonly transactional: boolean;
+  /** The use case opens a unit of work (it uses a repository, a transaction or the idempotency store). */
+  readonly unitOfWork: boolean;
+  /** The use case declares an idempotency_key. */
+  readonly idempotency: boolean;
+  /** Cross-tenant use cases record each access (`CrossTenantAudit`). */
+  readonly audit?: boolean;
+}
+
+export function useCaseDeps(L: ContextView, uc: UseCaseIR): UseCaseDeps {
+  const info = L.ca.useCases.get(uc.name)!;
+  const transactional = uc.transaction === "required";
+  return {
+    repos: info.repositories,
+    clock: info.usesClock,
+    ids: info.usesIds,
+    extensions: info.extensions.length > 0,
+    publisher: info.publishes.length > 0,
+    transactional,
+    unitOfWork: transactional || info.repositories.length > 0 || !!uc.idempotencyKey,
+    idempotency: !!uc.idempotencyKey,
+    ...(useCaseScope(L.model.security, L.ca.ir, uc) === "cross_tenant" ? { audit: true } : {}),
+  };
+}
 
 export function isDecimal(t: Type | undefined): boolean {
   if (t?.k === "optional") return isDecimal(t.inner);
@@ -149,6 +215,34 @@ export function hasQueries(L: ContextView): boolean {
 /** Tables of every aggregate of the context (a context with queries persists all of them). */
 export function contextTables(L: ContextView): TableIR[] {
   return L.ca.ir.aggregates.map((a) => tableOf(L.ca.ir, L.ca.fieldTypes, a, L.model.security));
+}
+
+/** A row read back as the object it stores: a leaf is one column, a branch the columns of a value object. */
+export type RowNode = { readonly name: string; readonly column: ColumnIR } | { readonly name: string; readonly children: RowNode[] };
+
+/** The top-level `fields` of a table as a tree, in column order (value objects rebuilt from their columns). */
+export function rowTree(table: TableIR, fields: string[]): RowNode[] {
+  const build = (prefix: string[], only?: string[]): RowNode[] => {
+    const nodes: RowNode[] = [];
+    const seen = new Set<string>();
+    for (const c of table.columns) {
+      if (!(c.path.length > prefix.length && prefix.every((p, i) => c.path[i] === p))) continue;
+      const name = c.path[prefix.length]!;
+      if (seen.has(name) || (only && !only.includes(name))) continue;
+      seen.add(name);
+      nodes.push(c.path.length === prefix.length + 1 ? { name, column: c } : { name, children: build([...prefix, name]) });
+    }
+    return nodes;
+  };
+  return build([], fields);
+}
+
+/** Lines of a row tree as a nested literal, `key: value,` per column and `key: {` … `},` per value object: the
+ * braces are the same in a Python dict and a TypeScript object; the keys, the decoding and the indent are the target's. */
+export function rowLines(nodes: RowNode[], key: (name: string) => string, value: (c: ColumnIR) => string, step: string, indent = ""): string[] {
+  return nodes.flatMap((n) =>
+    "column" in n ? [`${indent}${key(n.name)}: ${value(n.column)},`] : [`${indent}${key(n.name)}: {`, ...rowLines(n.children, key, value, step, indent + step), `${indent}},`],
+  );
 }
 
 /** How a column's values are read back (the in-memory readers compare by this kind). */
