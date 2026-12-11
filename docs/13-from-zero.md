@@ -185,18 +185,18 @@ type JobKind = "generates" | "preview" | "proof" | "ai";
 ```
 README.md            製品の説明、導入、10 行のクイックスタート、リンク（120 行まで）
 docs/product/        01〜08（08 は履歴と明記）
-docs/reference/      dsl（今の 10）、generated-code（docs/05 §2〜8 と docs/09 §3・§14〜22 を今の状態として統合）、
-                     cli、web-ui（今の 11）、server-ops（§11 のセキュリティと環境変数）
+docs/reference/      dsl（前の 10）、generated-code（docs/product/05 §2〜8 と docs/09 §3・§14〜22 を今の状態として統合）、
+                     cli、discovery-and-editing（前の 11）、server-ops（§11 のセキュリティと環境変数）
 docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、結果）。変えるときは新しい ADR から参照する
 ```
 
 - 前の docs/09 は 900 行の時系列の記録で、今の動作が 4 つのファイルに散っている（ARCH-13）。リファレンスは「今どうなっているか」だけを書く。
 - 「確かめた事実」とテストの一覧は文章にせず、テストの名前にする。
 - `core/test/docs.test.ts` を reference のすべての DSL のコードブロックに広げる。
-- 実行時の動作が docs に依存しないようにする。今は `server/src/ai.ts` が docs/10 をシステムプロンプトとして import している。
+- 実行時の動作が docs に依存しないようにする。今は `server/src/ai.ts` が `docs/reference/dsl.md` をシステムプロンプトとして import している（手順 30 の残りではなく、サーバーの側の手順）。
 
 **wave 3（手順 30）**: docs/09 を ADR の索引にし、29 節を `docs/adr/0001〜0029` に 1 節 1 ファイルで移した（本文は変えず、「状態」に後の変更を足した）。wave 3 の決定と既定は ADR 0030〜0037。`docs/reference/` に `generated-code.md`・`cli.md`・`server-ops.md` を新しく書き、README を短くした。`core/test/docs.test.ts` が、README と docs のすべての相対リンクの行き先と、reference のすべてのコードブロック（生成した例からの抜き出しで、バイト単位で一致する）を確かめる。
-**残り**: docs/10・11 を `docs/reference/` に移すこと（`server/src/ai.ts` が docs/10 のパスを import してシステムプロンプトにしているので、先にそれを外す）。01〜08 の `docs/product/` への移動。
+**wave 3 済（手順 30 の残り）**: docs/10 を `docs/reference/dsl.md`、docs/11 を `docs/reference/discovery-and-editing.md` に、01〜08 を `docs/product/` に `git mv` で移し、文書の相対リンク、コードのコメント、`server/src/ai.ts` の import、テストを新しいパスに直した（65d27f7）。08 の冒頭に履歴と書いた。`dsl.md` と `discovery-and-editing.md` のコードブロックは手で書いた例なので、抜き出しの検査から外す（`dsl.md` §12 は別のテストが確かめる）。生成されるコードのコメントにある `docs/10 §12`（`options.proto`）と `docs/05 §8`（TS の `rate-limit.ts`）は、生成器の版を上げるときに直す。
 
 ## 3. 領域ごと
 
@@ -392,7 +392,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 ### 4.2 String・Integer の識別子への Ref
 
-- **今**: `Ref[X]` は X の識別子が UUID のときだけ書ける。String・Integer の識別子への `Ref` はヒントつきのエラー（CORE-2、この実行で変えた）。前は型検査器が `Ref` を常に UUID と扱い、その `Ref` には値を入れられなかった。docs/10 §10.2 は「`Ref[X]` → X の識別子の型」と書く。
+- **今**: `Ref[X]` は X の識別子が UUID のときだけ書ける。String・Integer の識別子への `Ref` はヒントつきのエラー（CORE-2、この実行で変えた）。前は型検査器が `Ref` を常に UUID と扱い、その `Ref` には値を入れられなかった。`docs/reference/dsl.md` §10.2 は「`Ref[X]` → X の識別子の型」と書く。
 - **許すコスト**（M）: 型が参照先の識別子の型を持つ（`types.ts`）。Python と TS の型の対応（`python/support.ts:210,513`、`typescript/types.ts:30,105`、`typescript/values.ts`）を識別子の型に合わせる。テナントの表の主キーは `(tenant_id, id)` になったので（TS-7）、テナントごとの String の id は衝突しない。
 - **推奨**: 0 から作るなら許す（§2.2 の `ref` は `id` を持つ）。今は必要なモデルが出るまで拒否のままでよい。
 
@@ -429,7 +429,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | Python にも REST 層を作るか（ARCH-6） | **既定で決めた（変えられる）**: Python は Connect だけ。wave 3 で両ターゲットが `ServicePlan` から認証・rate limit・エラーの状態を読み、rate limit を数える順も同じ（[ADR 0033](adr/0033-service-plan.md)） | Python に REST 層を足す（`ServicePlan` から作れる。M）／今のまま |
 | メールのクレームの検証を DSL に書けるようにするか（GP-11） | Python は `email_verified` が true でないメールを捨てる | クレームに `verified_by` を書けるようにする／固定の動作のまま |
 | テナント内の存在の漏れ（GP-11） | 読み込み後の `allow_if` の拒否は 403、存在しなければ 404 | 読み込み後の拒否を NotFound にする／今のまま |
-| `check_on` の `on none`（VER-19） | docs/10 は書けると言い、検査器は空の `check_on` を拒む | 文書と分割形式の出力から消す／検査器で受け付ける |
+| `check_on` の `on none`（VER-19） | `docs/reference/dsl.md` は書けると言い、検査器は空の `check_on` を拒む | 文書と分割形式の出力から消す／検査器で受け付ける |
 | Integer の範囲 | **既定で決めた（変えられる）**: 両ターゲットとも安全な整数 ±(2^53−1)（`SEMANTICS.integer`）。TS は Zod の `int()`、Python はランタイムの `Integer` 型で範囲外を断る。Z3 と Lean も同じ範囲を仮定する（生成器 0.3.2、`@ddd/verify` 0.1.3） | TS で `bigint` を使い、上限をなくす（Python の `int` はもともと上限がない。証明から範囲の仮定を外す） |
 | 認証に失敗した要求と IP のバケット | **既定で決めた（変えられる）**: Python も TS と同じく、認証の失敗を IP のバケットに数えない。IP と全体の rate limit は認証の前に、principal とテナントの rate limit は認証のあとに数える（生成器 0.3.3） | 認証の失敗を IP のバケットに数える盾を両ターゲットに足す |
 | `@ddd/core` の非推奨の再 export | **既定で決めた（変えられる）**: `@ddd/board`・`@ddd/review` に移した名前を、`@ddd/core` から非推奨の再 export として 1 リリース残す | すぐ消す／もっと長く残す |
@@ -471,7 +471,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | 27 | wave 3 済 | ドメイン図をアーキテクチャ図の段にし、`/layout` と `layouts` 表を消す（ARCH-9。621c4de、3d2b3ee） | web のテストとブラウザ。位置を移すマイグレーション | M |
 | 28 | wave 3 済。REST は既定で作らない | `ServicePlan`、Python も同じ輸送の流れ（ARCH-6 の残り、§4.6。e0e1a6b）。Python の Connect も IP と全体の rate limit を認証の前に数える（85e6aed、468ccef）。Python は Connect だけ（既定。変えられる） | Python の Connect の相互接続テスト（buf あり）。同じ匿名の要求の連打で TS と Python が同じ順に断る | L |
 | 29 | wave 3 済 | Python のランタイムを本物の `.py` に（GP-16。fb095ae、55c5050、493b426） | `bun run check` で ruff と mypy `--strict`。golden が同じ | M |
-| 30 | wave 3 一部済 | docs の組み替え（ARCH-13）: docs/09 を ADR に（48b9d88）、`reference/` の `generated-code`・`cli`・`server-ops`、README を短く、リンクとコードブロックの検査（c44796e）。残り: docs/10・11 を `docs/reference/` に移す（`server/src/ai.ts` が docs/10 を import してシステムプロンプトにしているので、先にそれを外す）。01〜08 を `docs/product/` に移す | docs テストを reference のすべてのコードブロックに広げる（済） | M |
+| 30 | wave 3 済 | docs の組み替え（ARCH-13）: docs/09 を ADR に（48b9d88）、`reference/` の `generated-code`・`cli`・`server-ops`、README を短く、リンクとコードブロックの検査（c44796e）。docs/10・11 を `docs/reference/` の `dsl.md`・`discovery-and-editing.md` に、01〜08 を `docs/product/` に移し、参照をすべて直した（65d27f7） | docs テストを reference のすべてのコードブロックに広げる（済） | M |
 | 31 | wave 3 済。既定で決めた（変えられる） | Lean と `--prove` の扱い（§4.4）、整形（§4.3）。既定: `format.ts` を残し、Lean と `--prove` は実験的（9212fb7） | CLI のヘルプと `check` からの除外。Prettier なら golden が同じ | S〜M |
 
 手順の依存:
