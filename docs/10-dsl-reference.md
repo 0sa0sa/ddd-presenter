@@ -83,7 +83,7 @@ generation:
 | `client` | `tanstack-query` | ほかの値は `invalid-value` |
 | `connect` | `true` / `false` | 真偽値でなければ `invalid-shape` |
 
-**`connect: true`（Connect プロトコル、docs/09 §25）:** モデルの protobuf の契約（§12 の `.proto` と同じもの）を `src/<package>/generated/proto/` に書き、その rpc を Connect プロトコル（unary。protobuf JSON とバイナリの両方の codec）で出す。
+**`connect: true`（Connect プロトコル、[ADR 0025](adr/0025-connect-protocol.md)）:** モデルの protobuf の契約（§12 の `.proto` と同じもの）を `src/<package>/generated/proto/` に書き、その rpc を Connect プロトコル（unary。protobuf JSON とバイナリの両方の codec）で出す。
 
 - `generated/api/connect.ts` の `createConnectHandler(dependencies, options)` は `createApiHandler` と同じ引数を取る。`POST <base_path>/<package>.<Service>/<Method>`（例 `/api/cleaning_staff.v1.CleaningStaffService/IssueInvitation`）に protobuf JSON（`application/json`）またはバイナリ（`application/proto`）を受け、各呼び出しをその rpc の HTTP API のエンドポイントに通す。認証・認可・レート制限・検証は HTTP API と同じになる。応答は要求と同じ codec で返す。
 - クエリは副作用のない rpc なので `GET …?encoding=json|proto&message=…` でも呼べる。
@@ -95,7 +95,7 @@ generation:
 - ストリーミングの rpc はモデルにないので生成しない（rpc はすべて unary）。内部用の Use case（`authorize: internal`）は rpc として宣言されるが、エンドポイントがないので `unimplemented` になる。
 - テスト `tests/generated/connect.test.ts` も生成する（両方の codec での往復、プロトコルの境界、エラーコード）。Python target は §1.3。
 
-生成するもの（詳細と規約は docs/05 §8、設計の理由は docs/09 §18）:
+生成するもの（詳細と規約は docs/05 §8、設計の理由は [ADR 0018](adr/0018-tanstack-query-client.md)）:
 
 - `src/<package>/generated/api/`（共有）: `contract.ts`（全エンドポイント）、`server.ts`（`createApiHandler`、Web 標準の `Request` → `Response`）、`client.ts`（`createApiClient`）、`queries.ts`（`createApiQueries` / `createApiMutations`: 全コンテキストのクエリファクトリと mutationOptions）、`runtime.ts`（モデルに依存しない部分）、`register.ts`（TanStack Query の `Register` に error の型を登録）。
 - `src/<package>/generated/<context>/api/`（コンテキストの隣、縦の配置）: `contract.ts`（JSON 形とエンドポイント）、`queries.ts`（`create<Context>Queries` / `create<Context>Mutations`）。カスタムフックと React の Context は生成しない。
@@ -117,7 +117,7 @@ generation:
 | `connect` | `true` / `false` | 真偽値でなければ `invalid-shape` |
 | `base_path` | `/` で始まり末尾に `/` のないパスか `""` | 形が違えば `invalid-value` |
 
-生成するもの（設計の理由は docs/09 §25）:
+生成するもの（設計の理由は [ADR 0025](adr/0025-connect-protocol.md)）:
 
 - `src/<package>/generated/proto/`: §1.2 と同じ protobuf の契約。
 - `generated/_connect.py`: モデルに依存しない部分。protobuf JSON とバイナリの変換、手続きの表、Connect のエラー、WSGI アプリ。依存は Pydantic と標準ライブラリだけ。
@@ -125,8 +125,11 @@ generation:
   - Use case とクエリを rpc として出す WSGI アプリで、`wsgiref`・gunicorn・Flask・Django に載せられる。
   - `services` は Use case 名・クエリ名から、そのサービス（`execute` を持つもの）への対応。渡さない rpc は `unimplemented` になる。
   - `authenticate` は Authorization ヘッダーの値から principal を作る関数（`BearerJwtAuthenticator(...).authenticate` をそのまま渡せる）。
-  - レート制限は `RATE_LIMITS` に従う。認証とレート制限は本文を読む前に行う。拒否したトークンも呼び出し元 IP のバケットからトークンを 1 つ取る（トークンの総当たりを制限する）。
+  - principal の rpc では、まず認証と現在のテナントを確かめ、次にレート制限（`RATE_LIMITS`）を当てる。どちらも本文を読む前（生成器 0.3.1 から。[ADR 0033](adr/0033-service-plan.md)）。IP や全体で数える制限も認証のあとに数える点が TypeScript の HTTP API と違う。
+  - `public` の rpc は認証しない（トークンがあっても見ない）。principal の rpc に資格情報がなければ、本文を読む前に `unauthenticated`（401）。テナントの rpc で principal に現在のテナントがなければ `unauthenticated`。
+  - 拒否したトークンと、資格情報のない要求は、呼び出し元 IP のバケットからトークンを 1 つ取る（トークンの総当たりを制限する）。
   - 401 の `WWW-Authenticate` は、拒否したトークンなら `Bearer error="invalid_token"`、テナントがなければ `error_description="no active tenant"` も付ける（TypeScript と同じ）。
+  - Python に REST の層は生成しない（Connect だけ。docs/13 §4.6 の既定）。
   - `max_body_bytes`（既定 1 MiB）を超える本文は読まずに `resource_exhausted`（429）。JSON・UTF-8・base64・`Content-Length` が壊れた要求は `invalid_argument`（400）で、500 にしない。
   - `tenant_mismatch`（リポジトリが他テナントのデータを拒んだ）はプログラムの誤りなので `internal`（500）にして `on_error` に渡す。
   - 要求は rpc のコマンド（クエリは入力）のモデルで検証する。エラーの対応は TypeScript と同じ。
@@ -484,7 +487,7 @@ relationships:
 
 ## 10. クエリ（読み取り: 一覧・trigram 検索・ページング）
 
-Aggregate を1つ読み、絞り込み・検索・並べ替えをして、1ページずつ返す読み取り（CQRS の Query）。書き込み（Use case）とは別に、コンテキストの `queries:` に書く。決定と出典は docs/09 §19、生成物と SQL の契約は docs/05 §9。
+Aggregate を1つ読み、絞り込み・検索・並べ替えをして、1ページずつ返す読み取り（CQRS の Query）。書き込み（Use case）とは別に、コンテキストの `queries:` に書く。決定と出典は [ADR 0019](adr/0019-queries-search-paging.md)、生成物と SQL の契約は docs/05 §9。
 
 ```yaml
 queries:
@@ -584,7 +587,7 @@ scenarios:
 
 ### 10.5 クエリの認可（`security` があるとき）
 
-`security`（§11）を宣言したモデルでは、Use case・Aggregate と同じく**すべてのクエリに `authorize` が要る**（既定は拒否。書かないと `missing-authorize`）。決定の理由は docs/09 §21。
+`security`（§11）を宣言したモデルでは、Use case・Aggregate と同じく**すべてのクエリに `authorize` が要る**（既定は拒否。書かないと `missing-authorize`）。決定の理由は [ADR 0021](adr/0021-query-authorization.md)。
 
 ```yaml
 security:
@@ -634,7 +637,7 @@ queries:
 
 ## 11. 認証・認可・レート制限（`security`）
 
-トップレベルの `security` を書くと、Principal（呼び出し元）の型、Use case・Aggregate の読み取り・クエリ（§10.5）の認可、HTTP API の認証とレート制限を生成する（決定の理由と出典は docs/09 §20、生成物とエラーの対応は docs/05 §8）。書かなければ生成物は以前とバイト単位で同じ。
+トップレベルの `security` を書くと、Principal（呼び出し元）の型、Use case・Aggregate の読み取り・クエリ（§10.5）の認可、HTTP API の認証とレート制限を生成する（決定の理由と出典は [ADR 0020](adr/0020-auth-and-rate-limits.md)、生成物とエラーの対応は docs/05 §8）。書かなければ生成物は以前とバイト単位で同じ。
 
 ```yaml
 security:
@@ -724,7 +727,7 @@ scenarios:
 
 ### 11.1 ロールの継承と権限（RBAC、2026-10-12）
 
-`roles` はリスト（平らなロール。今までどおり）か、マップで書く。マップでは各ロールに継承（`inherits`、NIST RBAC1 の階層）と権限（`permissions`）を書ける。決定と出典は docs/09 §22。
+`roles` はリスト（平らなロール。今までどおり）か、マップで書く。マップでは各ロールに継承（`inherits`、NIST RBAC1 の階層）と権限（`permissions`）を書ける。決定と出典は [ADR 0022](adr/0022-multi-tenancy-and-rbac.md)。
 
 ```yaml
 security:
@@ -828,7 +831,7 @@ scenarios:
 
 ## 12. 複数ファイル形式（`.proto` / `.domain` / `.flow`）
 
-YAML の1ファイルの代わりに、層ごとのファイルにモデルを書ける。読み込むと YAML と同じ内部表現になるので、検証・生成されるコード・`ddd` の各コマンドは同じ（生成テストでも、サンプルのモデルすべてで同じコードになることを確かめている）。決定の経緯は docs/09 §24。
+YAML の1ファイルの代わりに、層ごとのファイルにモデルを書ける。読み込むと YAML と同じ内部表現になるので、検証・生成されるコード・`ddd` の各コマンドは同じ（生成テストでも、サンプルのモデルすべてで同じコードになることを確かめている）。決定の経緯は [ADR 0024](adr/0024-multi-file-format.md)。
 
 | ファイル | 中身 | 層 |
 |---|---|---|
@@ -1087,5 +1090,9 @@ use_cases:
 - `ddd migrate model.ddd.yaml --split [--out dir]`: YAML を複数ファイル形式に書き出す（YAML は残す。設定とシナリオの YAML コメントは残り、ほかのコメントは説明と区別された `//` コメントになる。`queries:` のような見出しのキーや入れ子のキー、行末のコメントは、いちばん近い宣言の上に置く）。書いた結果を読み戻して検証してから終わる。
 - `ddd validate|diff|generate|rules <dir>`（または `<dir>/ddd.yaml`）: `ddd.yaml` があればそのディレクトリを複数ファイル形式として読む。引数がなく `./model.ddd.yaml` もなければ `./ddd.yaml` を読む。診断はファイル名と行で出る（`ordering.flow:12:7: error [...]`）。
 - 生成されたマニフェストの `model_sha256` は、すべてのソースをパスの順につないだものの値。YAML から移ると、生成コードは同じでもマニフェストだけ1回更新される。
-- VS Code 拡張機能: `.domain` / `.flow` の色付け、プロジェクト全体の診断（開いていない `.proto` の誤りも、そのファイルに出る）、名前の補完・ホバー・定義へ移動（別のファイルにも飛ぶ）、名前の一括変更（F2。エラー・enum・値オブジェクト・集約・エンティティ・イベント・ガード・ファクトリ・操作・Extension point。すべてのファイルを書き換え、新しいエラーが出るなら変更しない。enum はその enum の値の接頭辞も変える。名前で置き換えるので、同じ名前の宣言が2つ以上ある（別のコンテキストのエラー、別の集約のファクトリなど）ときと、構文エラーがあるときは変更しない。YAML のファイルは名前の部分だけを書き換える）。構文エラーのあるファイルも、直前まで読めていた名前は補完・ホバーに出る。定義へ移動とホバーは、同じ名前があればそのファイルのコンテキストのものを出す。
+- VS Code 拡張機能: `.domain` / `.flow` の色付け、プロジェクト全体の診断（開いていない `.proto` の誤りも、そのファイルに出る）、名前の補完・ホバー・定義へ移動（別のファイルにも飛ぶ）、名前の一括変更（F2。エラー・enum・値オブジェクト・集約・エンティティ・イベント・ガード・ファクトリ・操作・Extension point）、参照の一覧。
+  - 名前の変更は宣言への参照をたどって書き換える（[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。別のコンテキストや別の集約に同じ名前の宣言があっても、選んだ宣言とその参照だけを変える。enum はその enum の値の接頭辞も変える。YAML のファイルは名前の部分だけを書き換える。YAML と複数ファイル形式で同じ規則。
+  - 変更しないのは次のとき。新しい名前がそのコンテキストですでに使われている。参照の位置がわからないか、どの宣言を指すか決められない参照がある。変更で新しいエラーが出る。モデルを読めない。
+  - 定義へ移動・ホバー・参照も、名前ではなく宣言で引く。
+- 構文エラーがあっても読み続ける。各ファイルの構文エラーをすべて出し（1 行に 1 つ、ファイルごとに 100 件まで）、読めた宣言は残す。ほかのファイルの意味の診断（未定義の型など）も出る。構文エラーのあるファイルと、そのファイルを読む節の意味の診断だけは、失われた部分から出たかもしれないので出さない。`ddd validate` と VS Code で同じ。構文エラーのあるファイルも、読めた名前は補完・ホバーに出る。
 - Web: モデルのタブの「複数ファイル形式…」で、ファイルごとに見て・編集して（入力のたびに検証）、YAML に変換してモデルに反映できる。ZIP の書き出しと、ZIP・ファイル・フォルダの読み込みもできる。保存されるのは YAML。core の `applySplitToYaml` は、ファイルで変わったところだけを元の YAML に書き込む（コメント・flow スタイル・アンカーはそのまま）。元の YAML がないか、部分的な書き換えでファイルと同じモデルにならないときだけ全体を書き直す（このときコメントは残らない）。

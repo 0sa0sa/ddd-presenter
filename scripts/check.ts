@@ -1,5 +1,5 @@
 /**
- * Every check the repo has, in one command: `bun run check` (add `--strict` to fail on any skipped test).
+ * Every check the repo has, in one command: `bun run check` (add `--strict` to fail on any unexpected skipped test).
  * A green `bun test` alone can hide suites that skip when a tool is missing (buf, ruff, the venv, PGlite, Lean), so this
  * prints each skipped test by name. Lockfiles that the example scripts rewrite are put back afterwards.
  */
@@ -31,8 +31,13 @@ const steps: [string, string[]][] = [
   ["example (TypeScript)", ["bun", "run", "verify:example:ts"]],
 ];
 
+/** Skips that `--strict` accepts, with the reason printed next to them. */
+const EXPECTED_SKIPS: { file: RegExp; reason: string }[] = [
+  { file: /packages\/verify\/test\/lean\.test\.ts$/, reason: "Lean and ddd verify --prove are experimental and not part of check (docs/13 §4.4); set DDD_LEAN to run them" },
+];
+
 let failed = 0;
-const skipped: string[] = [];
+const skipped: { file: string; name: string }[] = [];
 for (const [name, cmd] of steps) {
   const started = performance.now();
   const r = await $`${cmd}`.cwd(root).env(env).nothrow().quiet();
@@ -48,21 +53,28 @@ for (const [name, cmd] of steps) {
 lockfiles.forEach((p, i) => writeFileSync(p, kept[i]!));
 rmSync(join(junit, ".."), { recursive: true, force: true });
 
-if (skipped.length) {
-  console.log(`\n${skipped.length} skipped test(s), not checked by this run:`);
-  for (const s of skipped) console.log(`  - ${s}`);
+const expectedReason = (s: { file: string }) => EXPECTED_SKIPS.find((e) => e.file.test(s.file))?.reason;
+const unexpected = skipped.filter((s) => !expectedReason(s));
+const expected = skipped.filter((s) => expectedReason(s));
+if (unexpected.length) {
+  console.log(`\n${unexpected.length} skipped test(s), not checked by this run:`);
+  for (const s of unexpected) console.log(`  - ${s.file}: ${s.name}`);
+}
+if (expected.length) {
+  console.log(`\n${expected.length} expected skip(s):`);
+  for (const s of expected) console.log(`  - ${s.file}: ${s.name} (${expectedReason(s)})`);
 }
 if (failed) process.exit(1);
-if (strict && skipped.length) process.exit(2);
+if (strict && unexpected.length) process.exit(2);
 
-/** `file: name` of each skipped test in bun's JUnit report (bun's console output only counts them). */
-function skippedTests(file: string): string[] {
+/** Each skipped test in bun's JUnit report (bun's console output only counts them). */
+function skippedTests(file: string): { file: string; name: string }[] {
   let xml = "";
   try {
     xml = readFileSync(file, "utf8");
   } catch {
-    return ["(no JUnit report: the test run did not finish)"];
+    return [{ file: "(no JUnit report)", name: "the test run did not finish" }];
   }
   const attr = (tag: string, key: string) => tag.match(new RegExp(`${key}="([^"]*)"`))?.[1] ?? "";
-  return [...xml.matchAll(/<testcase ([^>]*?)>\s*<skipped\s*\/>/g)].map((m) => `${attr(m[1]!, "file")}: ${attr(m[1]!, "name")}`);
+  return [...xml.matchAll(/<testcase ([^>]*?)>\s*<skipped\s*\/>/g)].map((m) => ({ file: attr(m[1]!, "file"), name: attr(m[1]!, "name") }));
 }

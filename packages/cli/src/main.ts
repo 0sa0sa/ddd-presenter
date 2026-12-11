@@ -27,6 +27,8 @@ Usage:
                                                    Exit 1 when an operation can never succeed (--strict: also on
                                                    counterexamples)
   ddd verify   [model] --lean dir [--prove] [--lean-cmd "lean"]
+                                                   Experimental: needs a Lean 4 toolchain (and Claude Code for
+                                                   --prove); bun run check skips the tests that run Lean.
                                                    Also write the results Z3 checked only up to a list bound as
                                                    Lean 4 theorems; --prove has Claude Code write the proofs and
                                                    Lean check them (only Lean's standard axioms are accepted)
