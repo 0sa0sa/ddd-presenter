@@ -10,7 +10,6 @@ import { Spotlight } from "./Spotlight.tsx";
 const TAB_LABEL: Record<TutorialTab, string> = {
   discovery: "ディスカバリー",
   model: "モデル (YAML)",
-  diagram: "図",
   rules: "ルール",
   scenarios: "シナリオ",
   preview: "生成プレビュー",

@@ -4,7 +4,7 @@
  */
 import { frameOf, suggestAggregates, type Board, type ModelIR } from "@ddd/core";
 
-export type TutorialTab = "discovery" | "model" | "diagram" | "rules" | "scenarios" | "preview" | "history";
+export type TutorialTab = "discovery" | "model" | "rules" | "scenarios" | "preview" | "history";
 
 export interface TutorialStep {
   id: string;

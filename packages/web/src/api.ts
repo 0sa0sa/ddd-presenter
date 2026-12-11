@@ -288,8 +288,6 @@ export const api = {
   preview: (id: string, version?: number) => request<Preview>("GET", `/api/projects/${id}/preview${version ? `?version=${version}` : ""}`),
   /** The paths the generator would write for a saved version, without generating their contents. */
   files: (id: string, version: number) => request<{ version: number; paths: string[] }>("GET", `/api/projects/${id}/files?version=${version}`),
-  layout: (id: string) => request<{ positions: Record<string, { x: number; y: number }> }>("GET", `/api/projects/${id}/layout`),
-  saveLayout: (id: string, positions: Record<string, { x: number; y: number }>) => request("PUT", `/api/projects/${id}/layout`, { positions }),
   /** Proofs of a stored version with Z3 (docs/09 §29); the first request for a version takes a few seconds. */
   proofs: (id: string, version: number) => request<{ version: number; report: ProofReport | null; reason?: ProofReason }>("GET", `/api/projects/${id}/proofs?version=${version}`),
   reviewAnswers: (id: string) => request<{ answers: Record<string, StoredAnswer> }>("GET", `/api/projects/${id}/review`),
