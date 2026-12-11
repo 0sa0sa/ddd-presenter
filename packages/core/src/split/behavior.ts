@@ -18,6 +18,7 @@ export interface Param {
   /** The comment block above the parameter's line. */
   doc?: string;
   tok: Tok;
+  typeTok: Tok;
 }
 
 export interface Documented {
@@ -36,6 +37,7 @@ export interface Invariant extends Documented {
 
 export interface Guard extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   expr: Expr;
   error: string;
@@ -44,6 +46,7 @@ export interface Guard extends Documented {
 
 export interface Emit {
   name: string;
+  nameTok: Tok;
   fields: { name: string; value?: Expr; tok: Tok }[];
   when?: Expr;
   tok: Tok;
@@ -57,6 +60,7 @@ export interface Entry {
 
 export interface Factory extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   requires: Expr[];
   fields: Entry[];
@@ -65,6 +69,7 @@ export interface Factory extends Documented {
 
 export interface Operation extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   requires: Expr[];
   changes: Entry[];
@@ -73,8 +78,10 @@ export interface Operation extends Documented {
 
 export interface Extension extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   returns: string;
+  returnsTok: Tok;
   default?: { value: unknown; tok: Tok };
 }
 
@@ -98,15 +105,15 @@ export interface DomainFile {
 }
 
 export type Stmt =
-  | { kind: "load"; as: string; aggregate: string; by: Expr; notFound?: string; tok: Tok }
+  | { kind: "load"; as: string; aggregate: string; aggregateTok: Tok; by: Expr; notFound?: string; notFoundTok?: Tok; tok: Tok }
   /** `let x = Name.member(arg: expr, ...)`: a factory call when Name is an aggregate, else an ordinary `let`. */
-  | { kind: "call"; as: string; target: string; member: string; args: Entry[]; raw: Expr; tok: Tok }
+  | { kind: "call"; as: string; target: string; member: string; memberTok: Tok; args: Entry[]; raw: Expr; tok: Tok }
   | { kind: "let"; name: string; value: Expr; tok: Tok }
-  | { kind: "invoke"; target: string; operation: string; args: Entry[]; tok: Tok }
+  | { kind: "invoke"; target: string; operation: string; operationTok: Tok; args: Entry[]; tok: Tok }
   | { kind: "save"; target: string; tok: Tok }
-  | { kind: "publish"; event: string; afterCommit: boolean; tok: Tok }
+  | { kind: "publish"; event: string; eventTok: Tok; afterCommit: boolean; tok: Tok }
   | { kind: "if"; condition: Expr; then: Stmt[]; else: Stmt[]; tok: Tok }
-  | { kind: "fail"; error: string; tok: Tok }
+  | { kind: "fail"; error: string; errorTok: Tok; tok: Tok }
   | { kind: "return"; value: Expr; tok: Tok }
   | { kind: "authorize"; expr: Expr; tok: Tok };
 
@@ -131,6 +138,7 @@ export interface Query extends Documented {
   name: string;
   params: { name: string; tok: Tok }[];
   from: string;
+  fromTok: Tok;
   authorize?: Expr;
   where: Filter[];
   search?: { param: string; fields: string[]; mode: string; minSimilarity?: number; tok: Tok };
@@ -141,7 +149,9 @@ export interface Query extends Documented {
 
 export interface Policy extends Documented {
   name: string;
+  nameTok: Tok;
   event: string;
+  eventTok: Tok;
   run: string;
   args: Entry[];
 }
@@ -228,7 +238,7 @@ function params(c: Cursor): Param[] {
     c.expect(":", `after parameter ${name.v}`);
     const type = typeExpr(c);
     const optional = !!c.accept("?");
-    out.push({ name: name.v, type: type.text, required: !optional, ...(name.doc !== undefined ? { doc: name.doc } : {}), tok: name });
+    out.push({ name: name.v, type: type.text, required: !optional, ...(name.doc !== undefined ? { doc: name.doc } : {}), tok: name, typeTok: type.tok });
     c.newlines();
     if (!c.accept(",")) break;
     c.newlines();
@@ -363,7 +373,7 @@ function emit(c: Cursor): Emit {
   const fields = c.is("{") ? entries(c, false).map((e) => ({ name: e.key, ...(e.value ? { value: e.value } : {}), tok: e.tok })) : [];
   const when = c.accept("when") ? expr(c, [], "the condition") : undefined;
   endStatement(c, `emit ${name.v}`);
-  return { name: name.v, fields, ...(when ? { when } : {}), tok: kw };
+  return { name: name.v, nameTok: name, fields, ...(when ? { when } : {}), tok: kw };
 }
 
 function memberBody(c: Cursor, what: string, mapKeyword: "new" | "change"): { entries: Entry[]; emits: Emit[] } {
@@ -430,7 +440,7 @@ export function parseDomain(src: string): Parsed<DomainFile | undefined> {
         }
       }
       endStatement(c, `extension ${name.v}`);
-      file.extensions.push({ name: name.v, params: ps, returns: ret.text, ...(def ? { default: def } : {}), doc: t.doc, comments: t.comments, tok: t });
+      file.extensions.push({ name: name.v, nameTok: name, params: ps, returns: ret.text, returnsTok: ret.tok, ...(def ? { default: def } : {}), doc: t.doc, comments: t.comments, tok: t });
       return;
     }
     if (c.is("value")) {
@@ -465,7 +475,7 @@ export function parseDomain(src: string): Parsed<DomainFile | undefined> {
           c.expect("else", "(guard <name>: <condition> else <Error>)");
           const err = c.ident("the error raised when the guard does not hold");
           endStatement(c, `guard ${g.v}`);
-          agg.guards.push({ name: g.v, params: ps, expr: e, error: err.v, errorTok: err, doc: k.doc, comments: k.comments, tok: k });
+          agg.guards.push({ name: g.v, nameTok: g, params: ps, expr: e, error: err.v, errorTok: err, doc: k.doc, comments: k.comments, tok: k });
         } else if (c.is("factory") || c.is("operation")) {
           const kind = c.next().v;
           const n = c.ident(`the ${kind} name`);
@@ -473,8 +483,8 @@ export function parseDomain(src: string): Parsed<DomainFile | undefined> {
           const req = requiresList(c);
           const body = memberBody(c, `${kind} ${n.v}`, kind === "factory" ? "new" : "change");
           endStatement(c, `${kind} ${n.v}`);
-          if (kind === "factory") agg.factories.push({ name: n.v, params: ps, requires: req, fields: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
-          else agg.operations.push({ name: n.v, params: ps, requires: req, changes: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
+          if (kind === "factory") agg.factories.push({ name: n.v, nameTok: n, params: ps, requires: req, fields: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
+          else agg.operations.push({ name: n.v, nameTok: n, params: ps, requires: req, changes: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
         } else if (c.is("entity")) {
           c.next();
           const en = c.ident("the entity name");
@@ -516,13 +526,13 @@ function statement(c: Cursor): Stmt {
       c.expect("(", `after load ${agg.v}`);
       const by = expr(c, [], "the identity to load by");
       c.expect(")");
-      let notFound: string | undefined;
+      let notFound: Tok | undefined;
       if (c.accept("else")) {
         c.expect("fail", "(load X(id) else fail <Error>)");
-        notFound = c.ident("the error raised when nothing is found").v;
+        notFound = c.ident("the error raised when nothing is found");
       }
       endStatement(c, `let ${name.v}`);
-      return { kind: "load", as: name.v, aggregate: agg.v, by, ...(notFound ? { notFound } : {}), tok: t };
+      return { kind: "load", as: name.v, aggregate: agg.v, aggregateTok: agg, by, ...(notFound ? { notFound: notFound.v, notFoundTok: notFound } : {}), tok: t };
     }
     // `let x = Name.member(arg: value)`: decided against the aggregates later.
     const save = c.p;
@@ -537,7 +547,7 @@ function statement(c: Cursor): Stmt {
         if (end.k === "nl" || end.k === "eof" || (end.k === "punct" && end.v === "}")) {
           const raw = { text: c.text(a, c.toks[c.p - 1]!), tok: a };
           endStatement(c, `let ${name.v}`);
-          return { kind: "call", as: name.v, target: a.v, member: member.v, args, raw, tok: t };
+          return { kind: "call", as: name.v, target: a.v, member: member.v, memberTok: member, args, raw, tok: t };
         }
       } catch (e) {
         if (!(e instanceof SplitSyntaxError)) throw e;
@@ -559,7 +569,7 @@ function statement(c: Cursor): Stmt {
     c.next();
     const err = c.ident("the error to raise");
     endStatement(c, "fail");
-    return { kind: "fail", error: err.v, tok: t };
+    return { kind: "fail", error: err.v, errorTok: err, tok: t };
   }
   if (c.is("save")) {
     c.next();
@@ -576,7 +586,7 @@ function statement(c: Cursor): Stmt {
       afterCommit = true;
     }
     endStatement(c, "publish");
-    return { kind: "publish", event: ev.v, afterCommit, tok: t };
+    return { kind: "publish", event: ev.v, eventTok: ev, afterCommit, tok: t };
   }
   if (c.is("return")) {
     c.next();
@@ -590,7 +600,7 @@ function statement(c: Cursor): Stmt {
     const op = c.next();
     const args = namedArgs(c);
     endStatement(c, `${t.v}.${op.v}(...)`);
-    return { kind: "invoke", target: t.v, operation: op.v, args, tok: t };
+    return { kind: "invoke", target: t.v, operation: op.v, operationTok: op, args, tok: t };
   }
   throw new SplitSyntaxError(`Unexpected ${describe(t)} in a flow`, t, "Expected let, if, fail, save, publish, return, authorize or target.operation(...)");
 }
@@ -602,7 +612,7 @@ function ifStatement(c: Cursor): Stmt {
     const f = c.next();
     const err = c.ident("the error to raise");
     endStatement(c, "if ... fail");
-    return { kind: "if", condition, then: [{ kind: "fail", error: err.v, tok: f }], else: [], tok: t };
+    return { kind: "if", condition, then: [{ kind: "fail", error: err.v, errorTok: err, tok: f }], else: [], tok: t };
   }
   const then = statements(c, "the if branch");
   let els: Stmt[] = [];
@@ -676,7 +686,7 @@ export function parseFlow(src: string): Parsed<FlowFile | undefined> {
       const ps = c.is("(") ? nameList(c) : [];
       c.expect("from", `(query ${name.v}(params) from <Aggregate> { ... })`);
       const from = c.ident("the aggregate the query reads");
-      const q: Query = { name: name.v, params: ps, from: from.v, where: [], orderBy: [], doc: t.doc, comments: t.comments, tok: name };
+      const q: Query = { name: name.v, params: ps, from: from.v, fromTok: from, where: [], orderBy: [], doc: t.doc, comments: t.comments, tok: name };
       block(c, `query ${name.v}`, () => {
         const k = c.peek();
         const once = (clause: string, seen: unknown) => {
@@ -746,7 +756,7 @@ export function parseFlow(src: string): Parsed<FlowFile | undefined> {
       });
       if (!run) throw new SplitSyntaxError(`policy ${name.v} does not run a use case`, name, "Write run <use_case>(input: value, ...)");
       endStatement(c, `policy ${name.v}`);
-      file.policies.push({ name: name.v, event: ev.v, run: run.v, args, doc: t.doc, comments: t.comments, tok: t });
+      file.policies.push({ name: name.v, nameTok: name, event: ev.v, eventTok: ev.tok, run: run.v, args, doc: t.doc, comments: t.comments, tok: t });
       return;
     }
     throw new SplitSyntaxError(`Unexpected ${describe(t)} in a .flow file`, t, "Expected flow, query or policy");

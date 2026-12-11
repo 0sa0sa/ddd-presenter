@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { addModelElementsToBoard, applyEdits, boardToModel, compareBoardWithModel, emptyBoard, frameOf, renameOnBoard, validateModelText, type Board } from "../src/index.ts";
+import { addModelElementsToBoard, applyEdits, boardToModel, compareBoardWithModel, emptyBoard, frameOf, renameOnBoard, symbolId, validateModelText, type Board } from "../src/index.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 const model = (text: string) => validateModelText(text).model!;
@@ -39,7 +39,7 @@ describe("board ↔ model", () => {
   test("a rename in the model shows up as a stale sticky with the new name as the first candidate", () => {
     const m = model(SAMPLE);
     const board = addModelElementsToBoard(emptyBoard(), m, compareBoardWithModel(emptyBoard(), m).missing).board;
-    const renamed = applyEdits(SAMPLE, [{ op: "renameType", context: "CleaningStaff", from: "InvitationAccepted", to: "InvitationWasAccepted" }]);
+    const renamed = applyEdits(SAMPLE, [{ op: "rename", symbol: symbolId("CleaningStaff", "event", "InvitationAccepted"), to: "InvitationWasAccepted" }]);
     expect(renamed.ok).toBe(true);
     const m2 = model((renamed as { text: string }).text);
     const c = compareBoardWithModel(board, m2);

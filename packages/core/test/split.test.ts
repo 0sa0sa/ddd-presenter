@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { join } from "node:path";
-import { applySplitToYaml, collectModelSources, protoFiles, sortDiagnostics, DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, MAX_SOURCES, type SourceTree, formatDiagnostic, isModelSource, splitRename, modelSourceText, parseExpr, parseFlow, parseModel, parseModelFiles, splitModelText, splitToYaml, validateModelFiles, validateModelText, type Diagnostic } from "../src/index.ts";
+import { applySplitToYaml, collectModelSources, protoFiles, sortDiagnostics, DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, MAX_SOURCES, type SourceTree, formatDiagnostic, isModelSource, renameAt, modelSourceText, parseExpr, parseFlow, parseModel, parseModelFiles, splitModelText, splitToYaml, validateModelFiles, validateModelText, type Diagnostic } from "../src/index.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
 const FIXTURES = join(ROOT, "packages/generator/test/fixtures");
@@ -22,6 +22,7 @@ function strip(v: unknown): unknown {
 }
 
 const errors = (ds: Diagnostic[]) => ds.filter((d) => d.severity === "error");
+const splitRename = (files: Record<string, string>, file: string, offset: number, name: string) => renameAt({ format: "split", files }, file, offset, name);
 
 /**
  * Where the YAML data and the data read back from the split files differ, as `path: yaml → split`. Scalars compare as
@@ -520,8 +521,8 @@ describe("multi-file format: rename", () => {
   test("what cannot be renamed says why", () => {
     const files = sample();
     expect(splitRename(files, "cleaning_staff.flow", at(files, "cleaning_staff.flow", "email, valid_until"), "mail")).toMatchObject({ ok: false });
-    expect(splitRename(files, "cleaning_staff.flow", at(files, "cleaning_staff.flow", "EmailBlocked"), "emailRefused")).toMatchObject({ ok: false, error: "emailRefused must be PascalCase" });
-    expect(splitRename(files, "cleaning_staff.flow", at(files, "cleaning_staff.flow", "EmailBlocked"), "InvitationNotFound")).toMatchObject({ ok: false, error: "InvitationNotFound is already used" });
+    expect(splitRename(files, "cleaning_staff.flow", at(files, "cleaning_staff.flow", "EmailBlocked"), "emailRefused")).toMatchObject({ ok: false, error: "emailRefused は PascalCase で書いてください" });
+    expect(splitRename(files, "cleaning_staff.flow", at(files, "cleaning_staff.flow", "EmailBlocked"), "InvitationNotFound")).toMatchObject({ ok: false, error: "InvitationNotFound はコンテキスト CleaningStaff ですでに使われています" });
   });
 });
 
@@ -633,7 +634,7 @@ describe("multi-file format: something written twice", () => {
 describe("multi-file format: rename touches only what it names", () => {
   const offsetOf = (files: Record<string, string>, file: string, needle: string, delta: number) => files[file]!.indexOf(needle) + delta;
 
-  test("two declarations with the same name are not renamed together", () => {
+  test("of two factories with the same name, only the one under the cursor is renamed", () => {
     const yaml = SMALL().replace(
       "        factories:",
       "        factories:\n          - name: start\n            parameters: [{ name: id, type: UUID }]\n            fields: { id: id }",
@@ -649,7 +650,14 @@ describe("multi-file format: rename touches only what it names", () => {
     const files = splitModelText(yaml).files;
     expect(validateModelFiles(files).ok).toBe(true);
     const r = splitRename(files, "sales.domain", offsetOf(files, "sales.domain", "factory start", 9), "begin");
-    expect(r).toEqual({ ok: false, error: "2 factory declarations are named start; rename them by hand" });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.changed).toEqual(["sales.domain"]);
+    expect(parseModelFiles(r.files).model!.contexts[0]!.aggregates.map((a) => [a.name, a.factories.map((f) => f.name)])).toEqual([
+      ["Order", ["begin", "open"]],
+      ["Cart", ["start"]],
+    ]);
+    expect(validateModelFiles(r.files).ok).toBe(true);
   });
 
   test("renaming an enum leaves another enum whose name starts the same alone", () => {
@@ -681,7 +689,7 @@ describe("multi-file format: rename touches only what it names", () => {
     expect(errors(validateModelFiles(f).diagnostics).map((d) => d.message)).toEqual(['Order has no field "at"']);
     // The guard named at makes order.at read, and turns requires is_open into the DateTime parameter at.
     const r = splitRename(f, "ordering.domain", offsetOf(f, "ordering.domain", "guard is_open", 7), "at");
-    expect(r).toEqual({ ok: false, error: "Renaming would leave errors: Expected Boolean, got DateTime" });
+    expect(r).toEqual({ ok: false, error: "名前を変えるとエラーになります: Expected Boolean, got DateTime" });
   });
 });
 

@@ -4,7 +4,7 @@
  * `.scenarios.yaml` (scenario tests). They are assembled into the same data the YAML format reads, so the IR, the
  * validator and the generators are shared; a source map points every model path back at the file and line.
  */
-import { isNode, LineCounter, parseDocument, stringify, type Document } from "yaml";
+import { isMap, isNode, isScalar, LineCounter, parseDocument, stringify, type Document } from "yaml";
 import { DiagnosticBag, sortDiagnostics, type Diagnostic, type Path } from "../diagnostics.ts";
 import { readModelData, type ParseResult } from "../parse.ts";
 import { analyzeModel, blocksAnalysis, toSnake, type ValidateResult } from "../validate.ts";
@@ -45,10 +45,22 @@ export interface Loc {
   column: number;
 }
 
+/** Offsets [from, to) of a token or YAML node in a source file. */
+export interface FileSpan {
+  file: string;
+  from: number;
+  to: number;
+}
+
 export interface SplitParseResult extends ParseResult {
   /** The assembled data (the shape of the YAML format), for tooling and tests. */
   data?: Record<string, unknown>;
   locate: (path: Path) => Loc | undefined;
+  /**
+   * The exact source of the value (or, with "key", the mapping key) at `path`: the token or YAML node it was read
+   * from. Unlike `locate`, it does not fall back to an enclosing element.
+   */
+  spanOf: (path: Path, how?: "value" | "key") => FileSpan | undefined;
   /**
    * What a syntax error may have left incomplete: the files that have one, and the parts of the model that read
    * from them. A semantic diagnostic there could follow from the part that was lost.
@@ -61,15 +73,34 @@ const key = (p: Path) => JSON.stringify(p);
 
 class SourceMap {
   private readonly entries = new Map<string, Loc>();
-  private readonly mounts: { prefix: Path; locate: (rest: Path) => Loc | undefined }[] = [];
+  /** Exact token spans: the positions `set` records, and names that only renames need (`name`). */
+  private readonly spans = new Map<string, FileSpan>();
+  private readonly mounts: { prefix: Path; locate: (rest: Path) => Loc | undefined; span?: (rest: Path, how: "value" | "key") => FileSpan | undefined }[] = [];
 
-  set(path: Path, file: string, tok: { line: number; col: number } | undefined): void {
-    if (tok) this.entries.set(key(path), { file, line: tok.line, column: tok.col });
+  set(path: Path, file: string, tok: { line: number; col: number; s?: number; e?: number } | undefined): void {
+    if (!tok) return;
+    this.entries.set(key(path), { file, line: tok.line, column: tok.col });
+    if (tok.s !== undefined && tok.e !== undefined) this.spans.set(key(path), { file, from: tok.s, to: tok.e });
   }
 
-  mount(prefix: Path, locate: (rest: Path) => Loc | undefined): void {
-    this.mounts.push({ prefix, locate });
+  /** Records the token of a name without changing where diagnostics point. */
+  name(path: Path, file: string, tok: Tok | undefined): void {
+    if (tok) this.spans.set(key(path), { file, from: tok.s, to: tok.e });
+  }
+
+  mount(prefix: Path, locate: (rest: Path) => Loc | undefined, span?: (rest: Path, how: "value" | "key") => FileSpan | undefined): void {
+    this.mounts.push({ prefix, locate, span });
     this.mounts.sort((a, b) => b.prefix.length - a.prefix.length);
+  }
+
+  span(path: Path, how: "value" | "key" = "value"): FileSpan | undefined {
+    for (const m of this.mounts) {
+      if (m.span && m.prefix.length <= path.length && m.prefix.every((p, i) => p === path[i])) {
+        const s = m.span(path.slice(m.prefix.length), how);
+        if (s) return s;
+      }
+    }
+    return how === "value" ? this.spans.get(key(path)) : undefined;
   }
 
   locate(path: Path): Loc | undefined {
@@ -85,6 +116,20 @@ class SourceMap {
     }
     return undefined;
   }
+}
+
+/** The exact range of the node (or mapping key) at `path` in a YAML source. */
+function yamlSpan(doc: Document, file: string) {
+  return (path: Path, how: "value" | "key"): FileSpan | undefined => {
+    if (how === "key") {
+      const parent = path.length > 1 ? doc.getIn(path.slice(0, -1), true) : doc.contents;
+      const pair = isMap(parent) ? parent.items.find((p) => isScalar(p.key) && p.key.value === path[path.length - 1]) : undefined;
+      const range = pair && isScalar(pair.key) ? pair.key.range : undefined;
+      return range ? { file, from: range[0], to: range[1] } : undefined;
+    }
+    const node = path.length ? doc.getIn(path, true) : doc.contents;
+    return isNode(node) && node.range ? { file, from: node.range[0], to: node.range[1] } : undefined;
+  };
 }
 
 function yamlLocator(doc: Document, lc: LineCounter, file: string) {
@@ -298,6 +343,7 @@ class Assembler {
   params(ps: Param[], file: string, path: Path): Obj[] {
     return ps.map((p, i) => {
       this.map.set([...path, i], file, p.tok);
+      this.map.name([...path, i, "type"], file, p.typeTok);
       return { name: p.name, type: p.type, ...(p.required ? {} : { required: false }), ...(p.doc !== undefined ? { description: p.doc } : {}) };
     });
   }
@@ -325,8 +371,10 @@ class Assembler {
     return list.map((e, i) => {
       const p = [...path, i];
       this.map.set(p, file, e.tok);
+      this.map.name([...p, "name"], file, e.nameTok);
       const fields = e.fields.map((f, j) => {
         this.map.set([...p, "fields", j], file, f.tok);
+        if (f.value) this.map.name([...p, "fields", j, "value"], file, f.value.tok);
         return f.value ? { name: f.name, value: f.value.text } : f.name;
       });
       if (e.when) this.map.set([...p, "when"], file, e.when.tok);
@@ -375,11 +423,16 @@ class Assembler {
       switch (s.kind) {
         case "load":
           this.map.set([...p, "load", "by"], file, s.by.tok);
+          this.map.name([...p, "load", "aggregate"], file, s.aggregateTok);
+          this.map.name([...p, "load", "not_found"], file, s.notFoundTok);
           out.push({ load: { aggregate: s.aggregate, by: s.by.text, as: s.as, ...(s.notFound ? { not_found: s.notFound } : {}) } });
           break;
         case "call":
-          if (aggregates.has(s.target)) out.push({ create: { aggregate: s.target, factory: s.member, as: s.as, args: this.entryMap(s.args, file, [...p, "create", "args"]) } });
-          else {
+          if (aggregates.has(s.target)) {
+            this.map.name([...p, "create", "aggregate"], file, s.raw.tok);
+            this.map.name([...p, "create", "factory"], file, s.memberTok);
+            out.push({ create: { aggregate: s.target, factory: s.member, as: s.as, args: this.entryMap(s.args, file, [...p, "create", "args"]) } });
+          } else {
             this.map.set([...p, "let", "value"], file, s.raw.tok);
             out.push({ let: { name: s.as, value: s.raw.text } });
           }
@@ -389,15 +442,18 @@ class Assembler {
           out.push({ let: { name: s.name, value: s.value.text } });
           break;
         case "invoke":
+          this.map.name([...p, "invoke", "operation"], file, s.operationTok);
           out.push({ invoke: { target: s.target, operation: s.operation, ...(s.args.length ? { args: this.entryMap(s.args, file, [...p, "invoke", "args"]) } : {}) } });
           break;
         case "save":
           out.push({ save: s.target });
           break;
         case "publish":
+          this.map.name([...p, s.afterCommit ? "publish_after_commit" : "publish"], file, s.eventTok);
           out.push(s.afterCommit ? { publish_after_commit: s.event } : { publish: s.event });
           break;
         case "fail":
+          this.map.name([...p, "fail"], file, s.errorTok);
           out.push({ fail: s.error });
           break;
         case "return":
@@ -435,7 +491,7 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
         if (loc) Object.assign(d, loc);
       }
     }
-    return { model, data, diagnostics: a.bag.items, locate: (p) => a.map.locate(p), rangeOf: () => undefined, keyRangeOf: () => undefined, incomplete: { files: new Set(damaged.map((d) => d.file)), paths: incompletePaths(damaged, contextNames) } };
+    return { model, data, diagnostics: a.bag.items, locate: (p) => a.map.locate(p), spanOf: (p, how) => a.map.span(p, how), rangeOf: () => undefined, keyRangeOf: () => undefined, incomplete: { files: new Set(damaged.map((d) => d.file)), paths: incompletePaths(damaged, contextNames) } };
   };
   const damaged: { file: string; kind: "proto" | "domain" | "flow"; context?: string }[] = [];
   const contextNames: string[] = [];
@@ -460,7 +516,13 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
     return done();
   }
   const locateManifest = yamlLocator(mdoc, lc, manifestFile);
-  a.map.mount([], (rest) => (rest[0] === "contexts" && rest.length > 1 ? undefined : locateManifest(rest)));
+  const manifestSpan = yamlSpan(mdoc, manifestFile);
+  const outsideContexts = (rest: Path) => !(rest[0] === "contexts" && rest.length > 1);
+  a.map.mount(
+    [],
+    (rest) => (outsideContexts(rest) ? locateManifest(rest) : undefined),
+    (rest, how) => (outsideContexts(rest) ? manifestSpan(rest, how) : undefined),
+  );
 
   const declared = (manifest as Obj).contexts;
   if (declared !== undefined && !Array.isArray(declared)) {
@@ -592,6 +654,8 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
     for (const x of d.extensions) {
       const p = [...cpath, "extension_points", extensions.length];
       a.map.set(p, file, x.tok);
+      a.map.name([...p, "name"], file, x.nameTok);
+      a.map.name([...p, "returns"], file, x.returnsTok);
       extensions.push({
         name: x.name,
         ...(x.doc !== undefined ? { description: x.doc } : {}),
@@ -768,6 +832,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       const params = req ? a.fields(req, pf, [...p, "params"], implicit, true) : [];
       if (req) checkParams(q.params, req.fields.map((x) => x.name).filter((x) => !implicit.has(x)), `query ${q.name}`, file, q.tok, r);
       a.map.set([...p, "from"], file, q.tok);
+      a.map.name([...p, "from"], file, q.fromTok);
       const authorize = a.authorize(a.option(r.options, "ddd.v1.authorize", pf), a.optionTok(r.options, "ddd.v1.authorize"), q.authorize, pf, file, [...p, "authorize"]);
       const rateLimit = a.rateLimit(a.option(r.options, "ddd.v1.rate_limit", pf));
       a.map.set([...p, "rate_limit"], pf, a.optionTok(r.options, "ddd.v1.rate_limit"));
@@ -799,6 +864,8 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
     for (const po of f.policies) {
       const p = [...cpath, "policies", policies.length];
       a.map.set(p, file, po.tok);
+      a.map.name([...p, "name"], file, po.nameTok);
+      a.map.name([...p, "when"], file, po.eventTok);
       policies.push({ name: po.name, ...(po.doc !== undefined ? { description: po.doc } : {}), when: po.event, run: po.run, ...(po.args.length ? { args: a.entryMap(po.args, file, [...p, "args"]) } : {}) });
     }
   }
@@ -863,11 +930,22 @@ function scenariosFor(a: Assembler, src: ContextSources, section: "aggregates" |
     }
     out.push(...list);
     const end = out.length;
-    a.map.mount(path, (rest) => {
+    const span = yamlSpan(s.doc, s.file);
+    const inFile = (rest: Path): Path | undefined => {
       const i = rest[0];
-      if (typeof i !== "number" || i < offset || i >= end) return undefined;
-      return locate([section, owner, i - offset, ...rest.slice(1)]);
-    });
+      return typeof i !== "number" || i < offset || i >= end ? undefined : [section, owner, i - offset, ...rest.slice(1)];
+    };
+    a.map.mount(
+      path,
+      (rest) => {
+        const p = inFile(rest);
+        return p && locate(p);
+      },
+      (rest, how) => {
+        const p = inFile(rest);
+        return p && span(p, how);
+      },
+    );
   }
   return out.length ? { scenarios: out } : {};
 }
@@ -914,6 +992,7 @@ function buildAggregate(
   const guards = (b?.guards ?? []).map((g, i) => {
     const gp = [...p, "state_guards", i];
     a.map.set(gp, df, g.tok);
+    a.map.name([...gp, "name"], df, g.nameTok);
     a.map.set([...gp, "expression"], df, g.expr.tok);
     a.map.set([...gp, "error"], df, g.errorTok);
     return {
@@ -924,8 +1003,9 @@ function buildAggregate(
       error: g.error,
     };
   });
-  const member = (x: { name: string; doc?: string; params: Param[]; requires: { text: string; tok: Tok }[]; emits: Emit[]; tok: Tok }, mp: Path) => {
+  const member = (x: { name: string; nameTok: Tok; doc?: string; params: Param[]; requires: { text: string; tok: Tok }[]; emits: Emit[]; tok: Tok }, mp: Path) => {
     a.map.set(mp, df, x.tok);
+    a.map.name([...mp, "name"], df, x.nameTok);
     x.requires.forEach((r, i) => a.map.set([...mp, "require", i], df, r.tok));
     return {
       name: x.name,

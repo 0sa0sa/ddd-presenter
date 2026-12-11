@@ -57,7 +57,7 @@ export function YamlEditor({
   /** Copilot-style predictions (omit to disable, e.g. for viewers). */
   ghost?: Omit<GhostOptions, "enabled">;
   /** A type was renamed with F2 (the board's stickies follow when the model is saved). */
-  onRenamed?: (from: string, to: string) => void;
+  onRenamed?: (from: string, to: string, context: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
@@ -86,7 +86,7 @@ export function YamlEditor({
             onRename: (next, change) => {
               const cur = view.current;
               if (cur) cur.dispatch({ changes: textChange(cur.state.doc.toString(), next) });
-              callbacks.current.onRenamed?.(change.from, change.to);
+              callbacks.current.onRenamed?.(change.from, change.to, change.context);
             },
             askName: (current) => askText(`「${current}」の新しい名前（参照している箇所もまとめて変更します）`, current),
             onMessage: (m) => callbacks.current.onMessage?.(m),

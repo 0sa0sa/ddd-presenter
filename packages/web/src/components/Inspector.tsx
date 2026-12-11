@@ -1,4 +1,4 @@
-import { formatPath, templates, type Analysis, type Diagnostic, type EditOp, type ModelIR, type Path, type RuleUsage } from "@ddd/core";
+import { formatPath, symbolId, templates, type Analysis, type Diagnostic, type EditOp, type ModelIR, type Path, type RuleUsage, type SymbolKind } from "@ddd/core";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { describeSteps, KIND_GLYPH, KIND_LABEL, scenarioCards, type OutlineNode } from "../lib/outline.ts";
 import { PROPOSE_KINDS, type ProposeKind } from "../lib/propose.ts";
@@ -19,7 +19,9 @@ interface Props {
   onPropose?: (context: string, aggregate: string, kind: ProposeKind) => void;
 }
 
-const TYPE_KINDS = new Set(["aggregate", "entity", "valueObject", "enum", "error", "event"]);
+/** Elements renamed with every reference (`rename`); members and entities are named within their aggregate. */
+const SYMBOL_KINDS = new Set<string>(["aggregate", "entity", "valueObject", "enum", "error", "event", "guard", "factory", "operation", "extension"]);
+const OWNED_KINDS = new Set<string>(["entity", "guard", "factory", "operation"]);
 
 export function Inspector(props: Props) {
   const { node, model } = props;
@@ -538,8 +540,7 @@ function Rename(props: Props & { node: OutlineNode }) {
     setError(undefined);
   }, [node.id, node.name]);
   let op: EditOp | undefined;
-  if (TYPE_KINDS.has(node.kind)) op = { op: "renameType", context: node.context, from: node.name, to: name };
-  else if (node.kind === "guard") op = { op: "renameGuard", context: node.context, aggregate: node.owner!, from: node.name, to: name };
+  if (SYMBOL_KINDS.has(node.kind)) op = { op: "rename", symbol: symbolId(node.context, node.kind as SymbolKind, node.name, OWNED_KINDS.has(node.kind) ? node.owner : undefined), to: name };
   else if (node.kind === "invariant" || node.kind === "scenario" || node.kind === "policy") op = { op: "set", path: [...node.path, "name"], value: name };
   if (!op) return null;
   const submit = (e: FormEvent) => {
@@ -558,7 +559,7 @@ function Rename(props: Props & { node: OutlineNode }) {
           変更
         </button>
       </form>
-      {TYPE_KINDS.has(node.kind) || node.kind === "guard" ? <p className="small muted">参照している箇所もまとめて書き換えます。</p> : null}
+      {SYMBOL_KINDS.has(node.kind) ? <p className="small muted">参照している箇所もまとめて書き換えます。</p> : null}
       {error && <p className="small sev-error">{error}</p>}
     </section>
   );

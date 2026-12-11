@@ -1,4 +1,4 @@
-import { applyEdits, diffBoard, emptyBoard, modelElements, ruleUsage, unifiedDiff, validateModelText, type Diagnostic, type EditOp, type ModelIR, type Path } from "@ddd/core";
+import { applyEdits, diffBoard, emptyBoard, modelElements, ruleUsage, symbolParts, unifiedDiff, validateModelText, type Diagnostic, type EditOp, type ModelIR, type Path, type SymbolKind } from "@ddd/core";
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, ApiError, describeError, type Me, type Role } from "../api.ts";
 import { href, navigate } from "../App.tsx";
@@ -11,7 +11,6 @@ import { ScenariosView } from "../components/ScenariosView.tsx";
 import { TopBar } from "../components/TopBar.tsx";
 import type { GotoRequest } from "../components/YamlEditor.tsx";
 import { buildOutline, flatten } from "../lib/outline.ts";
-import { renameAddsError } from "../lib/renameCheck.ts";
 import { BoardTabs } from "../components/board/BoardTabs.tsx";
 import { projectSession } from "../lib/projectSession.ts";
 import type { SaveOutcome } from "../lib/sync.ts";
@@ -20,6 +19,9 @@ import { TutorialCoach } from "../components/TutorialCoach.tsx";
 import { tutorialStore } from "../lib/tutorial.ts";
 import { Modal } from "../components/Modal.tsx";
 import type { DiagramLevel } from "../components/ArchitectureView.tsx";
+
+/** Renamed elements the discovery board shows as notes; their notes follow the new name. */
+const BOARD_KINDS = new Set<SymbolKind>(["aggregate", "entity", "valueObject", "enum", "error", "event"]);
 
 // Each tab's heavy view (CodeMirror, React Flow, the generators' preview) loads when the tab is first opened.
 const ArchitectureView = lazy(() => import("../components/ArchitectureView.tsx").then((m) => ({ default: m.ArchitectureView })));
@@ -202,14 +204,14 @@ export function ProjectPage({ me, id, tab: tabParam, onLogout }: { me: Me; id: s
   const onEdit = useCallback(
     (ops: EditOp[]): string | undefined => {
       if (!ops.length) return undefined;
+      // A rename is refused when it adds errors (applyEdits checks before and after).
       const r = applyEdits(text, ops);
       if (!r.ok) return r.error;
       for (const op of ops) {
-        if (op.op !== "renameType" && op.op !== "renameGuard") continue;
-        const added = renameAddsError(text, r.text, op.from, op.to);
-        if (added) return `名前を変えると新しいエラーが出るため、変更しませんでした: ${added}`;
+        if (op.op !== "rename") continue;
+        const s = symbolParts(op.symbol);
+        if (BOARD_KINDS.has(s.kind)) noteRename(s.name, op.to, s.context);
       }
-      for (const op of ops) if (op.op === "renameType") noteRename(op.from, op.to, op.context);
       setText(r.text);
       return undefined;
     },

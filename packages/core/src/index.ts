@@ -32,3 +32,5 @@ export * from "./proofs.ts";
 export * from "./semantics.ts";
 export * from "./operation-plan.ts";
 export * from "./behavior.ts";
+export * from "./symbols.ts";
+export * from "./symbol-service.ts";
