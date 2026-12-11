@@ -13,14 +13,16 @@ import {
   enforcedInvariants,
   exprChildren,
   formatPath,
+  operationPlan,
   resolveType,
+  SEMANTICS,
   type AggregateIR,
   type Analysis,
   type Constraints,
   type ContextAnalysis,
   type FieldIR,
-  type InvariantIR,
   type OperationIR,
+  type OperationPlan,
   type ProofReport,
   type ProofResult,
   type TExpr,
@@ -150,8 +152,8 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
         return `(${t(l)} ${rel} ${t(r)})`;
       }
       const lean = { "<": "<", "<=": "≤", ">": ">", ">=": "≥", "+": "+", "-": "-", "*": "*", "/": "/" }[op];
-      // Rat is exact; the generated code rounds a quotient that does not terminate to 28 digits.
-      if (op === "/" && !terminates(r)) throw new LeanUnsupported("a division whose quotient may not terminate (the generated code rounds it to 28 digits)");
+      // Rat is exact; the generated code rounds a quotient that does not terminate.
+      if (op === "/" && !terminates(r)) throw new LeanUnsupported(`a division whose quotient may not terminate (the generated code rounds it to ${SEMANTICS.decimal.precision} digits)`);
       if (op === "/") return `(${asRat(l)} / ${asRat(r)})`;
       if (isRat(l.type) || isRat(r.type) || isRat(e.type)) return `(${asRat(l)} ${lean} ${asRat(r)})`;
       return `(${t(l)} ${lean} ${t(r)})`;
@@ -455,19 +457,22 @@ function statement(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, r: Pro
     const v = validProp(ca, p.name, p.type);
     if (v) hyps.push(`(harg${i} : ${v})`);
   });
-  op.require.forEach((_, i) => hyps.push(`(hreq${i} : ${term(requireExpr(op, i), c, "prop")})`));
+  const plan = opPlan(ca, ag, op);
+  plan.guards.forEach((g, i) => hyps.push(`(hreq${i} : ${term(g, c, "prop")})`));
   // The values the change builds pass their own checks (they run before the aggregate's, as in the generated code).
-  builtChecks(ca, ag, op, c).forEach((b, i) => hyps.push(`(hbuilt${i} : ${b})`));
-  // The aggregate's own checks that run before this one on the new state (invariants in order, constraints first).
-  const changed = new Set(Object.keys(op.changes));
+  builtChecks(plan, c).forEach((b, i) => hyps.push(`(hbuilt${i} : ${b})`));
+  // The aggregate's own checks that run before this one on the new state, in plan order (a constraint of a field the
+  // operation does not change held before and still does).
+  const changed = new Set(plan.values.map((v) => v.field.name));
   const checks: { key: string; prop: string }[] = [];
-  for (const f of ag.fields) {
-    if (!changed.has(f.name)) continue;
-    const prop = constraintProp(f.constraints, `${call}.${leanName(f.name)}`, ca.fieldTypes.get(ag.name)!.get(f.name)!);
-    if (prop) checks.push({ key: `constraint.${f.name}`, prop });
+  for (const step of plan.state) {
+    if (step.phase === "field-constraint") {
+      const f = step.field;
+      if (!changed.has(f.name)) continue;
+      const prop = constraintProp(f.constraints, `${call}.${leanName(f.name)}`, ca.fieldTypes.get(ag.name)!.get(f.name)!);
+      if (prop) checks.push({ key: `constraint.${f.name}`, prop });
+    } else checks.push({ key: `invariant.${step.invariant.name}`, prop: `${call}.${leanName(`inv_${step.invariant.name}`)}` });
   }
-  const order = [...ag.invariants.filter((i) => i.checkOn.includes("construct")), ...ag.invariants.filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"))];
-  for (const inv of order) checks.push({ key: `invariant.${inv.name}`, prop: `${call}.${leanName(`inv_${inv.name}`)}` });
   const key = `${r.source.kind}.${r.source.name}`;
   const at = checks.findIndex((x) => x.key === key);
   if (at < 0) throw new LeanUnsupported(`no check ${key}`);
@@ -478,7 +483,7 @@ function statement(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, r: Pro
 }
 
 /** `X.Valid` of every value object / entity the changes build (per element for `replace_where`). */
-function builtChecks(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, c: Ctx): string[] {
+function builtChecks(plan: OperationPlan, c: Ctx): string[] {
   const out: string[] = [];
   const builds = (e: TExpr): boolean => e.t === "construct" || e.t === "with" || exprChildren(e).some(builds);
   const walk = (e: TExpr, ctx: Ctx) => {
@@ -501,16 +506,14 @@ function builtChecks(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, c: C
     }
     exprChildren(e).forEach((x) => walk(x, ctx));
   };
-  for (const f of ag.fields) {
-    if (op.changes[f.name] === undefined) continue;
-    const e = op.typed?.changes[f.name];
-    if (e) walk(e, c);
-  }
+  for (const v of plan.values) walk(v.expr, c);
   return out;
 }
 
-function requireExpr(op: OperationIR, i: number): TExpr {
-  const e = op.typed?.require[i];
-  if (!e) throw new LeanUnsupported(`${op.name}.require[${i}] did not type-check`);
-  return e;
+function opPlan(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR): OperationPlan {
+  try {
+    return operationPlan(ca, ag, op, "operation");
+  } catch (err) {
+    throw new LeanUnsupported((err as Error).message);
+  }
 }

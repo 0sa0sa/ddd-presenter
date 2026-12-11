@@ -3,7 +3,7 @@
  * sequences of factories and operations with random arguments. Every call must either succeed or throw one of the
  * domain errors the model declares for it; a crash or another error fails the test (fast-check shrinks the sequence).
  */
-import { aggregateLiterals, declaredErrors, TRICKY_STRINGS, type AggregateIR, type Constraints, type Type } from "@ddd/core";
+import { aggregateLiterals, operationPlans, TRICKY_STRINGS, type AggregateIR, type Constraints, type Type } from "@ddd/core";
 
 import { Code, tsString, TsImports } from "./code.ts";
 import type { TsFile } from "./domain.ts";
@@ -153,14 +153,12 @@ export function propertyTestFile(L: TsLayout): TsFile | undefined {
 function aggregateProperties(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void {
   imp.value(L.mod("aggregates"), ag.name);
   const lits = aggregateLiterals(L.ca, ag);
-  const members = [...ag.factories.map((x) => ({ kind: "factory" as const, x })), ...ag.operations.map((x) => ({ kind: "operation" as const, x }))];
   const steps: string[] = [];
   const cases: { name: string; lines: string[] }[] = [];
   const declared: string[] = [];
-  for (const { kind, x } of members) {
+  for (const { kind, member: x, errors } of operationPlans(L.ca, ag)) {
     const types = L.paramTypes(ag, x.parameters);
     const args = x.parameters.map((p) => ({ p, arb: arbitrary(L, types.get(p.name)!, imp, lits, "typed") }));
-    const errors = declaredErrors(L.ca, ag, x, kind);
     for (const e of errors) importError(L, imp, e);
     steps.push(`fc.record({ kind: fc.constant(${tsString(x.name)} as const), args: fc.record({ ${args.map(({ p, arb }) => `${prop(p.name)}: ${arb.expr}`).join(", ")} }) })`);
     declared.push(`${/^[A-Za-z_$][\w$]*$/.test(x.name) ? x.name : tsString(x.name)}: [${errors.join(", ")}],`);

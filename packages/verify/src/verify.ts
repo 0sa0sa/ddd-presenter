@@ -16,7 +16,8 @@
 import {
   aggregateStateMachines,
   exprChildren,
-  formatPath,
+  invariantSource,
+  operationPlan,
   PROOF_ASSUMPTIONS,
   proofId,
   referencedFields,
@@ -25,8 +26,8 @@ import {
   type Analysis,
   type ContextAnalysis,
   type FactoryIR,
-  type InvariantIR,
   type OperationIR,
+  type OperationPlan,
   type ProofExample,
   type ProofReport,
   type ProofResult,
@@ -35,7 +36,7 @@ import {
   type TExpr,
   type Type,
 } from "@ddd/core";
-import { constraintSource, Encoder, hasConstraints, invariantSource, PARAM, Unsupported, unwrap, type Check, type V, type ZBool } from "./encode.ts";
+import { Encoder, hasConstraints, PARAM, Unsupported, unwrap, type Check, type V, type ZBool } from "./encode.ts";
 import { Session, Smt, standaloneScript, z3Version, type T } from "./smt.ts";
 
 export interface VerifyOptions {
@@ -157,6 +158,7 @@ class AggregateVerifier {
   /** A list parameter may become any list field of the root: it gets the largest size the root's lists are compared with. */
   private rootThreshold: number;
   private machines;
+  private plans = new Map<string, OperationPlan>();
   /** Counterexamples of operations to look for from the factories. */
   private open: { result: ProofResult; op: string; source: ProofSource }[] = [];
 
@@ -185,11 +187,6 @@ class AggregateVerifier {
     const r = resolveType(src, { context: this.ca.ir, aggregate: this.ag.name });
     if (!r.ok) throw new Unsupported(r.message);
     return required ? r.type : { k: "optional", inner: r.type };
-  }
-
-  private expr(e: TExpr | undefined, path: (string | number)[]): TExpr {
-    if (!e) throw new Unsupported(`${formatPath(path)} did not type-check`);
-    return e;
   }
 
   private encoder(small: boolean): Encoder {
@@ -235,24 +232,39 @@ class AggregateVerifier {
     return { groups: groups.map((g) => ({ source: g.source, fail: z.Or(...g.fails) })), passes };
   }
 
-  /** The aggregate's own checks on a new state: constraints of `fields`, then invariants reading them (construct, then transition). */
-  private stateChecks(enc: Encoder, post: Rec, fields: Set<string> | "all", timing: "factory" | "operation"): Check[] {
-    const z = enc.z;
-    const out: Check[] = [];
-    const touched = (inv: InvariantIR) => {
-      if (fields === "all") return true;
-      const e = inv.typed?.expression;
-      return !e || [...referencedFields(e)].some((f) => fields.has(f));
-    };
-    for (const f of this.ag.fields) {
-      if (fields !== "all" && !fields.has(f.name)) continue;
-      if (!hasConstraints(f.constraints)) continue;
-      out.push({ source: constraintSource(this.ag.name, f), ok: enc.constraint(f.constraints, post.fields.get(f.name)!), when: z.Bool.val(true) });
+  /** The plan of a factory or an operation (an expression that did not type-check is out of scope). */
+  private plan(kind: "factory" | "operation", x: FactoryIR | OperationIR): OperationPlan {
+    const key = `${kind}\u0000${x.name}`;
+    let p = this.plans.get(key);
+    if (!p) {
+      try {
+        p = operationPlan(this.ca, this.ag, x, kind);
+      } catch (err) {
+        throw new Unsupported((err as Error).message);
+      }
+      this.plans.set(key, p);
     }
-    const construct = this.ag.invariants.filter((i) => i.checkOn.includes("construct"));
-    const transition = this.ag.invariants.filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"));
-    for (const inv of construct) if (touched(inv)) out.push({ source: invariantSource(this.ag.name, inv, "invariant"), ok: enc.invariant(this.ag, inv, post), when: z.Bool.val(true) });
-    if (timing === "operation") for (const inv of transition) if (touched(inv)) out.push({ source: invariantSource(this.ag.name, inv, "invariant"), ok: enc.invariant(this.ag, inv, post), when: z.Bool.val(true) });
+    return p;
+  }
+
+  /**
+   * The aggregate's own checks on a new state, in plan order. After an operation, only those reading a changed field:
+   * the others held on the state before and see the same values.
+   */
+  private stateChecks(enc: Encoder, plan: OperationPlan, post: Rec): Check[] {
+    const z = enc.z;
+    const changed = plan.kind === "operation" ? new Set(plan.values.map((v) => v.field.name)) : undefined;
+    const out: Check[] = [];
+    for (const c of plan.state) {
+      if (c.phase === "field-constraint") {
+        if ((changed && !changed.has(c.field.name)) || !hasConstraints(c.field.constraints)) continue;
+        out.push({ source: c.source, ok: enc.constraint(c.field.constraints, post.fields.get(c.field.name)!), when: z.Bool.val(true) });
+        continue;
+      }
+      const e = c.invariant.typed?.expression;
+      if (changed && e && ![...referencedFields(e)].some((f) => changed.has(f))) continue;
+      out.push({ source: c.source, ok: enc.invariant(this.ag, c.invariant, post), when: z.Bool.val(true) });
+    }
     return out;
   }
 
@@ -260,16 +272,16 @@ class AggregateVerifier {
    * Checks of building the events' payloads (`Money(amount=..., ...)` in an emitted field, a division): they run after
    * the new state is checked, for the events whose `when` holds.
    */
-  private eventChecks(enc: Encoder, x: FactoryIR | OperationIR, post: Rec, params: Map<string, V>): Check[] {
+  private eventChecks(enc: Encoder, plan: OperationPlan, post: Rec, params: Map<string, V>): Check[] {
     const out: Check[] = [];
-    for (const em of x.emits) {
+    for (const ev of plan.events) {
       enc.checks = [];
-      const when = em.when !== undefined ? enc.bool(enc.evalIn(this.expr(em.typed?.when, [...em.path, "when"]), post, params)) : enc.z.Bool.val(true);
+      const when = ev.when ? enc.bool(enc.evalIn(ev.when, post, params)) : enc.z.Bool.val(true);
       out.push(...enc.checks);
-      for (const fd of em.fields) {
-        if (fd.value === undefined) continue;
+      for (const fd of ev.fields) {
+        if (!fd.value) continue;
         enc.checks = [];
-        enc.evalIn(this.expr(fd.typed?.value, [...fd.path, "value"]), post, params, when);
+        enc.evalIn(fd.value, post, params, when);
         out.push(...enc.checks);
       }
     }
@@ -278,54 +290,50 @@ class AggregateVerifier {
   }
 
   /** The require guards, and the checks evaluating them runs (a division by zero in a guard). */
-  private guards(enc: Encoder, x: FactoryIR | OperationIR, pre: Rec | undefined, params: Map<string, V>): { requires: ZBool; checks: Check[] } {
+  private guards(enc: Encoder, plan: OperationPlan, pre: Rec | undefined, params: Map<string, V>): { requires: ZBool; checks: Check[] } {
     enc.checks = [];
-    const requires = x.require.map((_, i) => enc.bool(enc.evalIn(this.expr(x.typed && "require" in x.typed ? x.typed.require[i] : undefined, [...x.path, "require", i]), pre, params)));
+    const requires = plan.guards.map((g) => enc.bool(enc.evalIn(g, pre, params)));
     const checks = enc.checks;
     enc.checks = [];
     return { requires: requires.length ? enc.z.And(...requires) : enc.z.Bool.val(true), checks };
   }
 
   private encodeOperation(enc: Encoder, op: OperationIR, pre: Rec, prefix: string): Encoded {
+    const plan = this.plan("operation", op);
     const params = this.freshParams(enc, op.parameters, prefix);
-    const { requires, checks: guarded } = this.guards(enc, op, pre, params);
+    const { requires, checks: guarded } = this.guards(enc, plan, pre, params);
     const fields = new Map(pre.fields);
     const types = enc.fieldTypes(this.ag.name);
-    for (const f of this.ag.fields) {
-      if (op.changes[f.name] === undefined) continue;
-      fields.set(f.name, enc.coerce(enc.evalIn(this.expr(op.typed?.changes[f.name], [...op.path, "changes", f.name]), pre, params), types.get(f.name)!));
-    }
+    for (const v of plan.values) fields.set(v.field.name, enc.coerce(enc.evalIn(v.expr, pre, params), types.get(v.field.name)!));
     const built = enc.checks;
     enc.checks = [];
     const post: Rec = { ...pre, fields };
-    const checks = [...guarded, ...built, ...this.stateChecks(enc, post, new Set(Object.keys(op.changes)), "operation"), ...this.eventChecks(enc, op, post, params)];
+    const checks = [...guarded, ...built, ...this.stateChecks(enc, plan, post), ...this.eventChecks(enc, plan, post, params)];
     return { requires, ...this.group(enc, checks), post, params };
   }
 
   private encodeFactory(enc: Encoder, f: FactoryIR, prefix: string): Encoded {
+    const plan = this.plan("factory", f);
     const params = this.freshParams(enc, f.parameters, prefix);
-    const { requires, checks: guarded } = this.guards(enc, f, undefined, params);
+    const { requires, checks: guarded } = this.guards(enc, plan, undefined, params);
     const types = enc.fieldTypes(this.ag.name);
     const fields = new Map<string, V>();
     for (const fd of this.ag.fields) {
-      const src = f.fields[fd.name];
-      fields.set(fd.name, src === undefined ? { k: "null" } : enc.coerce(enc.evalIn(this.expr(f.typed?.fields[fd.name], [...f.path, "fields", fd.name]), undefined, params), types.get(fd.name)!));
+      const v = plan.values.find((x) => x.field === fd);
+      fields.set(fd.name, v ? enc.coerce(enc.evalIn(v.expr, undefined, params), types.get(fd.name)!) : { k: "null" });
     }
     const built = enc.checks;
     enc.checks = [];
     const post: Rec = { k: "rec", name: this.ag.name, kind: "aggregate", fields };
-    const checks = [...guarded, ...built, ...this.stateChecks(enc, post, "all", "factory"), ...this.eventChecks(enc, f, post, params)];
+    const checks = [...guarded, ...built, ...this.stateChecks(enc, plan, post), ...this.eventChecks(enc, plan, post, params)];
     return { requires, ...this.group(enc, checks), post, params };
   }
 
   /** Transition-only invariants a factory's new state must satisfy for the inductive assumption to start (once it succeeded). */
-  private initialGroups(enc: Encoder, e: Encoded): Group[] {
+  private initialGroups(enc: Encoder, f: FactoryIR, e: Encoded): Group[] {
     const z = enc.z;
-    return this.ag.invariants
-      .filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"))
-      .map((inv) => ({ source: invariantSource(this.ag.name, inv, "initial"), fail: z.And(...e.passes, z.Not(enc.invariant(this.ag, inv, e.post))) }));
+    return this.plan("factory", f).initial.map((inv) => ({ source: invariantSource(this.ag.name, inv, "initial"), fail: z.And(...e.passes, z.Not(enc.invariant(this.ag, inv, e.post))) }));
   }
-
   /** State fields that matter to a result: read by the failing check, the guards and the changes, or changed. */
   private focus(x: FactoryIR | OperationIR, kind: "factory" | "operation", source: ProofSource): string[] {
     const out = new Set<string>();
@@ -396,7 +404,7 @@ class AggregateVerifier {
     try {
       const pre = kind === "operation" ? this.freshState(enc, "pre") : undefined;
       const e = kind === "operation" ? this.encodeOperation(enc, x as OperationIR, pre!, "") : this.encodeFactory(enc, x as FactoryIR, "");
-      const groups = kind === "factory" ? [...e.groups, ...this.initialGroups(enc, e)] : e.groups;
+      const groups = kind === "factory" ? [...e.groups, ...this.initialGroups(enc, x as FactoryIR, e)] : e.groups;
       const shown = [...(pre ? [pre] : []), ...e.params.values(), e.post];
       const example = (vals: Map<string, string>): ProofExample => ({
         ...(pre ? { state: enc.read(vals, pre) as Record<string, unknown> } : {}),

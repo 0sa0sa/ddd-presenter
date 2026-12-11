@@ -1,4 +1,4 @@
-import { principalAuthorize, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
+import { operationPlan, principalAuthorize, recordPlan, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type FieldIR, type InvariantIR, type PlannedEvent, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
 import { namedDeps, topoSort } from "../shared.ts";
@@ -81,8 +81,7 @@ function invariantMethods(L: Layout, c: Code, owner: string, identity: string | 
   }
 }
 
-function constructValidator(c: Code, invariants: InvariantIR[], imp: Imports): void {
-  const construct = invariants.filter((i) => i.checkOn.includes("construct"));
+function constructValidator(c: Code, construct: InvariantIR[], imp: Imports): void {
   if (!construct.length) return;
   imp.from("pydantic", "model_validator");
   imp.from("typing", "Self");
@@ -174,7 +173,7 @@ function valueObject(L: Layout, c: Code, vo: ValueObjectIR, imp: Imports): void 
       c.line(`def _normalize_${field}(cls, value: object) -> object:`);
       c.indent(() => c.line(`return ${expr} if isinstance(value, str) else value`));
     }
-    constructValidator(c, vo.invariants, imp);
+    constructValidator(c, recordPlan(vo, false).construct, imp);
     invariantMethods(L, c, vo.name, undefined, vo.invariants, imp);
   });
 }
@@ -199,7 +198,7 @@ export function entitiesFile(L: Layout): PyFile {
       c.line(`identity_field: ClassVar[str] = ${pyString(e.identity)}`);
       c.line();
       c.lines_(fieldLines(L, e.name, e.fields, imp));
-      constructValidator(c, e.invariants, imp);
+      constructValidator(c, recordPlan(e, false).construct, imp);
       invariantMethods(L, c, e.name, e.identity, e.invariants, imp);
     });
   }
@@ -357,13 +356,13 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
     c.lines_(fieldLines(L, ag.name, ag.fields, imp));
 
     // -- invariants
-    constructValidator(c, ag.invariants, imp);
-    const transitionOnly = ag.invariants.filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"));
+    const record = recordPlan(ag, true);
+    constructValidator(c, record.construct, imp);
     c.line();
     c.line("def _check_transition_invariants(self) -> None:");
     c.indent(() => {
       c.docstring("Invariants checked only after a state transition (construct-time ones already ran).");
-      for (const i of transitionOnly) c.line(`self._invariant_${i.name}()`);
+      for (const i of record.transition) c.line(`self._invariant_${i.name}()`);
     });
     invariantMethods(L, c, ag.name, ag.identity, ag.invariants, imp);
 
@@ -396,6 +395,7 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
 
     // -- factories
     for (const f of ag.factories) {
+      const plan = operationPlan(L.ca, ag, f, "factory");
       imp.from(L.runtime, "Transition");
       const sig = [...(tenant ? ["tenant_id: TenantId"] : []), ...(f.parameters.length ? [paramSig(L, f.parameters, ag, imp)] : [])].join(", ");
       c.line();
@@ -408,17 +408,16 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
         c.docstring(d.join("\n"));
         const args = [
           ...(tenant ? ["tenant_id=tenant_id"] : []),
-          ...ag.fields
-            .filter((fd) => f.fields[fd.name] !== undefined)
-            .map((fd) => `${fd.name}=${emitAs(f.typed!.fields[fd.name]!, L.fieldTypes(ag.name).get(fd.name), L.exprCtx(imp, "cls"))}`),
+          ...plan.values.map(({ field, expr }) => `${field.name}=${emitAs(expr, L.fieldTypes(ag.name).get(field.name), L.exprCtx(imp, "cls"))}`),
         ];
         c.line(`aggregate = cls(${args.join(", ")})`);
-        emitEvents(L, c, ag, f.emits, new Set(f.parameters.map((p) => p.name)), imp);
+        emitEvents(L, c, ag, plan.events, new Set(f.parameters.map((p) => p.name)), imp);
       });
     }
 
     // -- operations
     for (const op of ag.operations) {
+      const plan = operationPlan(L.ca, ag, op, "operation");
       imp.from(L.runtime, "Transition");
       const sig = paramSig(L, op.parameters, ag, imp);
       c.line();
@@ -431,40 +430,34 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
         if (op.emits.length) d.push(`Emits: ${op.emits.map((e) => e.name).join(", ")}`);
         d.push("Invariants are checked on the candidate state before it is returned.");
         c.docstring(d.join("\n"));
-        op.require.forEach((_, i) => {
-          const r = op.typed!.require[i]!;
-          c.line(emitExpr(r, L.exprCtx(imp, "self", { guardMode: "assert_holds" })));
-        });
-        const changes = ag.fields
-          .filter((fd) => op.changes[fd.name] !== undefined)
-          .map((fd) => `${fd.name}=${emitExpr(op.typed!.changes[fd.name]!, L.exprCtx(imp, "self"))}`);
+        for (const r of plan.guards) c.line(emitExpr(r, L.exprCtx(imp, "self", { guardMode: "assert_holds" })));
+        const changes = plan.values.map(({ field, expr }) => `${field.name}=${emitExpr(expr, L.exprCtx(imp, "self"))}`);
         c.line(`aggregate = self._replace(${changes.join(", ")})`);
         c.line("aggregate._check_transition_invariants()");
-        emitEvents(L, c, ag, op.emits, new Set(op.parameters.map((p) => p.name)), imp);
+        emitEvents(L, c, ag, plan.events, new Set(op.parameters.map((p) => p.name)), imp);
       });
     }
   });
 }
 
-function emitEvents(L: Layout, c: Code, ag: AggregateIR, emits: EventEmissionIR[], params: Set<string>, imp: Imports): void {
+function emitEvents(L: Layout, c: Code, ag: AggregateIR, emits: PlannedEvent[], params: Set<string>, imp: Imports): void {
   if (!emits.length) {
     c.line("return Transition(aggregate=aggregate)");
     return;
   }
   imp.from(L.runtime, "DomainEvent");
   c.line("events: list[DomainEvent] = []");
-  for (const em of emits) {
+  for (const { emission: em, when, fields } of emits) {
     imp.from(L.mod("events"), em.name);
-    const args = em.fields.map((fd) => {
-      if (fd.value !== undefined) return `${fd.name}=${emitExpr(fd.typed!.value!, L.exprCtx(imp, "aggregate"))}`;
+    const args = fields.map((fd) => {
+      if (fd.value) return `${fd.name}=${emitExpr(fd.value, L.exprCtx(imp, "aggregate"))}`;
       return `${fd.name}=${params.has(fd.name) ? fd.name : `aggregate.${fd.name}`}`;
     });
     // Events of tenant-scoped aggregates carry the tenant, so their consumers (policies) act in it.
     if (L.tenantScopedEvent(em.name)) args.unshift("tenant_id=aggregate.tenant_id");
     const create = `events.append(${em.name}(${args.join(", ")}))`;
-    if (em.when !== undefined) {
-      const w = em.typed!.when!;
-      c.line(`if ${emitExpr(w, L.exprCtx(imp, "aggregate"))}:`);
+    if (when) {
+      c.line(`if ${emitExpr(when, L.exprCtx(imp, "aggregate"))}:`);
       c.indent(() => c.line(create));
     } else {
       c.line(create);

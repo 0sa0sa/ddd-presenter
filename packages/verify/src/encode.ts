@@ -10,7 +10,25 @@
  * constraints and invariants), each with the condition under which it runs.
  */
 import { rationalOf, type Smt, type T } from "./smt.ts";
-import { enforcedInvariants, type Path, type AggregateIR, type Constraints, type ContextAnalysis, type EntityIR, type FieldIR, type InvariantIR, type ProofSource, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
+import {
+  enforcedInvariants,
+  normalizeGrowth,
+  quotientErrorBound,
+  recordPlan,
+  stringLength,
+  type AggregateIR,
+  type Constraints,
+  type ContextAnalysis,
+  type EntityIR,
+  type FieldIR,
+  type InvariantIR,
+  type NormalizeStep,
+  type Path,
+  type ProofSource,
+  type TExpr,
+  type Type,
+  type ValueObjectIR,
+} from "@ddd/core";
 
 export type Z3 = Smt;
 export type ZBool = T;
@@ -103,7 +121,7 @@ export class Encoder {
     if (id === undefined) {
       id = -(this.literals.size + 1);
       this.literals.set(s, id);
-      this.facts.push(this.strLen.call(this.z.Int.val(id)).eq([...s].length));
+      this.facts.push(this.strLen.call(this.z.Int.val(id)).eq(stringLength(s)));
     }
     return this.z.Int.val(id);
   }
@@ -385,29 +403,24 @@ export class Encoder {
 
   /** Records the checks of building `rec` (normalization, constraints, invariants) and returns the built value. */
   built(rec: Extract<V, { k: "rec" }>, when: ZBool): V {
-    const vo = this.vo(rec.name);
-    const owner = vo ?? this.entity(rec.name);
+    const owner = this.vo(rec.name) ?? this.entity(rec.name);
     if (!owner) throw new Unsupported(`unknown type ${rec.name}`);
-    if (vo) {
-      for (const [field, steps] of Object.entries(vo.normalize)) {
-        const v = rec.fields.get(field);
-        if (v) rec.fields.set(field, this.normalized(v, steps));
-      }
+    const plan = recordPlan(owner, false);
+    for (const [field, steps] of Object.entries(plan.normalize)) {
+      const v = rec.fields.get(field);
+      if (v) rec.fields.set(field, this.normalized(v, steps));
     }
-    const kind = vo ? "vo-invariant" : "entity-invariant";
-    for (const f of owner.fields) {
-      const v = rec.fields.get(f.name);
-      if (!v || !hasConstraints(f.constraints)) continue;
-      this.checks.push({ source: constraintSource(owner.name, f), ok: this.constraint(f.constraints, v), when });
-    }
-    for (const inv of enforcedInvariants(owner, false)) {
-      this.checks.push({ source: invariantSource(owner.name, inv, kind), ok: this.invariant(owner, inv, rec), when });
+    for (const c of plan.checks) {
+      if (c.phase === "field-constraint") {
+        const v = rec.fields.get(c.field.name);
+        if (v && hasConstraints(c.field.constraints)) this.checks.push({ source: c.source, ok: this.constraint(c.field.constraints, v), when });
+      } else this.checks.push({ source: c.source, ok: this.invariant(owner, c.invariant, rec), when });
     }
     return rec;
   }
 
-  /** A normalized string (strip / lower / upper): another string; stripping alone never makes it longer. */
-  normalized(v: V, steps: string[]): V {
+  /** A normalized string (strip / lower / upper): another string, at most `normalizeGrowth(steps)` times as long. */
+  normalized(v: V, steps: NormalizeStep[]): V {
     if (v.k === "opt") return { ...v, v: this.normalized(v.v, steps) };
     if (v.k !== "atom" || v.of !== "string") return v;
     const key = steps.join("+");
@@ -417,9 +430,8 @@ export class Encoder {
       this.normalizers.set(key, f);
     }
     const out = f.call(v.e) as ZArith;
-    // Case mapping can change the length ("ß".upper() is "SS", "İ".lower() is two code points), by at most three code
-    // points per code point (Unicode SpecialCasing); stripping alone never makes a string longer.
-    this.facts.push(this.len(out).le(steps.every((s) => s === "strip") ? this.len(v.e) : this.len(v.e).mul(3)));
+    const growth = normalizeGrowth(steps);
+    this.facts.push(this.len(out).le(growth === 1 ? this.len(v.e) : this.len(v.e).mul(growth)));
     this.facts.push(this.len(out).ge(0));
     return { k: "atom", e: out, of: "string" };
   }
@@ -472,10 +484,11 @@ export class Encoder {
       this.checks.push({ source: this.divisionSource(), ok: z.Not(y.eq(z.Real.val("0"))), when: env.when });
       const exact = x.div(y);
       if (terminates(e.right)) return { k: "real", e: exact };
-      // A quotient that does not terminate is rounded to 28 significant digits (decimal.js and Python's Decimal
-      // context): any value within half a unit in the 28th digit, |q - x/y| <= 5e-28 * |x/y|.
+      // A quotient that does not terminate is rounded to SEMANTICS.decimal.precision significant digits: any value
+      // within half a unit in the last digit.
       const q = z.Real.const(this.name("quotient"));
-      const slack = z.If(exact.ge(z.Real.val("0")), exact, exact.neg()).mul(z.Real.val("1/2000000000000000000000000000"));
+      const bound = quotientErrorBound();
+      const slack = z.If(exact.ge(z.Real.val("0")), exact, exact.neg()).mul(z.Real.val(`${bound.num}/${bound.den}`));
       this.facts.push(q.sub(exact).le(slack), exact.sub(q).le(slack));
       return { k: "real", e: q };
     }
@@ -765,21 +778,6 @@ export function unwrap(v: V): V {
 
 export function hasConstraints(c: Constraints): boolean {
   return Object.values(c).some((x) => x !== undefined && typeof x !== "string");
-}
-
-export function constraintText(c: Constraints): string {
-  return Object.entries(c)
-    .filter(([k, x]) => x !== undefined && k !== "pattern")
-    .map(([k, x]) => `${k}: ${x}`)
-    .join(", ");
-}
-
-export function constraintSource(owner: string, f: FieldIR): ProofSource {
-  return { kind: "constraint", owner, name: f.name, error: "ConstraintViolation", expression: constraintText(f.constraints), path: f.path };
-}
-
-export function invariantSource(owner: string, inv: InvariantIR, kind: ProofSource["kind"]): ProofSource {
-  return { kind, owner, name: inv.name, error: inv.error, ...(inv.description ? { description: inv.description } : {}), expression: inv.expression, path: inv.path };
 }
 
 /** A rational as a decimal string: exact when it terminates ("3.5"), else 10 places. */

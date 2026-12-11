@@ -7,7 +7,7 @@
  */
 import { exprChildren, type TExpr } from "./checker.ts";
 import { formatPath, type Diagnostic, type Path } from "./diagnostics.ts";
-import type { AggregateIR, ContextIR, FactoryIR, OperationIR } from "./ir.ts";
+import type { AggregateIR, ContextIR } from "./ir.ts";
 import { aggregateExprs } from "./typed.ts";
 import type { Analysis, ContextAnalysis } from "./validate.ts";
 
@@ -113,46 +113,6 @@ export interface ProofReport {
   elapsedMs: number;
   /** The overall time budget ran out or the run was aborted: some results are "unknown" without having been asked. */
   partial?: boolean;
-}
-
-/**
- * The invariants the generated code checks on a record, so the ones a proof may assume hold for any instance: all
- * of a root's (a transition-only one is checked after every operation, and a factory's new state is checked by the
- * `initial` obligation), only the construct ones of a value object or an internal entity (nothing ever runs their
- * transition-only invariants).
- */
-export function enforcedInvariants<I extends { checkOn: string[] }>(owner: { invariants: I[] }, root: boolean): I[] {
-  return root ? owner.invariants : owner.invariants.filter((i) => i.checkOn.includes("construct"));
-}
-
-/**
- * The domain errors a factory or operation may raise, for the property tests of both generators: its guards', the
- * root invariants it can break, the invariants the code enforces on the value objects and entities it builds (in its
- * changes and its events' payloads), and ConstraintViolation (constraints, a division by zero).
- */
-export function declaredErrors(ca: ContextAnalysis, ag: AggregateIR, x: FactoryIR | OperationIR, kind: "factory" | "operation"): string[] {
-  const out = new Set<string>(["ConstraintViolation"]);
-  for (const r of x.require) {
-    const g = ag.stateGuards.find((s) => s.name === r.replace(/\(.*$/, ""));
-    if (g) out.add(g.error);
-  }
-  for (const inv of ag.invariants) if (kind === "operation" || inv.checkOn.includes("construct")) out.add(inv.error);
-  const built = new Set<string>();
-  const walk = (e: TExpr) => {
-    if (e.t === "construct") built.add(e.name);
-    if (e.t === "with") {
-      const t = e.target.type.k === "optional" ? e.target.type.inner : e.target.type;
-      if (t.k === "entity" || t.k === "vo") built.add(t.name);
-    }
-    exprChildren(e).forEach(walk);
-  };
-  Object.values((kind === "factory" ? (x as FactoryIR).typed?.fields : (x as OperationIR).typed?.changes) ?? {}).forEach(walk);
-  for (const em of x.emits) for (const fd of em.fields) if (fd.typed?.value) walk(fd.typed.value);
-  for (const name of built) {
-    const owner = ca.ir.valueObjects.find((v) => v.name === name) ?? ag.entities.find((v) => v.name === name);
-    for (const inv of owner ? enforcedInvariants(owner, false) : []) out.add(inv.error);
-  }
-  return [...out].sort();
 }
 
 /** Integer and string literals of the aggregate's rules: property tests try values near them to find boundaries sooner. */

@@ -1,4 +1,4 @@
-import { expectTyped, principalAuthorize, typeToString, type AggregateIR, type EntityIR, type EventEmissionIR, type InvariantIR, type ParameterIR, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
+import { expectTyped, operationPlan, principalAuthorize, recordPlan, typeToString, type AggregateIR, type EntityIR, type InvariantIR, type OperationPlan, type ParameterIR, type PlannedEvent, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, Code, header, TsImports, tsString, unparen } from "./code.ts";
 import { emitExpr, emitNegated, paramRefs, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
@@ -143,7 +143,7 @@ function valueObject(L: TsLayout, c: Code, vo: ValueObjectIR, imp: TsImports): v
   c.doc(doc.join("\n"));
   c.line(`export type ${vo.name} = z.output<typeof ${fields}>;`);
   c.line(`export type ${vo.name}Input = z.input<typeof ${fields}>;`);
-  const construct = vo.invariants.filter((i) => i.checkOn.includes("construct"));
+  const { construct } = recordPlan(vo, false);
   if (construct.length) {
     c.line();
     c.doc(`Invariants of ${vo.name}, checked after the field constraints:\n${construct.map((i) => `- \`${i.name}\`: ${i.expression} (${i.error})`).join("\n")}`);
@@ -230,8 +230,7 @@ function entityClass(L: TsLayout, c: Code, en: EntityIR | AggregateIR, imp: TsIm
   imp.value(L.runtime, ag ? "AggregateRoot" : "Entity");
   const fieldTypes = new Map(en.fields.map((f) => [f.name, L.tsFieldType(name, f.name)!]));
   const idType = tsType(fieldTypes.get(en.identity)!, imp, L);
-  const construct = en.invariants.filter((i) => i.checkOn.includes("construct"));
-  const transitionOnly = en.invariants.filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"));
+  const { construct, transition: transitionOnly } = recordPlan(en, !!ag);
   const hasOps = !!ag && ag.operations.length > 0;
   const ctx: ExprContext = { L, imports: imp, self: "this", selfOwner: name };
   const details = `, ${prop(en.identity)}: this.${prop(en.identity)}`;
@@ -319,7 +318,7 @@ function entityClass(L: TsLayout, c: Code, en: EntityIR | AggregateIR, imp: TsIm
       });
     }
     for (const inv of en.invariants) {
-      if (!inv.checkOn.includes("construct") && !hasOps) continue;
+      if (!construct.includes(inv) && !(hasOps && transitionOnly.includes(inv))) continue;
       c.line();
       c.doc(invariantDoc(inv));
       c.block(`#invariant${pascalName(inv.name)}(): void`, () => invariantCheck(L, c, inv, ctx, details));
@@ -327,7 +326,7 @@ function entityClass(L: TsLayout, c: Code, en: EntityIR | AggregateIR, imp: TsIm
     if (ag) {
       guards(L, c, ag, imp, ctx, details);
       factories(L, c, ag, imp);
-      operations(L, c, ag, imp, transitionOnly.length > 0);
+      operations(L, c, ag, imp);
     }
   });
 }
@@ -369,17 +368,17 @@ function guards(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports, base: Exp
   }
 }
 
-/** Parameters used by a factory / operation body (expressions and event fields copied from parameters). */
-function usedParams(L: TsLayout, member: { path: (string | number)[]; parameters: ParameterIR[]; emits: EventEmissionIR[] }, exprs: TExpr[]): Set<string> {
+/** Parameters used by a factory / operation body (guards, values, and event fields computed or copied from parameters). */
+function usedParams(plan: OperationPlan): Set<string> {
   const used = new Set<string>();
-  for (const e of exprs) paramRefs(e, used);
-  const params = new Set(member.parameters.map((p) => p.name));
-  for (const em of member.emits) {
-    for (const f of em.fields) {
-      if (f.value !== undefined) paramRefs(expectTyped(f.typed?.value, [...f.path, "value"]), used);
+  for (const e of [...plan.guards, ...plan.values.map((v) => v.expr)]) paramRefs(e, used);
+  const params = new Set(plan.member.parameters.map((p) => p.name));
+  for (const ev of plan.events) {
+    for (const f of ev.fields) {
+      if (f.value) paramRefs(f.value, used);
       else if (params.has(f.name)) used.add(f.name);
     }
-    if (em.when !== undefined) paramRefs(expectTyped(em.typed?.when, [...em.path, "when"]), used);
+    if (ev.when) paramRefs(ev.when, used);
   }
   return used;
 }
@@ -390,8 +389,8 @@ function factories(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void 
     imp.type(L.runtime, "Transition");
     const types = L.paramTypes(ag, f.parameters);
     const ctx: ExprContext = { L, imports: imp, self: ag.name, selfOwner: ag.name, params: types };
-    const values = ag.fields.filter((fd) => f.fields[fd.name] !== undefined).map((fd) => ({ fd, e: expectTyped(f.typed?.fields[fd.name], [...f.path, "fields", fd.name]) }));
-    const used = usedParams(L, f, values.map((v) => v.e));
+    const plan = operationPlan(L.ca, ag, f, "factory");
+    const used = usedParams(plan);
     c.line();
     const d = [f.description ?? `Create a new ${ag.name}.`, "", "Factory: construct-time invariants are checked on the new instance."];
     if (f.emits.length) d.push(`Emits: ${f.emits.map((e) => e.name).join(", ")}.`);
@@ -401,43 +400,42 @@ function factories(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void 
     const signature = tenant ? `args: ${argsType(L, ag, f.parameters, imp, ["readonly tenantId: TenantId"])}` : paramSignature(L, ag, f.parameters, imp);
     c.block(`static ${prop(f.name)}(${signature}): Transition<${ag.name}>`, () => {
       destructure(c, tenant ? [{ name: "tenant_id", type: "String", required: true, path: [] }, ...f.parameters] : f.parameters, tenant ? new Set([...used, "tenant_id"]) : used);
-      const fields = [...(tenant ? ["tenantId"] : []), ...values.map(({ fd, e }) => entry(prop(fd.name), emitExpr(e, ctx)))];
+      const fields = [...(tenant ? ["tenantId"] : []), ...plan.values.map(({ field, expr }) => entry(prop(field.name), emitExpr(expr, ctx)))];
       c.line(`const aggregate = ${ag.name}.from({ ${fields.join(", ")} });`);
-      emitEvents(L, c, ag, f.emits, new Set(f.parameters.map((p) => p.name)), imp);
+      emitEvents(L, c, ag, plan.events, new Set(f.parameters.map((p) => p.name)), imp);
     });
   }
 }
 
-function operations(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports, transitionChecks: boolean): void {
+function operations(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void {
   for (const op of ag.operations) {
     imp.value(L.runtime, "transition");
     imp.type(L.runtime, "Transition");
     const types = L.paramTypes(ag, op.parameters);
     const ctx: ExprContext = { L, imports: imp, self: "this", selfOwner: ag.name, params: types };
-    const requires = op.require.map((_, i) => expectTyped(op.typed?.require[i], [...op.path, "require", i]));
-    const changes = ag.fields.filter((fd) => op.changes[fd.name] !== undefined).map((fd) => ({ fd, e: expectTyped(op.typed?.changes[fd.name], [...op.path, "changes", fd.name]) }));
-    const used = usedParams(L, op, [...requires, ...changes.map((x) => x.e)]);
+    const plan = operationPlan(L.ca, ag, op, "operation");
+    const used = usedParams(plan);
     c.line();
     const d = [op.description ?? `Operation ${op.name}.`, ""];
     if (op.require.length) d.push(`Requires: ${op.require.join(", ")}`);
-    if (changes.length) d.push(`Changes: ${changes.map((x) => x.fd.name).join(", ")}`);
+    if (plan.values.length) d.push(`Changes: ${plan.values.map((x) => x.field.name).join(", ")}`);
     if (op.emits.length) d.push(`Emits: ${op.emits.map((e) => e.name).join(", ")}`);
     d.push("Invariants are checked on the candidate state before it is returned.");
     c.doc(d.join("\n"));
     c.block(`${prop(op.name)}(${paramSignature(L, ag, op.parameters, imp)}): Transition<${ag.name}>`, () => {
       destructure(c, op.parameters, used);
-      for (const r of requires) c.line(`${emitExpr(r, { ...ctx, guardMode: "assertHolds" })};`);
+      for (const r of plan.guards) c.line(`${emitExpr(r, { ...ctx, guardMode: "assertHolds" })};`);
       // Changes are computed from the state before the transition.
-      const fields = changes.map(({ fd, e }) => entry(prop(fd.name), emitExpr(e, ctx)));
+      const fields = plan.values.map(({ field, expr }) => entry(prop(field.name), emitExpr(expr, ctx)));
       c.line(`const aggregate = this.#with({${fields.length ? ` ${fields.join(", ")} ` : ""}});`);
-      if (transitionChecks) c.line("aggregate.#checkTransitionInvariants();");
-      emitEvents(L, c, ag, op.emits, new Set(op.parameters.map((p) => p.name)), imp);
+      if (plan.state.some((s) => s.phase === "transition-invariant")) c.line("aggregate.#checkTransitionInvariants();");
+      emitEvents(L, c, ag, plan.events, new Set(op.parameters.map((p) => p.name)), imp);
     });
   }
 }
 
 /** Events built from the new state: a bare field name copies a parameter, else the post-transition field. */
-function emitEvents(L: TsLayout, c: Code, ag: AggregateIR, emits: EventEmissionIR[], params: Set<string>, imp: TsImports): void {
+function emitEvents(L: TsLayout, c: Code, ag: AggregateIR, emits: PlannedEvent[], params: Set<string>, imp: TsImports): void {
   if (!emits.length) {
     c.line("return transition(aggregate);");
     return;
@@ -445,16 +443,16 @@ function emitEvents(L: TsLayout, c: Code, ag: AggregateIR, emits: EventEmissionI
   imp.type(L.runtime, "DomainEvent");
   const ctx: ExprContext = { L, imports: imp, self: "aggregate", selfOwner: ag.name, params: L.paramTypes(ag, []) };
   c.line("const events: DomainEvent[] = [];");
-  for (const em of emits) {
+  for (const { emission: em, when, fields: payload } of emits) {
     imp.value(L.mod("events"), em.name);
-    const fields = em.fields.map((fd) => {
-      if (fd.value !== undefined) return `${prop(fd.name)}: ${emitExpr(expectTyped(fd.typed?.value, [...fd.path, "value"]), ctx)}`;
+    const fields = payload.map((fd) => {
+      if (fd.value) return `${prop(fd.name)}: ${emitExpr(fd.value, ctx)}`;
       return entry(prop(fd.name), params.has(fd.name) ? ident(fd.name) : `aggregate.${prop(fd.name)}`);
     });
     // Events of tenant-scoped aggregates carry the tenant, so their consumers (policies) act in it.
     if (L.eventHasTenant(em.name)) fields.unshift("tenantId: aggregate.tenantId");
     const push = `events.push(${em.name}.create({ ${fields.join(", ")} }));`;
-    if (em.when !== undefined) c.block(`if (${unparen(emitExpr(expectTyped(em.typed?.when, [...em.path, "when"]), ctx))})`, () => c.line(push));
+    if (when) c.block(`if (${unparen(emitExpr(when, ctx))})`, () => c.line(push));
     else c.line(push);
   }
   c.line("return transition(aggregate, events);");

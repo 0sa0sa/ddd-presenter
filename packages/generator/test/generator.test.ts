@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { boardToModel, checkExpression, declaredErrors, makeEnv, proposeLocally, sampleBoard, T, validateModelText, type ContextIR, type Type } from "@ddd/core";
+import { boardToModel, checkExpression, makeEnv, operationPlan, proposeLocally, sampleBoard, T, validateModelText, type ContextIR, type Type } from "@ddd/core";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -468,8 +468,8 @@ describe("property tests: declared errors", () => {
     const ca = r.analysis!.contexts.get("Sales")!;
     const ag = ca.ir.aggregates[0]!;
     // place builds Money(...) only in its OrderPlaced payload; add_line builds it in no change (its argument is given).
-    expect(declaredErrors(ca, ag, ag.operations.find((o) => o.name === "place")!, "operation")).toContain("NegativeMoney");
-    expect(declaredErrors(ca, ag, ag.operations.find((o) => o.name === "cancel")!, "operation")).not.toContain("NegativeMoney");
+    expect(operationPlan(ca, ag, ag.operations.find((o) => o.name === "place")!, "operation").errors).toContain("NegativeMoney");
+    expect(operationPlan(ca, ag, ag.operations.find((o) => o.name === "cancel")!, "operation").errors).not.toContain("NegativeMoney");
   });
 
   test("string arguments include case mapping that changes the length, a non-BMP character and spaces", () => {

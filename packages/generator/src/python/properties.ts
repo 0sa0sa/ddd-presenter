@@ -4,7 +4,7 @@
  * the model declares for it (its guards' errors, the invariants it can break, ConstraintViolation); a crash or another
  * error fails. It is the generated code's counterpart of the proofs: a fuzz test whose specification is the model.
  */
-import { aggregateLiterals, declaredErrors, TRICKY_STRINGS, type AggregateIR, type Constraints, type FactoryIR, type OperationIR, type Type } from "@ddd/core";
+import { aggregateLiterals, operationPlans, TRICKY_STRINGS, type AggregateIR, type Constraints, type Type } from "@ddd/core";
 
 import { paramTypes, type PyFile } from "./domain.ts";
 import { assemble, type Layout } from "./layout.ts";
@@ -165,12 +165,7 @@ function machine(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
       c.line("super().__init__()");
       c.line(`self.aggregate: ${ag.name} | None = None`);
     });
-    const members: { kind: "factory" | "operation"; x: FactoryIR | OperationIR }[] = [
-      ...ag.factories.map((x) => ({ kind: "factory" as const, x })),
-      ...ag.operations.map((x) => ({ kind: "operation" as const, x })),
-    ];
-    for (const { kind, x } of members) {
-      const errors = declaredErrors(L.ca, ag, x, kind);
+    for (const { kind, member: x, errors } of operationPlans(L.ca, ag)) {
       importErrors(L, imp, errors);
       const types = paramTypes(L, ag, x.parameters);
       const strategies = x.parameters.map((p) => ({ p, s: strategy(L, types.get(p.name)!, imp, lits) }));
