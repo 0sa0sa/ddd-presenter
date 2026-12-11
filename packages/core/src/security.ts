@@ -8,6 +8,7 @@ import {
   JWT_ALGORITHMS,
   PERMISSION_PATTERN,
   PRINCIPAL_CLAIM_TYPES,
+  principalAuthorize,
   RATE_LIMIT_UNIT_SECONDS,
   type AggregateIR,
   type AuthorizeIR,
@@ -20,6 +21,7 @@ import {
   type StepIR,
   type UseCaseIR,
   type UseCaseScenarioIR,
+  type PrincipalAuthorizeIR,
 } from "./ir.ts";
 import { SNAKE } from "./names.ts";
 import { closest, T, type Type } from "./types.ts";
@@ -155,7 +157,8 @@ export function scenarioPrincipal(security: SecurityIR, owner: { authorize?: Aut
  * each permission no listed role grants, the first declared role granting it — tenant roles in a tenant, platform
  * roles across tenants.
  */
-export function defaultRoles(security: SecurityIR, authorize: AuthorizeIR | undefined): { roles: string[]; platformRoles: string[] } {
+export function defaultRoles(security: SecurityIR, owner: AuthorizeIR | undefined): { roles: string[]; platformRoles: string[] } {
+  const authorize = principalAuthorize(owner);
   const listed = authorize?.roles ?? [];
   const roles = listed.filter((r) => security.roles.includes(r));
   const platformRoles = listed.filter((r) => security.platformRoles.some((p) => p.name === r));
@@ -199,7 +202,7 @@ export function makePrincipal(
  * Roles a principal can hold that satisfy none of `authorize` (for the generated "missing role" test): tenant roles
  * that neither include a listed role (by inheritance) nor grant a listed permission.
  */
-export function otherRoles(security: SecurityIR, authorize: AuthorizeIR): string[] {
+export function otherRoles(security: SecurityIR, authorize: Pick<PrincipalAuthorizeIR, "roles" | "permissions">): string[] {
   if (!security.roleDefs) return security.roles.filter((r) => !authorize.roles.includes(r));
   const includes = roleIncludes(security, "tenant");
   const perms = rolePermissions(security, "tenant");
@@ -325,7 +328,7 @@ export function useCaseScope(security: SecurityIR | undefined, ctx: Pick<Context
   if (!security?.tenancy) return "none";
   const touched = [...touchedAggregates(uc).all].map((n) => ctx.aggregates.find((a) => a.name === n)).filter((a): a is AggregateIR => !!a);
   const tenant = touched.some((a) => isTenantScoped(security, a));
-  if (uc.authorize?.crossTenant) return "cross_tenant";
+  if (principalAuthorize(uc.authorize)?.crossTenant) return "cross_tenant";
   return tenant ? "tenant" : "global";
 }
 
@@ -559,13 +562,14 @@ export interface AuthorizeTarget {
  */
 export function checkRoles(bag: DiagnosticBag, security: SecurityIR, authorize: AuthorizeIR, element: string, target?: AuthorizeTarget): void {
   const platform = security.platformRoles.map((d) => d.name);
-  authorize.roles.forEach((r, i) => {
+  const listed = principalAuthorize(authorize);
+  (listed?.roles ?? []).forEach((r, i) => {
     if (security.roles.includes(r) || platform.includes(r)) return;
     const s = closest(r, [...security.roles, ...platform]);
     bag.error("unknown-role", `Unknown role "${r}"`, [...authorize.path, "roles", i], { element, hint: s ? `Did you mean "${s}"?` : `Declared roles: ${[...security.roles, ...platform].join(", ")}` });
   });
   const known = allPermissions(security);
-  (authorize.permissions ?? []).forEach((p, i) => {
+  (listed?.permissions ?? []).forEach((p, i) => {
     const path = [...authorize.path, "permissions", i];
     if (!security.roleDefs && !security.platformRoles.length) {
       bag.error("unknown-permission", `Permission "${p}" is not granted by any role: roles are declared as a list`, path, {
@@ -577,12 +581,12 @@ export function checkRoles(bag: DiagnosticBag, security: SecurityIR, authorize: 
       bag.error("unknown-permission", `Permission "${p}" is not granted by any role`, path, { element, hint: s ? `Did you mean "${s}"?` : `Granted permissions: ${known.join(", ") || "none"}` });
     }
   });
-  if (authorize.crossTenant && !security.tenancy) {
+  if (listed?.crossTenant && !security.tenancy) {
     bag.error("tenancy-not-declared", "cross_tenant needs security.tenancy", [...authorize.path, "cross_tenant"], { element, hint: "Declare security.tenancy (claim, type) first" });
   }
   if (!target || target.scope === "none") return;
   const scope = target.scope;
-  if (authorize.crossTenant && target.kind !== "use case") {
+  if (listed?.crossTenant && target.kind !== "use case") {
     bag.error("invalid-authorize", "cross_tenant applies to use cases only", [...authorize.path, "cross_tenant"], { element, hint: "Act across tenants through a use case that takes the target tenant as its tenant_id input" });
     return;
   }

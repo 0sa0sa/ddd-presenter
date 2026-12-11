@@ -6,7 +6,7 @@
  */
 import type { TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
-import type { AggregateIR, ContextIR, ModelIR, StepIR, UseCaseIR } from "./ir.ts";
+import { type AggregateIR, type ContextIR, type ModelIR, principalAuthorize, type StepIR, type UseCaseIR } from "./ir.ts";
 import type { QueryIR } from "./ir.ts";
 import { generationFeatures } from "./architecture.ts";
 import { conditionWords, plainName } from "./conditions.ts";
@@ -158,7 +158,7 @@ function opening(model: ModelIR, ctx: ContextIR, b: SeqBuilder, items: SeqItem[]
     if (a?.kind !== "public") items.push({ kind: "block", type: "opt", branches: [{ label: "ログインしていない", items: [{ kind: "msg", from: s, to: actor, text: "失敗: 認証が必要（401）", style: "fail" }] }] });
   }
   items.push({ kind: "msg", from: caller, to: o.app, text: o.request, style: "call", path: o.path });
-  if (sec && model.security?.tenancy) items.push({ kind: "note", over: [o.app], text: a?.crossTenant ? "入力の tenant_id の組織で動く（運営側のロール）" : "ログインした人の組織の中で動く", path: sec.tenancy?.path ?? sec.path });
+  if (sec && model.security?.tenancy) items.push({ kind: "note", over: [o.app], text: principalAuthorize(a)?.crossTenant ? "入力の tenant_id の組織で動く（運営側のロール）" : "ログインした人の組織の中で動く", path: sec.tenancy?.path ?? sec.path });
   if (a?.kind === "principal" && (a.roles.length || a.permissions?.length)) {
     const who = [a.roles.length ? `ロール ${a.roles.join("・")}` : "", a.permissions?.length ? `権限 ${a.permissions.join("・")}` : ""].filter(Boolean).join("、");
     const one = a.roles.length + (a.permissions?.length ?? 0) === 1;
@@ -203,7 +203,7 @@ function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis:
   const emits = (emitted: AggregateIR["operations"][number]["emits"], from: string, out: SeqItem[]) => {
     for (const e of emitted) out.push({ kind: "msg", from, to: app, text: `イベントを記録: ${e.name}${e.when ? `（${e.when} のとき）` : ""}`, style: "reply", path: e.path });
   };
-  const allowIf = u.authorize?.allowIf;
+  const allowIf = principalAuthorize(u.authorize)?.allowIf;
   let lead = 0;
   while (lead < u.steps.length && u.steps[lead]!.kind === "load") lead++;
 
@@ -216,7 +216,7 @@ function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis:
   };
   const allow = (out: SeqItem[]) => {
     const path = [...u.authorize!.path, "allow_if"];
-    out.push({ kind: "block", type: "opt", branches: [{ label: `「${cond(u.authorize!.typed?.allowIf, allowIf!)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path });
+    out.push({ kind: "block", type: "opt", branches: [{ label: `「${cond(principalAuthorize(u.authorize)!.typed?.allowIf, allowIf!)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path });
   };
   const step = (s: StepIR, out: SeqItem[]) => {
     switch (s.kind) {
@@ -351,8 +351,9 @@ function querySequence(model: ModelIR, ctx: ContextIR, q: QueryIR, analysis: Ana
   const request = `${q.name}(${params.join(", ")})`;
   const { caller, entry, actor } = opening(model, ctx, b, items, { actor: "利用者", request, authorize: q.authorize, app, path: q.path, viaEvents: false });
   b.add({ id: app, label: `${ctx.name} アプリケーション`, kind: "app", sub: "クエリ" });
-  if (q.authorize?.allowIf) {
-    items.push({ kind: "block", type: "opt", branches: [{ label: `「${conditionWords(analysis && q.authorize.typed?.allowIf, q.authorize.allowIf)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path: [...q.path, "authorize", "allow_if"] });
+  const qa = principalAuthorize(q.authorize);
+  if (qa?.allowIf) {
+    items.push({ kind: "block", type: "opt", branches: [{ label: `「${conditionWords(analysis && qa.typed?.allowIf, qa.allowIf)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path: [...q.path, "authorize", "allow_if"] });
   }
   const d = b.add({ id: DB, label: "PostgreSQL", kind: "db", sub: "テーブル" });
   const conds = q.where.map((w) => {

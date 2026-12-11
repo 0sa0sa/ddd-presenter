@@ -11,7 +11,7 @@
  * bundle uses it. Design and sources: docs/09 §23; contract of ARCHITECTURE.md: docs/05.
  */
 import type { Path } from "./diagnostics.ts";
-import type { ApiSettings, AuthorizeIR, ContextIR, GenerationTarget, ModelIR, RateLimitIR, StepIR, UseCaseIR } from "./ir.ts";
+import { type ApiSettings, type AuthorizeIR, type ContextIR, type GenerationTarget, type ModelIR, principalAuthorize, type RateLimitIR, type StepIR, type UseCaseIR } from "./ir.ts";
 import { parseEventRef, pascal, type Analysis } from "./validate.ts";
 import { effectiveRateLimit, isTenantScoped, servedOverHttp, touchedAggregates } from "./security.ts";
 
@@ -271,7 +271,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
       actors.set(uc.actor, a);
     }
   }
-  const crossTenantContexts = model.contexts.filter((c) => c.useCases.some((u) => u.authorize?.crossTenant)).map((c) => c.name);
+  const crossTenantContexts = model.contexts.filter((c) => c.useCases.some((u) => principalAuthorize(u.authorize)?.crossTenant)).map((c) => c.name);
 
   const contextBadges = (ctx: ContextIR) => [
     ctx.subdomain,
@@ -427,7 +427,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
       ),
       path: ctx.useCases.length ? [...ctx.path, "use_cases"] : ctx.path,
       group: g,
-      badges: [ctx.useCases.some((u) => u.idempotencyKey) && "idempotency", ctx.useCases.some((u) => u.authorize?.crossTenant) && "cross-tenant", served.length > 0 && http && `${served.length} endpoints`],
+      badges: [ctx.useCases.some((u) => u.idempotencyKey) && "idempotency", ctx.useCases.some((u) => principalAuthorize(u.authorize)?.crossTenant) && "cross-tenant", served.length > 0 && http && `${served.length} endpoints`],
       drill: `context:${ctx.name}`,
       code: [{ context: ctx.name, area: "application" }],
     });
@@ -568,7 +568,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
         description: uc.description,
         path: uc.path,
         group: gApp,
-        badges: [authorizeBadge(uc.authorize), uc.authorize?.crossTenant && "cross-tenant", servedOverHttp(uc) && rl && rateBadge(rl), uc.idempotencyKey && `idempotent: ${uc.idempotencyKey}`, uc.transaction === "none" && "no transaction"],
+        badges: [authorizeBadge(uc.authorize), principalAuthorize(uc.authorize)?.crossTenant && "cross-tenant", servedOverHttp(uc) && rl && rateBadge(rl), uc.idempotencyKey && `idempotent: ${uc.idempotencyKey}`, uc.transaction === "none" && "no transaction"],
         code: [{ context: c, area: "application" }],
       });
     }
@@ -625,7 +625,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
     if (ctx.useCases.some((u) => hasStep(u.steps, "publish"))) port("EventPublisher", t("Publishes domain events (after commit when asked).", "ドメインイベントを発行する（指定時はコミット後）"));
     if (ctx.useCases.some((u) => u.transaction === "required")) port("UnitOfWork", t("Transaction boundary of a use case.", "ユースケースのトランザクション境界"));
     if (ctx.useCases.some((u) => u.idempotencyKey)) port("IdempotencyStore", t("Records results by idempotency key.", "冪等キーごとに結果を記録する"));
-    if (ctx.useCases.some((u) => u.authorize?.crossTenant)) port("CrossTenantAudit", t("Audits cross-tenant access by platform roles.", "プラットフォームロールによるテナント横断アクセスを監査する"), sec?.path, ["audit"]);
+    if (ctx.useCases.some((u) => principalAuthorize(u.authorize)?.crossTenant)) port("CrossTenantAudit", t("Audits cross-tenant access by platform roles.", "プラットフォームロールによるテナント横断アクセスを監査する"), sec?.path, ["audit"]);
     const aclUpstreams = [...new Set(ctx.policies.map((p) => policyEvent(ctx, p.when)).filter((ev) => ev.context !== c && model.relationships.some((r) => r.upstream === ev.context && r.downstream === c && r.pattern === "anticorruption_layer")).map((ev) => ev.context))];
     for (const up of aclUpstreams) port(`${up}Translator`, t(`Anticorruption layer: translates ${up} events into commands of ${c}.`, `腐敗防止層: ${up} のイベントを ${c} のコマンドに翻訳する`), undefined, ["ACL"]);
     for (const x of ctx.extensionPoints) V.add({ id: `ext:${c}.${x.name}`, kind: "external", label: x.name, technology: t("External system", "外部システム"), description: x.description, path: x.path, group: gAdapters, badges: ["customer code"], code: [{ context: c, area: "extensions" }] });
@@ -671,7 +671,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
       if (useCaseUses(ctx, uc, analysis, "ids")) V.link(u, id("port", "IdGenerator"), "ids.new");
       for (const x of extensionsOf(ctx, uc, analysis)) V.link(u, id("port", "Extensions"), x);
       if (uc.idempotencyKey) V.link(u, id("port", "IdempotencyStore"), uc.idempotencyKey);
-      if (uc.authorize?.crossTenant) V.link(u, id("port", "CrossTenantAudit"), t("records access", "アクセスを記録"));
+      if (principalAuthorize(uc.authorize)?.crossTenant) V.link(u, id("port", "CrossTenantAudit"), t("records access", "アクセスを記録"));
       if (hasStep(uc.steps, "publish")) V.link(u, id("port", "EventPublisher"), t("publishes", "発行"), { dashed: true });
     }
     for (const q of ctx.queries) {

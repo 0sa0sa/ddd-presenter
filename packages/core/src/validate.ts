@@ -20,7 +20,7 @@ import type {
   UseCaseIR,
   ValueObjectIR,
 } from "./ir.ts";
-import { fieldNumbers, MAX_FIELD_NUMBER, RESERVED_FIELD_NUMBERS, TENANT_FIELD } from "./ir.ts";
+import { fieldNumbers, MAX_FIELD_NUMBER, principalAuthorize, RESERVED_FIELD_NUMBERS, TENANT_FIELD } from "./ir.ts";
 import { parseModel, type ParseResult } from "./parse.ts";
 import { parseExpr, type Expr } from "./expr.ts";
 import {
@@ -1381,9 +1381,10 @@ class ContextValidator {
     checkRoles(this.bag, sec, ag.authorize, el, { kind: "aggregate", scope });
     checkRateLimitUse(this.bag, ag, el);
     checkTenantRateLimit(this.bag, sec, ag, scope, el);
-    if (ag.authorize.allowIf !== undefined) {
+    const rule = principalAuthorize(ag.authorize);
+    if (rule?.allowIf !== undefined) {
       const env = makeEnv(this.ctx, { self: { name: ag.name, fields: types }, principal: principalEnv(sec) });
-      setTyped(ag.authorize, { allowIf: this.expr(ag.authorize.allowIf, [...ag.authorize.path, "allow_if"], env, T.Boolean, el) });
+      setTyped(rule, { allowIf: this.expr(rule.allowIf, [...rule.path, "allow_if"], env, T.Boolean, el) });
     }
   }
 
@@ -1415,7 +1416,7 @@ class ContextValidator {
     checkTenantRateLimit(this.bag, sec, uc, scope, el);
     if (sec.tenancy) {
       const touchesTenant = [...touched.all].some((n) => this.ctx.aggregates.some((x) => x.name === n) && !isShared(n));
-      if (a.crossTenant && !touchesTenant) {
+      if (principalAuthorize(a)?.crossTenant && !touchesTenant) {
         this.bag.error("invalid-authorize", `Use case ${uc.name} touches no tenant-scoped aggregate, so there is no tenant to act in across tenants`, [...a.path, "cross_tenant"], { element: el, hint: "Remove cross_tenant" });
       }
       if ((scope === "tenant" || scope === "cross_tenant") && sharedSaves.length) {
@@ -1425,7 +1426,8 @@ class ContextValidator {
         });
       }
     }
-    if (a.allowIf === undefined) return;
+    const rule = principalAuthorize(a);
+    if (rule?.allowIf === undefined) return;
     const leading = leadingLoads(uc.steps);
     const locals = new Map(inputTypes);
     for (const l of leading) {
@@ -1447,7 +1449,7 @@ class ContextValidator {
     collect(uc.steps);
     let ast: Expr | undefined;
     try {
-      ast = parseExpr(a.allowIf);
+      ast = parseExpr(rule.allowIf);
     } catch {
       ast = undefined;
     }
@@ -1459,7 +1461,7 @@ class ContextValidator {
       });
       return;
     }
-    setTyped(a, { allowIf: this.expr(a.allowIf, path, makeEnv(this.ctx, { locals, allowReceiverGuards: true, principal: principalEnv(sec) }), T.Boolean, el) });
+    setTyped(rule, { allowIf: this.expr(rule.allowIf, path, makeEnv(this.ctx, { locals, allowReceiverGuards: true, principal: principalEnv(sec) }), T.Boolean, el) });
   }
 
   /**

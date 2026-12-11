@@ -1,4 +1,4 @@
-import { expectTyped, typeToString, type AggregateIR, type EntityIR, type EventEmissionIR, type InvariantIR, type ParameterIR, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
+import { expectTyped, principalAuthorize, typeToString, type AggregateIR, type EntityIR, type EventEmissionIR, type InvariantIR, type ParameterIR, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, Code, header, TsImports, tsString, unparen } from "./code.ts";
 import { emitExpr, emitNegated, paramRefs, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
@@ -529,7 +529,7 @@ export function commandsFile(L: TsLayout): TsFile {
     imp.value(L.runtime, "parseWith");
     const fields = `${uc.command}Fields`;
     // A cross-tenant use case names the tenant it acts in (docs/09 §22).
-    const target = !!uc.authorize?.crossTenant && !!L.model.security?.tenancy;
+    const target = !!principalAuthorize(uc.authorize)?.crossTenant && !!L.model.security?.tenancy;
     if (target) imp.value(L.security, "TenantIdSchema");
     c.line();
     readonlyStrictObject(c, fields, [...(target ? ["tenantId: TenantIdSchema,"] : []), ...fieldSchemas(L, uc.command, uc.input, imp)]);

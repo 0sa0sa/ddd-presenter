@@ -3,7 +3,7 @@
  * `generated/security.ts` module (roles, the Principal schema, NotAuthorized / Unauthenticated, the authorization
  * helpers every protected use case calls first) and each context's read access (`application/read-access.ts`).
  */
-import { aggregateScope, allPermissions, claimType, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
+import { aggregateScope, allPermissions, claimType, principalAuthorize, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
 import { requirementLiteral } from "./application.ts";
 
 
@@ -497,7 +497,7 @@ export function readAccessFile(L: TsLayout): TsFile | undefined {
   imp.type(L.security, "Principal");
   const rbac = usesPermissions(L.model.security) || !!L.model.security?.tenancy;
   for (const ag of ags) {
-    const a = ag.authorize!;
+    const a = principalAuthorize(ag.authorize)!;
     imp.type(L.ports, `${ag.name}Repository`);
     imp.type(L.mod("aggregates"), ag.name);
     const repo = `Pick<${ag.name}Repository, "get">`;

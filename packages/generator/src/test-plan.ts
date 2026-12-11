@@ -9,6 +9,7 @@ import {
   makePrincipal,
   otherRoles,
   OTHER_TENANT_IDS,
+  principalAuthorize,
   scenarioPrincipal,
   TENANT_FIELD,
   useCaseScope,
@@ -106,7 +107,7 @@ function queryScenarioDoc(plan: QueryPlan, sc: QueryScenarioIR): string {
 
 function queryRefusals(L: ContextView, plan: QueryPlan, first: QueryScenarioIR | undefined): QueryRefusals {
   const sec = L.model.security!;
-  const auth = plan.query.authorize!;
+  const auth = principalAuthorize(plan.query.authorize)!;
   const base = scenarioPrincipal(sec, plan.query, first ?? { given: {} });
   const tenant = base.tenant !== undefined ? { tenant: base.tenant } : {};
   const lacking = auth.roles.length || auth.permissions?.length ? otherRoles(sec, auth) : undefined;
@@ -191,7 +192,7 @@ export function useCaseRefusals(L: ContextView, uc: UseCaseIR): UseCaseRefusal[]
       details: required,
     });
   } else if (usesPermissions(sec) && (auth.roles.length || auth.permissions.length)) {
-    const roles = otherRoles(sec, uc.authorize!);
+    const roles = otherRoles(sec, auth);
     out.push({
       kind: "missing-role-or-permission",
       doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${[...auth.roles, ...auth.permissions].join(" / ")}: ${uc.name} raises NotAuthorized naming the requirement, before it touches a repository.`,
@@ -200,7 +201,7 @@ export function useCaseRefusals(L: ContextView, uc: UseCaseIR): UseCaseRefusal[]
       details: required,
     });
   } else if (auth.roles.length) {
-    const roles = otherRoles(sec, uc.authorize!);
+    const roles = otherRoles(sec, auth);
     out.push({
       kind: "missing-role",
       doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${auth.roles.join(" / ")}: ${uc.name} raises NotAuthorized naming the required roles, before it touches a repository.`,
@@ -240,7 +241,7 @@ export function scenarioTenant(L: ContextView, uc: UseCaseIR, sc: UseCaseScenari
   const tenancy = L.model.security?.tenancy;
   if (!tenancy) return undefined;
   const target = sc.when.input[TENANT_FIELD];
-  return uc.authorize?.crossTenant && target !== undefined && target !== null ? String(target) : DEFAULT_TENANT_IDS[tenancy.type];
+  return principalAuthorize(uc.authorize)?.crossTenant && target !== undefined && target !== null ? String(target) : DEFAULT_TENANT_IDS[tenancy.type];
 }
 
 // ---------------------------------------------------------------------------

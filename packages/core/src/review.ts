@@ -14,7 +14,7 @@ import { referencedFields, type TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
 import { formatPath } from "./diagnostics.ts";
 import { toSnake } from "./names.ts";
-import type { AggregateIR, AuthorizeIR, ContextIR, EntityIR, FieldIR, ModelIR, SecurityIR, UseCaseIR } from "./ir.ts";
+import type { AggregateIR, AuthorizeIR, ContextIR, EntityIR, FieldIR, ModelIR, PrincipalAuthorizeIR, SecurityIR, UseCaseIR } from "./ir.ts";
 import type { QueryIR } from "./ir.ts";
 import { aggregateScope, isTenantScoped, leadingLoads, makePrincipal, roleIncludes, rolePermissions, satisfies, useCaseScope, type AccessScope } from "./security.ts";
 import { conditionText, describeCondition, plainName, words, type Names } from "./conditions.ts";
@@ -347,7 +347,7 @@ function roleHierarchyQuestions(security: SecurityIR, add: Add): void {
  */
 function principalQuestions(
   security: SecurityIR,
-  a: AuthorizeIR,
+  a: PrincipalAuthorizeIR,
   scope: AccessScope,
   allowIf: TExpr | undefined,
   what: { id: string; subject: string; verb: string; base: { category: "access"; element: string; path: Path }; names?: Names },
@@ -447,7 +447,7 @@ function queryQuestions(security: SecurityIR, ca: ContextAnalysis, q: QueryIR, a
   const base = { category: "access" as const, element: el(ctx, q.name), path: a.path };
   if (a.kind === "public") {
     add({ ...base, id: `access:public-query:${ctx.name}.${q.name}`, text: `ログインしていない人も${subject}の一覧を見られる。`, modelAnswer: "yes", basis: "クエリの authorize: public。", ifDifferent: "ログインを必須にするなら authorize にロールか権限を書く。" });
-  } else {
+  } else if (a.kind === "principal") {
     const ag = ctx.aggregates.find((x) => x.name === q.from);
     principalQuestions(security, a, ag ? aggregateScope(security, ag) : "none", undefined, { id: `${ctx.name}.${q.name}:query`, subject, verb: "の一覧を見られる", base }, add);
   }

@@ -1,4 +1,4 @@
-import { expectTyped, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { expectTyped, principalAuthorize, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 
 import { Code, relativeSpecifier, TsImports, tsString, unparen } from "./code.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
@@ -24,7 +24,7 @@ export function portsFile(L: TsLayout): TsFile {
   c.line();
   c.comment("Ports shared by every context (defined once in the runtime).");
   c.line(`export type { ${shared.sort().join(", ")} } from "${relativeSpecifier(mod, L.runtime)}";`);
-  if (L.ca.ir.useCases.some((u) => u.authorize?.crossTenant) && L.model.security?.tenancy) {
+  if (L.ca.ir.useCases.some((u) => principalAuthorize(u.authorize)?.crossTenant) && L.model.security?.tenancy) {
     c.comment("Records cross-tenant access by platform roles (defined in the security module).");
     c.line(`export type { CrossTenantAudit } from "${relativeSpecifier(mod, L.security)}";`);
   }
@@ -477,7 +477,7 @@ export function requirementLiteral(a: { roles: string[]; permissions: string[] }
 
 function authorizationDoc(uc: UseCaseIR, auth: UseCaseAuthorization): string[] {
   const out = [`Authorize: ${requirementText(auth.roles, auth.permissions)}`];
-  if (uc.authorize?.allowIf) out.push(`  allow_if ${uc.authorize.allowIf}${auth.after?.kind === "load" ? ` (after loading ${auth.after.as})` : ""}`);
+  if (principalAuthorize(uc.authorize)?.allowIf) out.push(`  allow_if ${principalAuthorize(uc.authorize)!.allowIf}${auth.after?.kind === "load" ? ` (after loading ${auth.after.as})` : ""}`);
   return out;
 }
 

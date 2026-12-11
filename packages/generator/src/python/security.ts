@@ -10,6 +10,7 @@ import {
   claimType,
   effectiveRateLimit,
   generationFeatures,
+  principalAuthorize,
   rateLimitKey,
   roleIncludes,
   rolePermissions,
@@ -657,7 +658,7 @@ export function readAccessFile(L: Layout): PyFile | undefined {
   if (!(L.model.security?.tenancy && ags.every((ag) => L.tenantScoped(ag)))) imp.from(sec, "authorize");
   const c = new Code();
   for (const ag of ags) {
-    const a = ag.authorize!;
+    const a = principalAuthorize(ag.authorize)!;
     imp.from(L.ports, `${ag.name}Repository`);
     imp.from(L.mod("aggregates"), ag.name);
     const idType = pyType(L.fieldTypes(ag.name).get(ag.identity)!, imp, L.typeModule, { field: false });

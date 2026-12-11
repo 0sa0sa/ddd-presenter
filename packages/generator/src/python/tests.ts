@@ -4,6 +4,7 @@ import {
   deriveViolations,
   derivedTestName,
   OTHER_TENANT_IDS,
+  principalAuthorize,
   scenarioPrincipal,
   TENANT_FIELD,
   type ResolvedPrincipal,
@@ -362,7 +363,7 @@ export function constructAggregate(L: Layout, name: string, rec: Record<string, 
 /** The command of a scenario: a cross-tenant use case's command also names its target tenant. */
 function commandPy(L: Layout, uc: UseCaseIR, input: Record<string, unknown>, vctx: ValueContext, imp: Imports): string {
   const target = input[TENANT_FIELD];
-  const tenant = uc.authorize?.crossTenant && L.model.security?.tenancy && target !== undefined && target !== null ? tenantPy(L, imp, String(target)) : undefined;
+  const tenant = principalAuthorize(uc.authorize)?.crossTenant && L.model.security?.tenancy && target !== undefined && target !== null ? tenantPy(L, imp, String(target)) : undefined;
   return construct(uc.command, input, L.fieldTypes(uc.command), vctx, tenant);
 }
 

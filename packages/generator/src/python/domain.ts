@@ -1,4 +1,4 @@
-import { resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
+import { principalAuthorize, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
 import { namedDeps, topoSort } from "../shared.ts";
@@ -286,7 +286,7 @@ export function commandsFile(L: Layout): PyFile {
     c.line().line();
     c.line(`class ${uc.command}(DomainModel):`);
     // A cross-tenant use case names the tenant it acts in (docs/09 §22).
-    const target = !!uc.authorize?.crossTenant && !!L.model.security?.tenancy;
+    const target = !!principalAuthorize(uc.authorize)?.crossTenant && !!L.model.security?.tenancy;
     c.indent(() => {
       c.docstring(`Input of use case \`${uc.name}\`${uc.actor ? ` (actor: ${uc.actor})` : ""}.${target ? "\n\n`tenant_id` is the tenant it acts in (cross-tenant: platform roles only)." : ""}`);
       if (uc.input.length || target) c.line();

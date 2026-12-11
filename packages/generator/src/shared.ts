@@ -7,6 +7,7 @@ import {
   claimType,
   leadingLoads,
   planQuery,
+  principalAuthorize,
   queryScope,
   requiresPrincipal,
   tableOf,
@@ -99,7 +100,7 @@ export interface UseCaseAuthorization {
 
 export function useCaseAuthorization(L: ContextView, uc: UseCaseIR): UseCaseAuthorization | undefined {
   if (!L.model.security || !requiresPrincipal(uc)) return undefined;
-  const a = uc.authorize!;
+  const a = principalAuthorize(uc.authorize)!;
   const permissions = a.permissions ?? [];
   if (a.allowIf === undefined) return { roles: a.roles, permissions };
   const rule = a.typed?.allowIf;

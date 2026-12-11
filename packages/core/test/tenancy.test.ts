@@ -13,6 +13,7 @@ import {
   complete,
   defaultRoles,
   otherRoles,
+  principalAuthorize,
   roleIncludes,
   rolePermissions,
   satisfies,
@@ -80,7 +81,7 @@ describe("tenancy and RBAC: parsing and resolution", () => {
     // Inherited roles pass; tenant roles never pass across tenants.
     expect(satisfies(sec, uc("issue_invitation").authorize!, { ...p, roles: ["admin"] }, "tenant")).toBe(true);
     expect(satisfies(sec, uc("support_revoke_invitation").authorize!, { ...p, roles: ["admin"] }, "cross_tenant")).toBe(false);
-    expect(otherRoles(sec, uc("revoke_invitation").authorize!)).toEqual(["staff", "candidate"]);
+    expect(otherRoles(sec, principalAuthorize(uc("revoke_invitation").authorize)!)).toEqual(["staff", "candidate"]);
   });
 
   test("models without tenancy and with list-form roles are unchanged", () => {

@@ -963,7 +963,7 @@ function readAccess(r: Reader, o: Obj, path: Path): { authorize?: AuthorizeIR; r
 
 function readAuthorize(r: Reader, value: unknown, path: Path): AuthorizeIR | undefined {
   if (typeof value === "string") {
-    if (value === "public" || value === "internal") return { kind: value, roles: [], path };
+    if (value === "public" || value === "internal") return { kind: value, path };
     if (value === "authenticated") return { kind: "principal", roles: [], path };
     r.bag.error("invalid-value", `Unknown authorize value "${value}"`, path, { hint: "Use public, internal, authenticated, or { roles: [...], allow_if: <rule> }" });
     return undefined;

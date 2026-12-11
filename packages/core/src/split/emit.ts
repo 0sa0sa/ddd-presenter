@@ -7,7 +7,7 @@ import { Document, isMap, isNode, isScalar, isSeq, parseDocument, type Node } fr
 import type { Diagnostic, Path } from "../diagnostics.ts";
 import type { AggregateIR, AuthorizeIR, ContextIR, EventEmissionIR, FieldIR, InvariantIR, ModelIR, ParameterIR, RateLimitIR, StepIR, UseCaseIR } from "../ir.ts";
 import { parseModel } from "../parse.ts";
-import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, fieldNumbers, RELEVANCE, type QueryIR } from "../ir.ts";
+import { DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, fieldNumbers, principalAuthorize, RELEVANCE, type QueryIR } from "../ir.ts";
 import { parseTypeExpr, typeToString, type Type } from "../types.ts";
 import { analyzeModel, pascal, toSnake } from "../validate.ts";
 import { MANIFEST_FILE } from "./assemble.ts";
@@ -418,7 +418,7 @@ function writeProto(model: ModelIR, ctx: ContextIR, ci: number, doc: Document, a
       const mw = new Writer();
       mw.open(`message ${req} {`);
       let first = 1;
-      if (u.authorize?.crossTenant && model.security?.tenancy) {
+      if (principalAuthorize(u.authorize)?.crossTenant && model.security?.tenancy) {
         // Implicit input of a cross-tenant use case (not a model field): the tenant it acts in.
         mw.line("// The tenant the use case acts in (cross_tenant; not a field of the model).");
         mw.line(`string tenant_id = 1${model.security.tenancy.type === "UUID" ? " [(ddd.v1.type) = UUID]" : ""};`);
@@ -593,7 +593,7 @@ function writeDomain(ctx: ContextIR, doc: Document): string | undefined {
     w.blank();
   }
   for (const a of ctx.aggregates) {
-    const allowIf = a.authorize?.allowIf;
+    const allowIf = principalAuthorize(a.authorize)?.allowIf;
     const hasEntityRules = a.entities.some((e) => e.invariants.length);
     if (!allowIf && !a.invariants.length && !a.stateGuards.length && !a.factories.length && !a.operations.length && !hasEntityRules) continue;
     any = true;
@@ -711,7 +711,8 @@ const OP_TEXT: Record<string, string> = { eq: "==", ne: "!=", lt: "<", lte: "<="
 function writeQuery(w: Writer, q: QueryIR, doc: Document): void {
   w.comments(yamlComment(doc, q.path), true);
   w.open(`query ${q.name}(${q.params.map((p) => p.name).join(", ")}) from ${q.from} {`);
-  if (q.authorize?.allowIf !== undefined) w.line(`authorize ${oneLine(q.authorize.allowIf)}`);
+  const rule = principalAuthorize(q.authorize);
+  if (rule?.allowIf !== undefined) w.line(`authorize ${oneLine(rule.allowIf)}`);
   for (const f of q.where) {
     const operand = f.param !== undefined ? `:${f.param}` : f.principal !== undefined ? `principal.${f.principal}` : "value" in f ? json(f.value) : undefined;
     if (operand !== undefined) w.line(`where ${f.field} ${OP_TEXT[f.op]} ${operand}`);
@@ -776,7 +777,7 @@ export function flowFileText(context: string, blocks: string[]): string {
 function writeUseCase(w: Writer, u: UseCaseIR, doc: Document): void {
   w.comments(yamlComment(doc, [...u.path, "steps"]), true);
   w.open(`flow ${u.name}(${u.input.map((f) => f.name).join(", ")}) {`);
-  const allowIf = u.authorize?.allowIf;
+  const allowIf = principalAuthorize(u.authorize)?.allowIf;
   // The rule is checked once the aggregates it reads are loaded: write it after the leading loads.
   let lead = 0;
   while (lead < u.steps.length && u.steps[lead]!.kind === "load") lead++;

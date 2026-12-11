@@ -1,7 +1,7 @@
 /** The checked expressions the analysis put on the IR (`typed`), with the source path of each. */
 import type { TExpr } from "./checker.ts";
 import { formatPath, type Path } from "./diagnostics.ts";
-import type { AggregateIR, AuthorizeIR, ContextIR, EventEmissionIR, InvariantIR, StepIR } from "./ir.ts";
+import { type AggregateIR, type AuthorizeIR, type ContextIR, type EventEmissionIR, type InvariantIR, principalAuthorize, type StepIR } from "./ir.ts";
 
 type Entry = [Path, TExpr];
 
@@ -9,7 +9,8 @@ function* invariants(list: InvariantIR[]): Generator<Entry> {
   for (const inv of list) if (inv.typed?.expression) yield [[...inv.path, "expression"], inv.typed.expression];
 }
 
-function* authorize(a: AuthorizeIR | undefined): Generator<Entry> {
+function* authorize(owner: AuthorizeIR | undefined): Generator<Entry> {
+  const a = principalAuthorize(owner);
   if (a?.typed?.allowIf) yield [[...a.path, "allow_if"], a.typed.allowIf];
 }
 

@@ -3,6 +3,7 @@ import {
   deriveViolations,
   derivedTestName,
   OTHER_TENANT_IDS,
+  principalAuthorize,
   scenarioPrincipal,
   TENANT_FIELD,
   type ResolvedPrincipal,
@@ -477,7 +478,7 @@ export function principalLiteral(L: TsLayout, p: ResolvedPrincipal, imp: TsImpor
 export function commandRecord(L: TsLayout, uc: UseCaseIR, input: Record<string, unknown>, imp: TsImports): string {
   const fields = record(uc.command, input, imp, L);
   const target = input[TENANT_FIELD];
-  if (!uc.authorize?.crossTenant || !L.model.security?.tenancy || target === undefined || target === null) return fields;
+  if (!principalAuthorize(uc.authorize)?.crossTenant || !L.model.security?.tenancy || target === undefined || target === null) return fields;
   return withTenant(fields, tsString(String(target)));
 }
 

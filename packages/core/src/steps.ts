@@ -2,7 +2,7 @@
 import { makeEnv, nullFacts, type ExprEnv, type TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, ParameterIR, StepIR, UseCaseIR } from "./ir.ts";
-import { TENANT_FIELD } from "./ir.ts";
+import { principalAuthorize, TENANT_FIELD } from "./ir.ts";
 import { setTyped } from "./typed.ts";
 import { closest, hasDuration, resolveType, sameType, T, typeToString, type Type } from "./types.ts";
 import { walkExpr, type ContextValidator, type UseCaseInfo } from "./validate.ts";
@@ -11,7 +11,7 @@ export function checkUseCase(cv: ContextValidator, uc: UseCaseIR): void {
   const el = cv.el(uc.name);
   cv.checkSnake(uc.name, "Use case name", [...uc.path, "name"], el);
   // A cross-tenant use case's request carries the tenant as field 1 (not a model field).
-  const firstNumber = uc.authorize?.crossTenant && cv.security?.tenancy ? 2 : 1;
+  const firstNumber = principalAuthorize(uc.authorize)?.crossTenant && cv.security?.tenancy ? 2 : 1;
   const inputTypes = cv.checkFields(uc.command, uc.input, { element: el, firstNumber });
   for (const name of cv.brokenFields.get(uc.command) ?? []) cv.markBroken(cv.brokenNames, el, name);
   if (uc.idempotencyKey) {

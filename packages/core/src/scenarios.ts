@@ -1,7 +1,7 @@
 /** The scenario pass: the literal values of aggregate and use case scenarios against the declared types. */
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, AggregateScenarioIR, KnownPrincipalIR, ParameterIR, ScenarioThenIR, UseCaseIR, UseCaseScenarioIR } from "./ir.ts";
-import { TENANT_FIELD } from "./ir.ts";
+import { principalAuthorize, TENANT_FIELD } from "./ir.ts";
 import { claimType, requiresPrincipal } from "./security.ts";
 import { closest, resolveType, T, typeToString, type Type } from "./types.ts";
 import type { ContextValidator } from "./validate.ts";
@@ -247,7 +247,7 @@ export function checkUseCaseScenario(cv: ContextValidator, uc: UseCaseIR, sc: Us
   const inputFields = cv.fieldTypes.get(uc.command) ?? new Map<string, Type>();
   // A cross_tenant use case also takes the target tenant (the implicit tenant_id input).
   const tenancy = cv.security?.tenancy;
-  const withTenant = uc.authorize?.crossTenant && tenancy ? new Map([...inputFields, [TENANT_FIELD, tenancy.type === "UUID" ? T.UUID : T.String]]) : inputFields;
+  const withTenant = principalAuthorize(uc.authorize)?.crossTenant && tenancy ? new Map([...inputFields, [TENANT_FIELD, tenancy.type === "UUID" ? T.UUID : T.String]]) : inputFields;
   checkRecord(cv, sc.when.input, withTenant, sc.when.path, el, uc.command, true);
   const then = sc.then;
   checkThenCommon(cv, then, el, !!cv.security && requiresPrincipal(uc));

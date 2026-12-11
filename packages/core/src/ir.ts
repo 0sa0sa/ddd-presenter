@@ -140,8 +140,15 @@ export interface RateLimitIR extends Located {
  * `internal` (in-process only, e.g. a policy; never served over HTTP; use cases only), or `principal` (an
  * authenticated principal with any of `roles` — every role when `roles` is empty — for whom `allowIf` holds).
  */
-export interface AuthorizeIR extends Located {
-  kind: "public" | "internal" | "principal";
+export type AuthorizeIR = ({ kind: "public" } & Located) | ({ kind: "internal" } & Located) | PrincipalAuthorizeIR;
+
+/** `authorize` when it admits principals (it has roles, permissions, allow_if, cross_tenant); else undefined. */
+export function principalAuthorize(a: AuthorizeIR | undefined): PrincipalAuthorizeIR | undefined {
+  return a?.kind === "principal" ? a : undefined;
+}
+
+export interface PrincipalAuthorizeIR extends Located {
+  kind: "principal";
   /** Any of these roles (or a role inheriting one), or any of `permissions`, admits the principal. */
   roles: string[];
   /** Any of these permissions (granted by a held role, directly or by inheritance) admits the principal. */

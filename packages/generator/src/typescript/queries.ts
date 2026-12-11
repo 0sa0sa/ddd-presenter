@@ -11,6 +11,7 @@
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
 import {
+  principalAuthorize,
   queryParamsOwner,
   type ColumnIR,
   type QueryPlan,
@@ -195,6 +196,7 @@ export function applicationQueriesFile(L: TsLayout): TsFile {
     const rest = [...(plan.search ? [searchProp(plan)] : []), "cursor", "limit"];
     c.line();
     const auth = q.authorize;
+    const rule = principalAuthorize(auth);
     c.doc(
       [
         ...(q.description ? [q.description, ""] : []),
@@ -202,7 +204,7 @@ export function applicationQueriesFile(L: TsLayout): TsFile {
         ...(secured
           ? [
               "",
-              `Authorize: ${requirementText(auth!.roles, auth!.permissions ?? [])}. \`principal\` is checked first, before the input and before anything is read: Unauthenticated without one${tenant ? " or without an active tenant" : ""}${[...(auth!.roles.length || auth!.permissions?.length ? [`without a required ${auth!.permissions?.length ? "role or permission" : "role"}`] : []), ...scope.filter((m) => m.optional).map((m) => `without principal.${prop(m.member)}`)].map((x, i) => `${i ? " or " : ", NotAuthorized "}${x}`).join("")}.${tenant ? " The rows are those of the caller's tenant only." : ""}${scope.length ? ` The rows are scoped to the caller (${scope.map((m) => `principal.${prop(m.member)}`).join(", ")}), in SQL like every filter.` : ""} Cursors are bound to the principal${tenant ? " and its tenant" : ""}.`,
+              `Authorize: ${requirementText(rule!.roles, rule!.permissions ?? [])}. \`principal\` is checked first, before the input and before anything is read: Unauthenticated without one${tenant ? " or without an active tenant" : ""}${[...(rule!.roles.length || rule!.permissions?.length ? [`without a required ${rule!.permissions?.length ? "role or permission" : "role"}`] : []), ...scope.filter((m) => m.optional).map((m) => `without principal.${prop(m.member)}`)].map((x, i) => `${i ? " or " : ", NotAuthorized "}${x}`).join("")}.${tenant ? " The rows are those of the caller's tenant only." : ""}${scope.length ? ` The rows are scoped to the caller (${scope.map((m) => `principal.${prop(m.member)}`).join(", ")}), in SQL like every filter.` : ""} Cursors are bound to the principal${tenant ? " and its tenant" : ""}.`,
             ]
           : L.model.security && auth?.kind === "public"
             ? ["", "Authorize: public (no principal needed)."]
@@ -226,10 +228,10 @@ export function applicationQueriesFile(L: TsLayout): TsFile {
         if (secured && rbac) {
           const check = tenant ? "authorizeInTenant" : "authorize";
           imp.value(L.security, check);
-          c.line(`${check}(principal, ${tsString(q.name)}, ${requirementLiteral({ roles: auth!.roles, permissions: auth!.permissions ?? [] })});`);
+          c.line(`${check}(principal, ${tsString(q.name)}, ${requirementLiteral({ roles: rule!.roles, permissions: rule!.permissions ?? [] })});`);
         } else if (secured) {
           imp.value(L.security, "authorize");
-          c.line(`authorize(principal, ${tsString(q.name)}, ${rolesLiteral(auth!.roles)});`);
+          c.line(`authorize(principal, ${tsString(q.name)}, ${rolesLiteral(rule!.roles)});`);
         }
         if (secured) {
           for (const m of scope.filter((x) => x.optional)) {

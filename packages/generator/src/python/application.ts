@@ -1,4 +1,4 @@
-import { expectTyped, resolveType, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { expectTyped, principalAuthorize, resolveType, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import { paramTypes, type PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, EXIT_PARAMS, comment, emitAs, emitExpr, MAX_LINE, pascal, pyString, pyType, toSnake, type ExprContext, type Imports } from "./support.ts";
@@ -262,7 +262,7 @@ function useCase(L: Layout, c: Code, uc: UseCaseIR, imp: Imports): void {
     if (uc.retry) d.push("Retried by callers: safe, because a retry with the same key does not run the steps again.");
     if (auth) {
       d.push(`Authorize: ${requirementText(auth.roles, auth.permissions)}`);
-      if (uc.authorize?.allowIf) d.push(`    allow_if ${uc.authorize.allowIf}${auth.after?.kind === "load" ? ` (after loading ${auth.after.as})` : ""}`);
+      if (principalAuthorize(uc.authorize)?.allowIf) d.push(`    allow_if ${principalAuthorize(uc.authorize)!.allowIf}${auth.after?.kind === "load" ? ` (after loading ${auth.after.as})` : ""}`);
     } else if (L.model.security && uc.authorize?.kind === "public") d.push("Authorize: public (no principal needed)");
     else if (L.model.security && uc.authorize?.kind === "internal") d.push(tenantContext ? "Authorize: internal (run in-process, e.g. by a policy, in the tenant it is given; never served over HTTP)" : "Authorize: internal (run in-process, e.g. by a policy; never served over HTTP)");
     if (scope === "tenant" && auth) d.push("Tenant: the caller's active tenant (its token's tenant claim); every repository call is bound to it.");

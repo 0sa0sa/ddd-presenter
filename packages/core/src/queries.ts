@@ -8,6 +8,7 @@ import type { Path } from "./diagnostics.ts";
 import {
   MAX_PAGE_SIZE_LIMIT,
   PG_TRGM_DEFAULT_THRESHOLD,
+  principalAuthorize,
   RELEVANCE,
   RESERVED_QUERY_PARAMS,
   type AggregateIR,
@@ -375,7 +376,7 @@ function checkQueryAccess(h: ContextValidator, q: QueryIR, el: string): Map<stri
       hint: "A query is a read endpoint: limit it with roles (e.g. roles: [admin]); in-process code can call its reader directly",
     });
   }
-  if (a.allowIf !== undefined) {
+  if (principalAuthorize(a)?.allowIf !== undefined) {
     h.bag.error("invalid-authorize", "allow_if does not apply to queries: a rule per row would drop rows after the page is cut, breaking the keyset paging", [...a.path, "allow_if"], {
       element: el,
       hint: "Scope the rows in where with the caller instead: - { field: company_id, op: eq, principal: company_id }",

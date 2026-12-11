@@ -6,6 +6,7 @@
  * Contract: docs/05 §9; decisions: docs/09 §19.
  */
 import {
+  principalAuthorize,
   queryParamsOwner,
   type ColumnIR,
   type QueryPlan,
@@ -168,6 +169,7 @@ export function pyQueriesFile(L: Layout): PyFile {
     const scope = scopeMembers(L, plan);
     const required = secured || plan.params.some((p) => p.type.k !== "optional");
     const auth = q.authorize;
+    const rule = principalAuthorize(auth);
     const tenant = !!plan.table.tenant;
     const rbac = usesPermissions(L.model.security) || !!L.model.security?.tenancy;
     c.line().line();
@@ -180,7 +182,7 @@ export function pyQueriesFile(L: Layout): PyFile {
           ...(secured
             ? [
                 "",
-                `Authorize: ${requirementText(auth!.roles, auth!.permissions ?? [])}. \`principal\` is checked first, before anything is read: Unauthenticated without one${tenant ? " or without an active tenant" : ""}${[...(auth!.roles.length || auth!.permissions?.length ? [`without a required ${auth!.permissions?.length ? "role or permission" : "role"}`] : []), ...scope.filter((m) => m.optional).map((m) => `without principal.${m.member}`)].map((x, i) => `${i ? " or " : ", NotAuthorized "}${x}`).join("")}.${tenant ? " The rows are those of the caller's tenant only." : ""}${scope.length ? ` The rows are scoped to the caller (${scope.map((m) => `principal.${m.member}`).join(", ")}), in SQL like every filter.` : ""} Cursors are bound to the principal${tenant ? " and its tenant" : ""}.`,
+                `Authorize: ${requirementText(rule!.roles, rule!.permissions ?? [])}. \`principal\` is checked first, before anything is read: Unauthenticated without one${tenant ? " or without an active tenant" : ""}${[...(rule!.roles.length || rule!.permissions?.length ? [`without a required ${rule!.permissions?.length ? "role or permission" : "role"}`] : []), ...scope.filter((m) => m.optional).map((m) => `without principal.${m.member}`)].map((x, i) => `${i ? " or " : ", NotAuthorized "}${x}`).join("")}.${tenant ? " The rows are those of the caller's tenant only." : ""}${scope.length ? ` The rows are scoped to the caller (${scope.map((m) => `principal.${m.member}`).join(", ")}), in SQL like every filter.` : ""} Cursors are bound to the principal${tenant ? " and its tenant" : ""}.`,
               ]
             : L.model.security && auth?.kind === "public"
               ? ["", "Authorize: public (no principal needed)."]
@@ -211,13 +213,13 @@ export function pyQueriesFile(L: Layout): PyFile {
       c.indent(() => {
         if (secured && rbac && tenant) {
           imp.from(securityModule(L.model), "authorize_in_tenant");
-          c.line(`principal, tenant = authorize_in_tenant(principal, ${pyString(q.name)}${requirementKwargs(auth!.roles, auth!.permissions ?? [])})`);
+          c.line(`principal, tenant = authorize_in_tenant(principal, ${pyString(q.name)}${requirementKwargs(rule!.roles, rule!.permissions ?? [])})`);
         } else if (secured && rbac) {
           imp.from(securityModule(L.model), "authorize");
-          c.line(`principal = authorize(principal, ${pyString(q.name)}${requirementKwargs(auth!.roles, auth!.permissions ?? [])})`);
+          c.line(`principal = authorize(principal, ${pyString(q.name)}${requirementKwargs(rule!.roles, rule!.permissions ?? [])})`);
         } else if (secured) {
           imp.from(securityModule(L.model), "authorize");
-          c.line(`principal = authorize(principal, ${pyString(q.name)}, ${rolesTuple(auth!.roles)})`);
+          c.line(`principal = authorize(principal, ${pyString(q.name)}, ${rolesTuple(rule!.roles)})`);
         }
         if (secured) {
           for (const m of scope.filter((x) => x.optional)) {

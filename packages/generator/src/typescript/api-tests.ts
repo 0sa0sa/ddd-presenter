@@ -4,7 +4,7 @@
  * match them, the validated data, the error mapping (status and domain error class) and that each mutation
  * invalidates exactly what it changes. They use the factories like an app does: `queries.<context>.<aggregate>`.
  */
-import { aggregateScope, effectiveRateLimit, evaluateOnValues, makePrincipal, otherRoles, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
+import { aggregateScope, effectiveRateLimit, evaluateOnValues, makePrincipal, otherRoles, principalAuthorize, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
 import { aggregateKey, contextKey, idKind, idLiteral, invalidationLabel, invalidations, readPath, servedUseCases, useCaseErrors, useCasePath, type IdKind } from "./api.ts";
 import { repoName } from "./application.ts";
 import { Code, TsImports, tsString } from "./code.ts";
@@ -582,7 +582,7 @@ function mutationTest(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR
 /** Whether the aggregate's allow_if holds for `everyone` on the sample (undefined: cannot tell, or no rule). */
 function readAllowed(L: TsLayout, ag: AggregateIR, sample: Record<string, unknown>): boolean | undefined {
   const sec = L.model.security;
-  const rule = ag.authorize?.allowIf !== undefined ? ag.authorize.typed?.allowIf : undefined;
+  const rule = principalAuthorize(ag.authorize)?.typed?.allowIf;
   if (!sec || !rule) return undefined;
   const v = evaluateOnValues(rule, sample, makePrincipal(sec, { roles: sec.roles, claims: {} }));
   return typeof v === "boolean" ? v : undefined;
@@ -657,15 +657,15 @@ function securityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): v
       c.line("expect(statuses).toEqual([401]);");
     }, ");");
   }
-  const withRoles = isProtected.find((u) => (u.authorize!.roles.length || u.authorize!.permissions?.length) && L.scopeOf(u) !== "cross_tenant");
+  const withRoles = isProtected.find((u) => (principalAuthorize(u.authorize)!.roles.length || principalAuthorize(u.authorize)!.permissions?.length) && L.scopeOf(u) !== "cross_tenant");
   if (withRoles) {
     const sc = withRoles.scenarios[0]!;
     imp.value(L.security, "NotAuthorized");
     imp.value(L.contextTesting, "expectRejects");
     imp.value("@tanstack/react-query", "MutationObserver");
-    const roles = otherRoles(sec, withRoles.authorize!);
+    const roles = otherRoles(sec, principalAuthorize(withRoles.authorize)!);
     sep();
-    const a = withRoles.authorize!;
+    const a = principalAuthorize(withRoles.authorize)!;
     const required = [...a.roles, ...(a.permissions ?? [])];
     const rolesOnly = !a.permissions?.length;
     c.doc(`A principal without ${required.join(" / ")} is refused by ${withRoles.name}: 403, and the client rejects with NotAuthorized.`);
@@ -859,7 +859,7 @@ function querySecurityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => voi
         c.line("expect(statuses).toEqual([401]);");
       }
     }, ");");
-    const auth = pq.query.authorize!;
+    const auth = principalAuthorize(pq.query.authorize)!;
     if ((auth.roles.length || auth.permissions?.length) && (sample || !required)) {
       const base = scenarioPrincipal(sec, pq.query, sample ?? { given: {} });
       const lacking = makePrincipal(sec, { id: base.id, roles: otherRoles(sec, auth), claims: base.claims, ...(base.tenant !== undefined ? { tenant: base.tenant } : {}) });

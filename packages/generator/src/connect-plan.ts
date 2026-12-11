@@ -7,6 +7,7 @@
 import {
   enumPrefix,
   planQuery,
+  principalAuthorize,
   procedurePath,
   protoPackage,
   queryRpc,
@@ -126,7 +127,7 @@ export function connectPlan(analysis: Analysis): ConnectPlan {
     const used = new Set<string>();
     for (const uc of ca.ir.useCases.filter(servedOverHttp)) {
       const request: CField[] = [];
-      if (uc.authorize?.crossTenant && model.security?.tenancy) request.push({ no: 1, name: "tenant_id", type: { t: "string" }, optional: false });
+      if (principalAuthorize(uc.authorize)?.crossTenant && model.security?.tenancy) request.push({ no: 1, name: "tenant_id", type: { t: "string" }, optional: false });
       for (const f of uc.input) request.push(field(ca, f.number ?? request.length + 1, f.name, ca.fieldTypes.get(uc.command)?.get(f.name), used));
       const ret = ca.useCases.get(uc.name)?.returnType;
       const inner = ret?.k === "optional" ? ret.inner : ret;
