@@ -106,7 +106,7 @@ export function setTarget(text: string, model: ModelIR, target: GenerationTarget
 }
 
 export function setHttpApi(text: string, model: ModelIR, on: boolean): OpResult {
-  if (on === !!model.generation.typescript.api) return fail("変更がありません");
+  if (on === !!model.generation.typescript?.api) return fail("変更がありません");
   if (on) return checkedEdit(text, [{ op: "set", path: ["generation", "typescript", "api"], value: { base_path: "/api", client: "tanstack-query" } }]);
   const ops: EditOp[] = [{ op: "remove", path: ["generation", "typescript", "api"] }];
   // `typescript: {}` left behind reads oddly: drop the empty map too.

@@ -140,7 +140,7 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
     const newText = applyLspEdits(SAMPLE, r.result.changes[URI]);
     expect(newText).not.toContain("InvitationAlreadyClosed");
     expect(newText.split("\n").length).toBe(SAMPLE.split("\n").length);
-    const bad = await client.request("textDocument/prepareRename", { textDocument: { uri: URI }, position: positionOf(SAMPLE, "expression: expires_at", 14) });
+    const bad = await client.request("textDocument/prepareRename", { textDocument: { uri: URI }, position: positionOf(SAMPLE, "name: search_invitations", 8) });
     expect(bad.error.message).toContain("型");
   });
 
@@ -175,6 +175,11 @@ describe.each(runs)("language server: %s", (_label, cmd) => {
       const labels = c.result.items.map((i: any) => i.label);
       expect(labels).toContain("EmailBlocked");
       expect(labels).toContain("publish");
+      // The names come from the symbol index: fields, enum values and commands too, with what hover shows.
+      expect(labels).toEqual(expect.arrayContaining(["expires_at", "pending", "IssueInvitation"]));
+      const blocked = c.result.items.find((i: any) => i.label === "EmailBlocked");
+      expect(blocked.detail).toBe("error EmailBlocked");
+      expect(blocked.documentation.value).toContain("email_blocked");
       const h = await client.request("textDocument/hover", { textDocument: { uri: flowUri }, position: pos });
       expect(h.result.contents.value).toContain("email_blocked");
       const d = await client.request("textDocument/definition", { textDocument: { uri: flowUri }, position: pos });

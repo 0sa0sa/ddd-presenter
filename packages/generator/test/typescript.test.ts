@@ -50,7 +50,7 @@ function asTypeScript(text: string, runner?: "bun"): string {
   return /^generation:\n/m.test(text) ? text.replace(/^generation:\n/m, `generation:\n${settings}`) : text.replace(/^contexts:/m, `generation:\n${settings}\ncontexts:`);
 }
 
-/** The TypeScript model with the HTTP API enabled (`generation.typescript.api`). */
+/** The TypeScript model with the HTTP API enabled (`generation.typescript?.api`). */
 function withApi(text: string, api = "{ base_path: /api }"): string {
   const ts = asTypeScript(text);
   if (/^ {4}api:/m.test(ts)) return ts;
@@ -59,10 +59,10 @@ function withApi(text: string, api = "{ base_path: /api }"): string {
   return ts.replace(/^ {2}target: typescript\n/m, `  target: typescript\n  typescript:\n    api: ${api}\n`);
 }
 
-/** `generation.typescript.api` with the Connect protocol (docs/09 §25). */
+/** `generation.typescript?.api` with the Connect protocol (docs/09 §25). */
 const CONNECT_API = "{ base_path: /api, connect: true }";
 
-/** The model without `generation.typescript.api` (the example enables it). */
+/** The model without `generation.typescript?.api` (the example enables it). */
 function withoutApi(text: string): string {
   return text.replace(/^ {4}api:.*\n/m, "");
 }
@@ -84,9 +84,11 @@ const gen = (text = MODEL) => generateTypeScript(analyze(text), text);
 
 describe("TypeScript target: selection", () => {
   test("generation.target defaults to python; typescript and the test runner are read from the model", () => {
-    expect(analyze(PY_MODEL).model.generation).toMatchObject({ target: "python", typescript: { testRunner: "vitest" } });
+    // A Python model has no TypeScript settings unless it writes them.
+    expect(analyze(PY_MODEL).model.generation).toMatchObject({ target: "python" });
+    expect(analyze(PY_MODEL).model.generation.typescript).toBeUndefined();
     expect(analyze(MODEL).model.generation).toMatchObject({ target: "typescript", typescript: { testRunner: "vitest" } });
-    expect(analyze(asTypeScript(MODEL, "bun")).model.generation.typescript.testRunner).toBe("bun");
+    expect(analyze(asTypeScript(MODEL, "bun")).model.generation.typescript?.testRunner).toBe("bun");
   });
 
   test("generate() follows the model's target unless overridden", () => {
@@ -98,10 +100,10 @@ describe("TypeScript target: selection", () => {
   });
 
   test("generation.typescript.api is opt-in: base path (default /api) and client are read and checked", () => {
-    expect(analyze(withoutApi(MODEL)).model.generation.typescript.api).toBeUndefined();
-    expect(analyze(MODEL).model.generation.typescript.api).toEqual({ basePath: "/api", client: "tanstack-query", connect: true });
-    expect(analyze(withApi(withoutApi(MODEL), "{}")).model.generation.typescript.api).toEqual({ basePath: "/api", client: "tanstack-query" });
-    expect(analyze(withApi(withoutApi(MODEL), '{ base_path: "" }')).model.generation.typescript.api?.basePath).toBe("");
+    expect(analyze(withoutApi(MODEL)).model.generation.typescript?.api).toBeUndefined();
+    expect(analyze(MODEL).model.generation.typescript?.api).toEqual({ basePath: "/api", client: "tanstack-query", connect: true });
+    expect(analyze(withApi(withoutApi(MODEL), "{}")).model.generation.typescript?.api).toEqual({ basePath: "/api", client: "tanstack-query" });
+    expect(analyze(withApi(withoutApi(MODEL), '{ base_path: "" }')).model.generation.typescript?.api?.basePath).toBe("");
     const bad = validateModelText(withApi(withoutApi(MODEL), "{ base_path: api/, client: swr, cache: true }"));
     expect(bad.diagnostics.filter((d) => d.severity === "error").map((d) => `${d.code} ${d.path.join(".")}`).sort()).toEqual([
       "invalid-value generation.typescript.api.base_path",

@@ -2,7 +2,7 @@
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, AggregateScenarioIR, KnownPrincipalIR, ParameterIR, ScenarioThenIR, UseCaseIR, UseCaseScenarioIR } from "./ir.ts";
 import { principalAuthorize, TENANT_FIELD } from "./ir.ts";
-import { claimType, requiresPrincipal } from "./security.ts";
+import { roleNames, tenantIdType, claimType, requiresPrincipal } from "./security.ts";
 import { closest, resolveType, T, typeToString, type Type } from "./types.ts";
 import type { ContextValidator } from "./validate.ts";
 
@@ -37,7 +37,7 @@ export function checkGivenPrincipal(cv: ContextValidator, p: KnownPrincipalIR, e
   if (!sec.tenancy && (p.tenant !== undefined || p.platformRoles !== undefined)) {
     cv.bag.error("tenancy-not-declared", "given.principal.tenant and platform_roles need security.tenancy", p.path, { element: el });
   }
-  if (sec.tenancy && p.tenant !== undefined && p.tenant !== null) checkValue(cv, p.tenant, sec.tenancy.type === "UUID" ? T.UUID : T.String, [...p.path, "tenant"], el);
+  if (sec.tenancy && p.tenant !== undefined && p.tenant !== null) checkValue(cv, p.tenant, tenantIdType(sec) === "UUID" ? T.UUID : T.String, [...p.path, "tenant"], el);
   const platformNames = sec.platformRoles.map((d) => d.name);
   (p.platformRoles ?? []).forEach((r, i) => {
     if (platformNames.includes(r)) return;
@@ -45,9 +45,9 @@ export function checkGivenPrincipal(cv: ContextValidator, p: KnownPrincipalIR, e
     cv.bag.error("unknown-role", `Unknown platform role "${r}"`, [...p.path, "platform_roles", i], { element: el, hint: s ? `Did you mean "${s}"?` : `Declared platform roles: ${platformNames.join(", ") || "none"}` });
   });
   p.roles.forEach((r, i) => {
-    if (!sec.roles.includes(r)) {
-      const s = closest(r, sec.roles);
-      cv.bag.error("unknown-role", `Unknown role "${r}"`, [...p.path, "roles", i], { element: el, hint: s ? `Did you mean "${s}"?` : `Declared roles: ${sec.roles.join(", ")}` });
+    if (!roleNames(sec).includes(r)) {
+      const s = closest(r, roleNames(sec));
+      cv.bag.error("unknown-role", `Unknown role "${r}"`, [...p.path, "roles", i], { element: el, hint: s ? `Did you mean "${s}"?` : `Declared roles: ${roleNames(sec).join(", ")}` });
     }
   });
   for (const [k, v] of Object.entries(p.claims)) {
@@ -247,7 +247,7 @@ export function checkUseCaseScenario(cv: ContextValidator, uc: UseCaseIR, sc: Us
   const inputFields = cv.fieldTypes.get(uc.command) ?? new Map<string, Type>();
   // A cross_tenant use case also takes the target tenant (the implicit tenant_id input).
   const tenancy = cv.security?.tenancy;
-  const withTenant = principalAuthorize(uc.authorize)?.crossTenant && tenancy ? new Map([...inputFields, [TENANT_FIELD, tenancy.type === "UUID" ? T.UUID : T.String]]) : inputFields;
+  const withTenant = principalAuthorize(uc.authorize)?.crossTenant && tenancy ? new Map([...inputFields, [TENANT_FIELD, tenantIdType(cv.security!) === "UUID" ? T.UUID : T.String]]) : inputFields;
   checkRecord(cv, sc.when.input, withTenant, sc.when.path, el, uc.command, true);
   const then = sc.then;
   checkThenCommon(cv, then, el, !!cv.security && requiresPrincipal(uc));

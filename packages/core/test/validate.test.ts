@@ -147,6 +147,15 @@ describe("types and names", () => {
   test("VER-19: check_on cannot be empty", () => {
     const text = model("        invariants:\n          - { name: has_total, expression: total >= 0, error: Invalid, check_on: [] }");
     expect(codes(text)).toEqual(["invalid-value"]);
+    // CORE-18: the IR never holds an empty check_on; the invariant keeps the default timings.
+    expect(validateModelText(text).model!.contexts[0]!.aggregates[0]!.invariants[0]!.checkOn).toEqual(["construct", "transition"]);
+  });
+
+  test("CORE-18: generation.typescript is there for the TypeScript target, or when a Python model writes it", () => {
+    const gen = (g: string) => validateModelText(model().replace("project: demo\n", `project: demo\ngeneration: ${g}\n`)).model!.generation;
+    expect(gen("{}").typescript).toBeUndefined();
+    expect(gen("{ target: typescript }").typescript).toEqual({ testRunner: "vitest" });
+    expect(gen("{ typescript: { test_runner: bun } }")).toMatchObject({ target: "python", typescript: { testRunner: "bun" } });
   });
 
   test("constraints must fit the field type", () => {

@@ -10,6 +10,7 @@ import {
   definitionAt,
   describeSymbol,
   hover,
+  indexModel,
   indexSource,
   isModelSource,
   MANIFEST_FILE,
@@ -18,7 +19,6 @@ import {
   renameSymbol,
   sourceKind,
   splitKeywords,
-  splitSymbols,
   symbolAt,
   validateModelFiles,
   validateModelText,
@@ -29,8 +29,8 @@ import {
   type Indexed,
   type ModelSource,
   type SourceRange,
-  type SplitSymbol,
-  type SplitSymbolKind,
+  type SymbolDecl,
+  type SymbolKind,
 } from "@ddd/core";
 import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -130,8 +130,16 @@ function projectRoot(uri: string): string | undefined {
 interface Project {
   /** Relative path → text (open documents win over the disk). */
   files: Record<string, string>;
-  symbols: SplitSymbol[];
+  /** The declarations completion offers, from the symbol index (hover, definition and rename read it too). */
+  symbols: Completable[];
   published: Set<string>;
+}
+
+/** A declaration, with the file it is written in and what hovering it shows. */
+interface Completable {
+  decl: SymbolDecl;
+  file?: string;
+  documentation?: string;
 }
 const projects = new Map<string, Project>();
 
@@ -171,14 +179,18 @@ function readSources(root: string): Record<string, string> {
  * The declarations to offer. The parser keeps what it read around a syntax error; a declaration it lost (the one
  * being typed) keeps its previous entry, so completion, hover and definition still know its name.
  */
-function currentSymbols(result: ReturnType<typeof validateModelFiles>, prev: SplitSymbol[]): SplitSymbol[] {
-  if (!result.model) return prev;
+function currentSymbols(result: ReturnType<typeof validateModelFiles>, prev: Completable[]): Completable[] {
+  if (!result.model || !result.parsed.data) return prev;
   const broken = new Set(result.diagnostics.filter((d) => d.code === "syntax" || d.code === "yaml-syntax").map((d) => d.file));
-  const fresh = splitSymbols(result.model, result.parsed.locate);
+  const ix = { model: result.model, analysis: result.analysis };
+  const fresh = [...indexModel(result.model, result.parsed.data).decls.values()].map((decl) => ({
+    decl,
+    file: result.parsed.locate(decl.path)?.file,
+    documentation: describeSymbol(ix, decl),
+  }));
   if (!broken.size) return fresh;
-  const id = (s: SplitSymbol) => `${s.context}\u0000${s.kind}\u0000${s.name}`;
-  const known = new Set(fresh.map(id));
-  return [...fresh, ...prev.filter((s) => broken.has(s.loc?.file) && !known.has(id(s)))];
+  const known = new Set(fresh.map((s) => s.decl.id));
+  return [...fresh, ...prev.filter((s) => broken.has(s.file) && !known.has(s.decl.id))];
 }
 
 function publishProject(root: string): void {
@@ -225,7 +237,7 @@ documents.onDidClose((e) => {
   else void connection.sendDiagnostics({ uri: e.document.uri, diagnostics: [] });
 });
 
-const SYMBOL_KIND: Record<SplitSymbolKind, CompletionItemKind> = {
+const SYMBOL_KIND: Record<SymbolKind, CompletionItemKind> = {
   context: CompletionItemKind.Module,
   error: CompletionItemKind.Class,
   enum: CompletionItemKind.Enum,
@@ -240,6 +252,7 @@ const SYMBOL_KIND: Record<SplitSymbolKind, CompletionItemKind> = {
   event: CompletionItemKind.Event,
   extension: CompletionItemKind.Function,
   useCase: CompletionItemKind.Function,
+  command: CompletionItemKind.Struct,
   query: CompletionItemKind.Function,
   policy: CompletionItemKind.Function,
 };
@@ -262,11 +275,12 @@ connection.onCompletion((params) => {
     const seen = new Set<string>();
     const items = [
       ...splitKeywords(split.kind!).map((k) => ({ label: k, kind: CompletionItemKind.Keyword, sortText: `2${k}` })),
-      ...(split.project?.symbols ?? []).flatMap((s) => {
-        const id = `${s.kind}:${s.name}`;
+      ...(split.project?.symbols ?? []).flatMap(({ decl, documentation }) => {
+        const id = `${decl.kind}:${decl.name}`;
         if (seen.has(id)) return [];
         seen.add(id);
-        return [{ label: s.name, kind: SYMBOL_KIND[s.kind], detail: s.detail, documentation: s.description, sortText: `1${s.name}` }];
+        const detail = `${decl.kind} ${decl.owner ? `${decl.owner}.` : ""}${decl.name}`;
+        return [{ label: decl.name, kind: SYMBOL_KIND[decl.kind], detail, ...(documentation ? { documentation: { kind: MarkupKind.Markdown, value: documentation } } : {}), sortText: `1${decl.name}` }];
       }),
     ];
     return { isIncomplete: false, items: items.map((i) => ({ ...i, textEdit: { range, newText: i.label }, filterText: i.label })) };

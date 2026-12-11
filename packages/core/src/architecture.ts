@@ -10,6 +10,7 @@
  * The conditions mirror the generators exactly (a generator test keeps them in step). Pure, no Node APIs: the Web
  * bundle uses it. Design and sources: docs/09 §23; contract of ARCHITECTURE.md: docs/05.
  */
+import { typescriptSettings } from "./ir.ts";
 import type { Path } from "./diagnostics.ts";
 import { type ApiSettings, type AuthorizeIR, type ContextIR, type GenerationTarget, type ModelIR, principalAuthorize, type RateLimitIR, type StepIR, type UseCaseIR } from "./ir.ts";
 import { parseEventRef, pascal, type Analysis } from "./validate.ts";
@@ -118,7 +119,7 @@ export interface GenerationFeatures {
 
 /** The one place that decides what a run generates: both generators, the architecture and the flows read this. */
 export function generationFeatures(model: ModelIR, target: GenerationTarget = model.generation.target): GenerationFeatures {
-  const httpApi = target === "typescript" ? model.generation.typescript.api : undefined;
+  const httpApi = target === "typescript" ? typescriptSettings(model.generation).api : undefined;
   const python = model.generation.python;
   const pythonConnect = target === "python" && python?.connect ? { basePath: python.basePath } : undefined;
   const bearer = model.security?.authentication?.scheme === "bearer_jwt";
@@ -401,11 +402,11 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
       label: t("Security", "セキュリティ"),
       technology: target === "typescript" ? "TypeScript, zod" + (jwt ? ", jose" : "") : "Python" + (jwt ? ", PyJWT" : ""),
       description: t(
-        `Principal, roles${sec.roleDefs ? " and permissions" : ""}, authorization checks, rate limiting${tenancy ? ", tenant context" : ""}${jwt ? ", bearer JWT authenticator" : ""}.`,
-        `プリンシパル・ロール${sec.roleDefs ? "・権限" : ""}・認可チェック・レート制限${tenancy ? "・テナント" : ""}${jwt ? "・Bearer JWT の認証器" : ""}`,
+        `Principal, roles${sec.rolesForm === "map" ? " and permissions" : ""}, authorization checks, rate limiting${tenancy ? ", tenant context" : ""}${jwt ? ", bearer JWT authenticator" : ""}.`,
+        `プリンシパル・ロール${sec.rolesForm === "map" ? "・権限" : ""}・認可チェック・レート制限${tenancy ? "・テナント" : ""}${jwt ? "・Bearer JWT の認証器" : ""}`,
       ),
       path: sec.path,
-      badges: [jwt && "JWT", sec.roleDefs ? "RBAC" : "roles", tenancy && `tenant: ${tenancy.claim}`, defaultRate && rateBadge(defaultRate), sec.platformRoles.length > 0 && "platform roles"],
+      badges: [jwt && "JWT", sec.rolesForm === "map" ? "RBAC" : "roles", tenancy && `tenant: ${tenancy.claim}`, defaultRate && rateBadge(defaultRate), sec.platformRoles.length > 0 && "platform roles"],
       code: [{ area: "security" }],
     });
   }

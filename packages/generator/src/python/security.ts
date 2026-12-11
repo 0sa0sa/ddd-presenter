@@ -5,6 +5,8 @@
  * (scheme bearer_jwt) and each context's read access.
  */
 import {
+  roleNames,
+  tenantIdType,
   aggregateScope,
   allPermissions,
   claimType,
@@ -80,8 +82,8 @@ export function securityFiles(model: ModelIR, served: { useCases: UseCaseIR[]; a
     return [...securityTail(model, served, c, imp, mod)];
   }
   c.line().line();
-  c.line(`Role = Literal[${sec.roles.map(pyString).join(", ")}]`);
-  c.line(`ROLES: Final[tuple[Role, ...]] = ${rolesTuple(sec.roles)}`);
+  c.line(`Role = Literal[${roleNames(sec).map(pyString).join(", ")}]`);
+  c.line(`ROLES: Final[tuple[Role, ...]] = ${rolesTuple(roleNames(sec))}`);
   c.line().line();
   c.line("class Principal(DomainModel):");
   c.indent(() => {
@@ -319,8 +321,8 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
     }
   };
   c.line().line();
-  literal("Role", sec.roles);
-  tupleLine("ROLES: Final[tuple[Role, ...]]", sec.roles);
+  literal("Role", roleNames(sec));
+  tupleLine("ROLES: Final[tuple[Role, ...]]", roleNames(sec));
   if (platform.length) {
     c.line();
     literal("PlatformRole", platform);
@@ -341,9 +343,9 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
   }
   if (tenancy) {
     imp.from("typing", "NewType");
-    if (tenancy.type === "UUID") imp.from("uuid", "UUID");
+    if (tenantIdType(sec) === "UUID") imp.from("uuid", "UUID");
     c.line().line();
-    c.line(`TenantId = NewType("TenantId", ${tenancy.type === "UUID" ? "UUID" : "str"})`);
+    c.line(`TenantId = NewType("TenantId", ${tenantIdType(sec) === "UUID" ? "UUID" : "str"})`);
     c.line(`"""A tenant id: the caller's active tenant comes from claim \`${tenancy.claim}\` of the verified token."""`);
     c.line().line();
     c.line("class TenantContext(DomainModel):");

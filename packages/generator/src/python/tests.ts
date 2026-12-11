@@ -1,4 +1,5 @@
 import {
+  tenantIdType,
   claimType,
   DEFAULT_TENANT_IDS,
   deriveViolations,
@@ -339,14 +340,14 @@ function tenantRepository(L: Layout, c: Code, name: string, identity: string, id
 
 /** The tenant generated tests run in, another one, and a typed literal of a tenant id. */
 export function defaultTenantPy(L: Layout): string {
-  return DEFAULT_TENANT_IDS[L.model.security!.tenancy!.type];
+  return DEFAULT_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 export function otherTenantPy(L: Layout): string {
-  return OTHER_TENANT_IDS[L.model.security!.tenancy!.type];
+  return OTHER_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 export function tenantPy(L: Layout, imp: Imports, tenant: string): string {
   imp.from(L.securityModule, "TenantId");
-  if (L.model.security!.tenancy!.type === "UUID") {
+  if (tenantIdType(L.model.security!) === "UUID") {
     imp.from("uuid", "UUID");
     return `TenantId(UUID(${pyString(tenant)}))`;
   }

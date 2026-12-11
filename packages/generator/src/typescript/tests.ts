@@ -1,4 +1,6 @@
 import {
+  typescriptSettings,
+  tenantIdType,
   DEFAULT_TENANT_IDS,
   deriveViolations,
   derivedTestName,
@@ -100,7 +102,7 @@ export function testingFile(L: TsLayout): TsFile {
 // ---------------------------------------------------------------------------
 
 function runner(L: TsLayout): string {
-  return L.model.generation.typescript.testRunner === "bun" ? "bun:test" : "vitest";
+  return typescriptSettings(L.model.generation).testRunner === "bun" ? "bun:test" : "vitest";
 }
 
 /** Test file: the runner's `describe` / `test` / `expect` are imported only when used. */
@@ -195,12 +197,12 @@ export function withTenant(fields: string, tenant: string): string {
 
 /** The tenant generated tests run in (given aggregates are seeded into it). */
 export function defaultTenant(L: TsLayout): string {
-  return DEFAULT_TENANT_IDS[L.model.security!.tenancy!.type];
+  return DEFAULT_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 
 /** Another tenant (cross-tenant isolation tests). */
 export function otherTenant(L: TsLayout): string {
-  return OTHER_TENANT_IDS[L.model.security!.tenancy!.type];
+  return OTHER_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 
 /** `tenantId("…")`: a typed tenant id literal. */

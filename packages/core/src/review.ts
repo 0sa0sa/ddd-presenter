@@ -16,7 +16,7 @@ import { formatPath } from "./diagnostics.ts";
 import { toSnake } from "./names.ts";
 import type { AggregateIR, AuthorizeIR, ContextIR, EntityIR, FieldIR, ModelIR, PrincipalAuthorizeIR, SecurityIR, UseCaseIR } from "./ir.ts";
 import type { QueryIR } from "./ir.ts";
-import { aggregateScope, isTenantScoped, leadingLoads, makePrincipal, roleIncludes, rolePermissions, satisfies, useCaseScope, type AccessScope } from "./security.ts";
+import { roleNames, aggregateScope, isTenantScoped, leadingLoads, makePrincipal, roleIncludes, rolePermissions, satisfies, useCaseScope, type AccessScope } from "./security.ts";
 import { conditionText, describeCondition, plainName, words, type Names } from "./conditions.ts";
 import { flowDiagrams, flowReviewTargets } from "./flows.ts";
 import { stateMachines, type StateMachine } from "./statemachine.ts";
@@ -242,7 +242,7 @@ interface RoleRef {
 }
 
 function rolesOf(security: SecurityIR): RoleRef[] {
-  return [...security.roles.map((name) => ({ name, kind: "tenant" as const })), ...security.platformRoles.map((r) => ({ name: r.name, kind: "platform" as const }))];
+  return [...roleNames(security).map((name) => ({ name, kind: "tenant" as const })), ...security.platformRoles.map((r) => ({ name: r.name, kind: "platform" as const }))];
 }
 
 function accessQuestions(model: ModelIR, ca: ContextAnalysis, add: Add): void {
@@ -325,7 +325,7 @@ function accessQuestions(model: ModelIR, ca: ContextAnalysis, add: Add): void {
 }
 
 function roleHierarchyQuestions(security: SecurityIR, add: Add): void {
-  for (const r of security.roleDefs ?? []) {
+  for (const r of security.rolesForm === "map" ? security.tenantRoles : []) {
     for (const parent of r.inherits) {
       add({
         id: `access:inherits:${r.name}.${parent}`,

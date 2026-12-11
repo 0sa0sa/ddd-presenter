@@ -3,7 +3,7 @@
  * `generated/security.ts` module (roles, the Principal schema, NotAuthorized / Unauthenticated, the authorization
  * helpers every protected use case calls first) and each context's read access (`application/read-access.ts`).
  */
-import { aggregateScope, allPermissions, claimType, principalAuthorize, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
+import { roleNames, tenantIdType, aggregateScope, allPermissions, claimType, principalAuthorize, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
 import { requirementLiteral } from "./application.ts";
 
 
@@ -49,7 +49,7 @@ export function securityFile(model: ModelIR, P: TsPaths): TsFile {
   const c = new Code();
   c.line();
   c.doc(tenancy ? "Roles declared in the model (`security.roles`). A role holds only in the caller's active tenant." : "Roles declared in the model (`security.roles`).");
-  c.line(`export const ROLES = [${sec.roles.map(tsString).join(", ")}] as const;`);
+  c.line(`export const ROLES = [${roleNames(sec).map(tsString).join(", ")}] as const;`);
   c.line("export const RoleSchema = z.enum(ROLES);");
   c.line("export type Role = z.output<typeof RoleSchema>;");
   if (rbac) rbacDeclarations(c, sec, imp, P);
@@ -253,7 +253,7 @@ function rbacDeclarations(c: Code, sec: NonNullable<ModelIR["security"]>, imp: T
   if (tenancy) {
     c.line();
     c.doc(`The id of a tenant (\`security.tenancy\`): the caller's active tenant comes from claim \`${tenancy.claim}\` of the verified token only.`);
-    if (tenancy.type === "UUID") {
+    if (tenantIdType(sec) === "UUID") {
       imp.value(P.runtime, "uuidSchema");
       c.line('export const TenantIdSchema = uuidSchema.brand<"TenantId">();');
     } else {

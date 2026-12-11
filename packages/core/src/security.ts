@@ -45,6 +45,22 @@ export function claimType(src: string): Type | undefined {
   return undefined;
 }
 
+/**
+ * The type of the tenant id: `tenancy.type`, else the type of a principal claim read from the same JWT claim, else
+ * String.
+ */
+export function tenantIdType(security: SecurityIR): "String" | "UUID" {
+  const t = security.tenancy;
+  if (!t) return "String";
+  if (t.declaredType) return t.declaredType;
+  return security.principal.claims.find((c) => (c.claim ?? c.name) === t.claim)?.type === "UUID" ? "UUID" : "String";
+}
+
+/** The names of the declared (tenant) roles. */
+export function roleNames(security: SecurityIR): string[] {
+  return security.tenantRoles.map((d) => d.name);
+}
+
 /** `principal.id`, `principal.roles` and the declared claims with their types, as rules see them. */
 export function principalMembers(security: SecurityIR): Map<string, Type> {
   const m = new Map<string, Type>([
@@ -52,7 +68,7 @@ export function principalMembers(security: SecurityIR): Map<string, Type> {
     ["roles", { k: "list", item: T.String }],
   ]);
   if (security.tenancy) {
-    m.set("tenant_id", { k: "optional", inner: security.tenancy.type === "UUID" ? T.UUID : T.String });
+    m.set("tenant_id", { k: "optional", inner: tenantIdType(security) === "UUID" ? T.UUID : T.String });
     m.set("platform_roles", { k: "list", item: T.String });
   }
   for (const c of security.principal.claims) {
@@ -63,9 +79,9 @@ export function principalMembers(security: SecurityIR): Map<string, Type> {
 }
 
 export function principalEnv(security: SecurityIR): PrincipalEnv {
-  const env: PrincipalEnv = { members: principalMembers(security), roles: security.roles };
-  if (security.platformRoles.length) env.roles = [...security.roles, ...security.platformRoles.map((d) => d.name)];
-  if (security.roleDefs || security.platformRoles.length) env.permissions = allPermissions(security);
+  const env: PrincipalEnv = { members: principalMembers(security), roles: roleNames(security) };
+  if (security.platformRoles.length) env.roles = [...roleNames(security), ...security.platformRoles.map((d) => d.name)];
+  if (security.rolesForm === "map" || security.platformRoles.length) env.permissions = allPermissions(security);
   return env;
 }
 
@@ -160,7 +176,7 @@ export function scenarioPrincipal(security: SecurityIR, owner: { authorize?: Aut
 export function defaultRoles(security: SecurityIR, owner: AuthorizeIR | undefined): { roles: string[]; platformRoles: string[] } {
   const authorize = principalAuthorize(owner);
   const listed = authorize?.roles ?? [];
-  const roles = listed.filter((r) => security.roles.includes(r));
+  const roles = listed.filter((r) => roleNames(security).includes(r));
   const platformRoles = listed.filter((r) => security.platformRoles.some((p) => p.name === r));
   const platformOnly = !!authorize?.crossTenant;
   for (const p of authorize?.permissions ?? []) {
@@ -192,7 +208,7 @@ export function makePrincipal(
   const id = base.id === undefined || base.id === null ? DEFAULT_PRINCIPAL_IDS[security.principal.idType] : String(base.id);
   const p: ResolvedPrincipal = { anonymous: false, id, roles: [...base.roles], claims };
   if (security.tenancy) {
-    p.tenant = base.tenant === undefined ? DEFAULT_TENANT_IDS[security.tenancy.type] : base.tenant === null ? null : String(base.tenant);
+    p.tenant = base.tenant === undefined ? DEFAULT_TENANT_IDS[tenantIdType(security)] : base.tenant === null ? null : String(base.tenant);
     p.platformRoles = [...(base.platformRoles ?? [])];
   }
   return p;
@@ -203,10 +219,10 @@ export function makePrincipal(
  * that neither include a listed role (by inheritance) nor grant a listed permission.
  */
 export function otherRoles(security: SecurityIR, authorize: Pick<PrincipalAuthorizeIR, "roles" | "permissions">): string[] {
-  if (!security.roleDefs) return security.roles.filter((r) => !authorize.roles.includes(r));
+  if (security.rolesForm !== "map") return roleNames(security).filter((r) => !authorize.roles.includes(r));
   const includes = roleIncludes(security, "tenant");
   const perms = rolePermissions(security, "tenant");
-  return security.roles.filter((r) => !(includes.get(r) ?? []).some((x) => authorize.roles.includes(x)) && !(perms.get(r) ?? []).some((p) => (authorize.permissions ?? []).includes(p)));
+  return roleNames(security).filter((r) => !(includes.get(r) ?? []).some((x) => authorize.roles.includes(x)) && !(perms.get(r) ?? []).some((p) => (authorize.permissions ?? []).includes(p)));
 }
 
 // ---------------------------------------------------------------------------
@@ -215,11 +231,11 @@ export function otherRoles(security: SecurityIR, authorize: Pick<PrincipalAuthor
 
 /** Whether roles are declared in the map form (permissions, inheritance): the generated code checks permissions. */
 export function usesPermissions(security: SecurityIR | undefined): boolean {
-  return !!security?.roleDefs;
+  return security?.rolesForm === "map";
 }
 
 function defsOf(security: SecurityIR, kind: "tenant" | "platform"): RoleDefIR[] {
-  return kind === "platform" ? security.platformRoles : (security.roleDefs ?? security.roles.map((name) => ({ name, inherits: [], permissions: [], path: security.path })));
+  return kind === "platform" ? security.platformRoles : security.tenantRoles;
 }
 
 /**
@@ -275,7 +291,7 @@ export function satisfies(security: SecurityIR, authorize: AuthorizeIR, p: Resol
 
 /** Every permission some role (tenant or platform) grants, sorted: the permissions authorize may name. */
 export function allPermissions(security: SecurityIR): string[] {
-  return [...new Set([...(security.roleDefs ?? []), ...security.platformRoles].flatMap((d) => d.permissions))].sort();
+  return [...new Set([...(security.rolesForm === "map" ? security.tenantRoles : []), ...security.platformRoles].flatMap((d) => d.permissions))].sort();
 }
 
 /** Permissions granted by some role of one kind. */
@@ -363,11 +379,11 @@ export function checkSecurityBlock(bag: DiagnosticBag, model: ModelIR): void {
     return;
   }
   const el = "Security";
-  if (sec.roles.length === 0) {
+  if (roleNames(sec).length === 0) {
     bag.error("missing-roles", "security.roles must declare at least one role", [...sec.path, "roles"], { element: el, hint: "e.g. roles: [admin, staff]" });
   }
   const seen = new Set<string>();
-  sec.roles.forEach((r, i) => {
+  roleNames(sec).forEach((r, i) => {
     if (!SNAKE.test(r)) bag.error("invalid-name", `Role "${r}" must be snake_case`, [...sec.path, "roles", i], { element: el });
     if (seen.has(r)) bag.error("duplicate-name", `Duplicate role "${r}"`, [...sec.path, "roles", i], { element: el });
     seen.add(r);
@@ -437,7 +453,7 @@ export function checkSecurityBlock(bag: DiagnosticBag, model: ModelIR): void {
  */
 function checkRoleDefs(bag: DiagnosticBag, sec: SecurityIR): void {
   const el = "Security";
-  const tenantNames = new Set(sec.roles);
+  const tenantNames = new Set(roleNames(sec));
   const platformNames = new Set(sec.platformRoles.map((d) => d.name));
   if (sec.platformRoles.length && !sec.tenancy) {
     bag.error("tenancy-not-declared", "platform_roles are cross-tenant roles and need security.tenancy", [...sec.path, "platform_roles"], { element: el, hint: "Declare security.tenancy, or declare these roles under roles" });
@@ -451,7 +467,7 @@ function checkRoleDefs(bag: DiagnosticBag, sec: SecurityIR): void {
     if (seenPlatform.has(d.name)) bag.error("duplicate-name", `Duplicate platform role "${d.name}"`, d.path, { element: el });
     seenPlatform.add(d.name);
   }
-  for (const [kind, defs] of [["tenant", sec.roleDefs ?? []], ["platform", sec.platformRoles]] as const) {
+  for (const [kind, defs] of [["tenant", (sec.rolesForm === "map" ? sec.tenantRoles : [])], ["platform", sec.platformRoles]] as const) {
     const own = kind === "tenant" ? tenantNames : platformNames;
     const other = kind === "tenant" ? platformNames : tenantNames;
     for (const d of defs) {
@@ -514,8 +530,8 @@ function checkTenancyClaims(bag: DiagnosticBag, sec: SecurityIR): void {
     bag.error("invalid-value", `platform_roles_claim "${t.platformRolesClaim}" must differ from the roles claim and sub`, [...t.path, "platform_roles_claim"], { element: el, hint: "Platform roles come from their own claim so a tenant's roles never grant them" });
   }
   const fromClaim = sec.principal.claims.find((c) => (c.claim ?? c.name) === t.claim);
-  if (fromClaim && fromClaim.type !== t.type && (fromClaim.type === "UUID" || fromClaim.type === "String")) {
-    bag.error("type-mismatch", `tenancy.type ${t.type} differs from the type ${fromClaim.type} of claim ${fromClaim.name}, which reads the same JWT claim`, [...t.path, "type"], { element: el });
+  if (fromClaim && t.declaredType && fromClaim.type !== t.declaredType && (fromClaim.type === "UUID" || fromClaim.type === "String")) {
+    bag.error("type-mismatch", `tenancy.type ${t.declaredType} differs from the type ${fromClaim.type} of claim ${fromClaim.name}, which reads the same JWT claim`, [...t.path, "type"], { element: el });
   }
 }
 
@@ -564,14 +580,14 @@ export function checkRoles(bag: DiagnosticBag, security: SecurityIR, authorize: 
   const platform = security.platformRoles.map((d) => d.name);
   const listed = principalAuthorize(authorize);
   (listed?.roles ?? []).forEach((r, i) => {
-    if (security.roles.includes(r) || platform.includes(r)) return;
-    const s = closest(r, [...security.roles, ...platform]);
-    bag.error("unknown-role", `Unknown role "${r}"`, [...authorize.path, "roles", i], { element, hint: s ? `Did you mean "${s}"?` : `Declared roles: ${[...security.roles, ...platform].join(", ")}` });
+    if (roleNames(security).includes(r) || platform.includes(r)) return;
+    const s = closest(r, [...roleNames(security), ...platform]);
+    bag.error("unknown-role", `Unknown role "${r}"`, [...authorize.path, "roles", i], { element, hint: s ? `Did you mean "${s}"?` : `Declared roles: ${[...roleNames(security), ...platform].join(", ")}` });
   });
   const known = allPermissions(security);
   (listed?.permissions ?? []).forEach((p, i) => {
     const path = [...authorize.path, "permissions", i];
-    if (!security.roleDefs && !security.platformRoles.length) {
+    if (security.rolesForm !== "map" && !security.platformRoles.length) {
       bag.error("unknown-permission", `Permission "${p}" is not granted by any role: roles are declared as a list`, path, {
         element,
         hint: "Declare roles in the map form with permissions, e.g. roles: { staff: { permissions: [invitation.issue] } }",
@@ -614,7 +630,7 @@ export function checkRoles(bag: DiagnosticBag, security: SecurityIR, authorize: 
   }
   authorize.roles.forEach((r, i) => {
     const path = [...authorize.path, "roles", i];
-    if (platformOnly && security.roles.includes(r)) {
+    if (platformOnly && roleNames(security).includes(r)) {
       bag.error(scope === "cross_tenant" ? "tenant-role-across-tenants" : "global-write-needs-platform-role", scope === "cross_tenant" ? `Role "${r}" holds only in its tenant; a cross_tenant use case is limited to platform roles` : `Role "${r}" holds only in its tenant and cannot change shared (global) data`, path, {
         element,
         hint: "Name platform roles (security.platform_roles)",

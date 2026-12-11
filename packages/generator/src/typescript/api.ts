@@ -3,7 +3,7 @@
  * server handler, a typed client and TanStack Query (v5) query factories (keys + queryOptions) and mutationOptions. Design notes and the
  * TkDodo rules the client follows: docs/09 §18; contract: docs/05 §8.
  */
-import { aggregateScope, type AccessScope, servedOverHttp, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
+import { typescriptSettings, aggregateScope, type AccessScope, servedOverHttp, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
 import { useCaseClass } from "./application.ts";
 import { assemble, Code, header, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
@@ -564,7 +564,7 @@ export function queriesFile(L: TsLayout): TsFile {
   const c = new Code();
   const key = contextKey(L);
   const scope = kebab(L.ca.ir.name);
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const aggregates = L.ca.ir.aggregates;
   for (const ag of aggregates) {
     c.line();

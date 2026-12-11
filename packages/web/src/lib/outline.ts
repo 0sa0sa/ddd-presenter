@@ -2,7 +2,7 @@
  * Pure derivations from the model IR for the Web views (tree, diagram, scenarios).
  * Kept framework-free so they are unit-tested with `bun test`.
  */
-import { formatPath, type Analysis, type Diagnostic, type ModelIR, type Path, type ScenarioThenIR, type StepIR } from "@ddd/core";
+import { formatPath, useCaseFlowText, type Analysis, type Diagnostic, type ModelIR, type Path, type ScenarioThenIR, type StepIR, type UseCaseIR } from "@ddd/core";
 
 export type Kind =
   | "context"
@@ -216,7 +216,7 @@ export function buildGraph(model: ModelIR, analysis: Analysis | undefined, posit
     rows.valueObject = rows.aggregate + 0.4; // stack value objects under the aggregates they belong with
     for (const v of ctx.valueObjects) add("valueObject", "valueObject", v.name, v.fields.map((f) => `${f.name}: ${f.type}`));
     for (const u of ctx.useCases) {
-      add("useCase", "useCase", u.name, describeSteps(u.steps));
+      add("useCase", "useCase", u.name, flowSteps(u));
       const touched = new Map<string, Set<string>>();
       walkSteps(u.steps, (s, vars) => {
         if (s.kind === "load" || s.kind === "create") {
@@ -249,46 +249,9 @@ function walkSteps(steps: StepIR[], fn: (s: StepIR, vars: Map<string, string>) =
   }
 }
 
-/** One readable line per step, numbered in execution order (steps are a real sequence). */
-export function describeSteps(steps: StepIR[], depth = 0, counter = { n: 0 }): string[] {
-  const pad = "  ".repeat(depth);
-  const out: string[] = [];
-  for (const s of steps) {
-    const n = ++counter.n;
-    const args = (a: Record<string, string>) => Object.entries(a).map(([k, v]) => `${k}: ${v}`).join(", ");
-    switch (s.kind) {
-      case "load":
-        out.push(`${pad}${n}. ${s.as} = load ${s.aggregate} by ${s.by}`);
-        break;
-      case "create":
-        out.push(`${pad}${n}. ${s.as} = ${s.aggregate}.${s.factory}(${args(s.args)})`);
-        break;
-      case "invoke":
-        out.push(`${pad}${n}. ${s.target}.${s.operation}(${args(s.args)})`);
-        break;
-      case "save":
-        out.push(`${pad}${n}. save ${s.target}`);
-        break;
-      case "publish":
-        out.push(`${pad}${n}. publish ${s.event}${s.afterCommit ? " (after commit)" : ""}`);
-        break;
-      case "fail":
-        out.push(`${pad}${n}. fail ${s.error}`);
-        break;
-      case "return":
-        out.push(`${pad}${n}. return ${s.value}`);
-        break;
-      case "if":
-        out.push(`${pad}${n}. if ${s.condition}`);
-        out.push(...describeSteps(s.then, depth + 1, counter));
-        if (s.else.length) {
-          out.push(`${pad}   else`);
-          out.push(...describeSteps(s.else, depth + 1, counter));
-        }
-        break;
-    }
-  }
-  return out;
+/** The steps of a use case as its `.flow` block writes them (the body, one line per statement). */
+export function flowSteps(u: UseCaseIR): string[] {
+  return useCaseFlowText(u).split("\n").slice(1, -1).map((l) => l.slice(2));
 }
 
 // ---------------------------------------------------------------------------

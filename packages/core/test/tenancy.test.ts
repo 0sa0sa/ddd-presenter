@@ -9,6 +9,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import {
+  tenantIdType,
+  roleNames,
   aggregateScope,
   complete,
   defaultRoles,
@@ -41,9 +43,10 @@ describe("tenancy and RBAC: parsing and resolution", () => {
   });
 
   test("tenancy, map-form roles and platform roles are read", () => {
-    expect(sec.tenancy).toMatchObject({ claim: "org_id", type: "UUID", isolation: "row", platformRolesClaim: "platform_roles" });
-    expect(sec.roles).toEqual(["admin", "staff", "candidate"]);
-    expect(sec.roleDefs!.map((d) => [d.name, d.inherits, d.permissions])).toEqual([
+    expect(sec.tenancy).toMatchObject({ claim: "org_id", isolation: "row", platformRolesClaim: "platform_roles" });
+    expect(tenantIdType(sec)).toBe("UUID");
+    expect(roleNames(sec)).toEqual(["admin", "staff", "candidate"]);
+    expect(sec.tenantRoles.map((d) => [d.name, d.inherits, d.permissions])).toEqual([
       ["admin", ["staff"], ["invitation.revoke"]],
       ["staff", [], ["invitation.issue", "invitation.read", "invitation.list"]],
       ["candidate", [], ["invitation.accept"]],
@@ -87,7 +90,7 @@ describe("tenancy and RBAC: parsing and resolution", () => {
   test("models without tenancy and with list-form roles are unchanged", () => {
     const plain = validateModelText(SECURITY);
     expect(plain.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(plain.model!.security!.roleDefs).toBeUndefined();
+    expect(plain.model!.security!.rolesForm).toBe("list");
     expect(plain.model!.security!.tenancy).toBeUndefined();
     const ctx = plain.model!.contexts[0]!;
     expect(useCaseScope(plain.model!.security, ctx, ctx.useCases[0]!)).toBe("none");

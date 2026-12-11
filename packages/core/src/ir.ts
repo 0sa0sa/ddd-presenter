@@ -57,14 +57,14 @@ export const PERMISSION_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 export interface SecurityIR extends Located {
   /**
    * Declared (tenant) roles (snake_case); `authorize.roles` and `has_role` may only name these (or platform roles).
-   * With `tenancy`, a role holds only in the caller's active tenant.
+   * With `tenancy`, a role holds only in the caller's active tenant. `roleNames` lists their names.
    */
-  roles: string[];
+  tenantRoles: RoleDefIR[];
   /**
-   * The map form of `roles` (`admin: { inherits: [staff], permissions: [...] }`); absent for the list form, which
-   * declares flat roles without permissions (and generates exactly what it did before permissions existed).
+   * How `roles` is written: `map` (`admin: { inherits: [staff], permissions: [...] }`) or `list`, which declares flat
+   * roles without inheritance or permissions (and generates exactly what it did before permissions existed).
    */
-  roleDefs?: RoleDefIR[];
+  rolesForm: "list" | "map";
   /** Global (cross-tenant) roles such as an operator or support; never tenant-scoped. Only with `tenancy`. */
   platformRoles: RoleDefIR[];
   /** Multi-tenancy (`security.tenancy`); absent → single-tenant, nothing tenant-related is generated. */
@@ -92,8 +92,8 @@ export interface RoleDefIR extends Located {
 export interface TenancyIR extends Located {
   /** JWT claim carrying the caller's active tenant (e.g. `org_id`). */
   claim: string;
-  /** Type of the tenant id: `type`, else the type of a principal claim read from the same JWT claim, else String. */
-  type: "String" | "UUID";
+  /** `type` as written; the analysis decides the tenant id's type from it (`tenantIdType`). */
+  declaredType?: "String" | "UUID";
   isolation: "row";
   /**
    * PostgreSQL row level security as defense in depth (`rls: on`, the default): the DDL enables and forces a tenant
@@ -179,14 +179,27 @@ export interface ApiSettings {
   connect?: boolean;
 }
 
-export interface GenerationSettings {
+/** Settings of the TypeScript target (`generation.typescript`). */
+export interface TypeScriptSettings {
+  testRunner: TestRunner;
+  api?: ApiSettings;
+}
+
+/**
+ * Language of the generated code (`generation.target`, default python) and its settings. A Python model carries
+ * `generation.typescript` only when it writes it (`ddd generate --target typescript` reads it).
+ */
+export type GenerationSettings = GenerationCommon & ({ target: "python"; typescript?: TypeScriptSettings } | { target: "typescript"; typescript: TypeScriptSettings });
+
+/** The TypeScript settings a generation for the TypeScript target uses (the defaults when the model has none). */
+export function typescriptSettings(generation: GenerationSettings): TypeScriptSettings {
+  return generation.typescript ?? { testRunner: "vitest" };
+}
+
+interface GenerationCommon {
   package: string;
   srcDir: string;
   testsDir: string;
-  /** Language of the generated code (`generation.target`, default python). */
-  target: GenerationTarget;
-  /** Settings of the TypeScript target (`generation.typescript`). */
-  typescript: { testRunner: TestRunner; api?: ApiSettings };
   /** Settings of the Python target (`generation.python`): the Connect protocol as a WSGI app (docs/09 §25). */
   python?: { connect: boolean; basePath: string };
   /**
@@ -311,13 +324,16 @@ export interface AggregateIR extends EntityIR {
 }
 
 export type CheckTiming = "construct" | "transition";
+/** When an invariant is checked unless `check_on` says otherwise. */
+export const DEFAULT_CHECK_ON = ["construct", "transition"] as const satisfies readonly CheckTiming[];
 
 export interface InvariantIR extends Located {
   name: string;
   description?: string;
   expression: string;
   error: string;
-  checkOn: CheckTiming[];
+  /** At least one timing. */
+  checkOn: [CheckTiming, ...CheckTiming[]];
   typed?: { expression?: TExpr };
 }
 

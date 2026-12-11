@@ -75,6 +75,7 @@ class SourceMap {
   private readonly entries = new Map<string, Loc>();
   /** Exact token spans: the positions `set` records, and names that only renames need (`name`). */
   private readonly spans = new Map<string, FileSpan>();
+  private readonly keySpans = new Map<string, FileSpan>();
   private readonly mounts: { prefix: Path; locate: (rest: Path) => Loc | undefined; span?: (rest: Path, how: "value" | "key") => FileSpan | undefined }[] = [];
 
   set(path: Path, file: string, tok: { line: number; col: number; s?: number; e?: number } | undefined): void {
@@ -86,6 +87,11 @@ class SourceMap {
   /** Records the token of a name without changing where diagnostics point. */
   name(path: Path, file: string, tok: Tok | undefined): void {
     if (tok) this.spans.set(key(path), { file, from: tok.s, to: tok.e });
+  }
+
+  /** Records the token of the key that the entry at `path` is written under (`new { id: ... }`). */
+  key(path: Path, file: string, tok: Tok): void {
+    this.keySpans.set(key(path), { file, from: tok.s, to: tok.e });
   }
 
   mount(prefix: Path, locate: (rest: Path) => Loc | undefined, span?: (rest: Path, how: "value" | "key") => FileSpan | undefined): void {
@@ -100,7 +106,7 @@ class SourceMap {
         if (s) return s;
       }
     }
-    return how === "value" ? this.spans.get(key(path)) : undefined;
+    return (how === "value" ? this.spans : this.keySpans).get(key(path));
   }
 
   locate(path: Path): Loc | undefined {
@@ -363,6 +369,7 @@ class Assembler {
     for (const e of list) {
       out[e.key] = e.value.text;
       this.map.set([...path, e.key], file, e.value.tok);
+      this.map.key([...path, e.key], file, e.tok);
     }
     return out;
   }
@@ -797,6 +804,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       if (tenant && tenant.number !== 1) a.error("field-number", `tenant_id of ${req!.name} is field ${tenant.number}; the generated contract numbers it 1`, pf, tenant.tok, "Make tenant_id field 1");
       if (req) checkParams(fl.params, req.fields.map((x) => x.name).filter((x) => !implicit.has(x)), `flow ${fl.name}`, file, fl.tok, r);
       const top: { allowIf?: { text: string; tok: Tok } } = {};
+      a.map.name([...p, "name"], file, fl.tok);
       a.map.set([...p, "steps"], file, fl.tok);
       const steps = a.steps(fl.steps, aggregateNames, file, [...p, "steps"], top);
       const authorize = a.authorize(a.option(r.options, "ddd.v1.authorize", pf), a.optionTok(r.options, "ddd.v1.authorize"), top.allowIf, pf, file, [...p, "authorize"]);
@@ -838,11 +846,16 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       a.map.set([...p, "rate_limit"], pf, a.optionTok(r.options, "ddd.v1.rate_limit"));
       const where = q.where.map((w, i) => {
         a.map.set([...p, "where", i], file, w.tok);
+        a.map.name([...p, "where", i, "field"], file, w.tok);
+        a.map.name([...p, "where", i, "value"], file, w.valueTok);
         return { field: w.field, op: w.op, ...(w.param !== undefined ? { param: w.param } : {}), ...(w.principal !== undefined ? { principal: w.principal } : {}), ...(w.hasValue ? { value: w.value } : {}) };
       });
       if (q.search) a.map.set([...p, "search"], file, q.search.tok);
+      q.search?.fieldToks.forEach((t, i) => a.map.name([...p, "search", "fields", i], file, t));
+      q.returnToks?.forEach((t, i) => a.map.name([...p, "returns", i], file, t));
       const orderBy = q.orderBy.map((o, i) => {
         a.map.set([...p, "order_by", i], file, o.tok);
+        if (o.direction) a.map.name([...p, "order_by", i, "field"], file, o.tok);
         return o.direction ? { field: o.field, direction: o.direction } : o.field;
       });
       if (q.page) a.map.set([...p, "page"], file, q.page.tok);
@@ -866,6 +879,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       a.map.set(p, file, po.tok);
       a.map.name([...p, "name"], file, po.nameTok);
       a.map.name([...p, "when"], file, po.eventTok);
+      a.map.name([...p, "run"], file, po.runTok);
       policies.push({ name: po.name, ...(po.doc !== undefined ? { description: po.doc } : {}), when: po.event, run: po.run, ...(po.args.length ? { args: a.entryMap(po.args, file, [...p, "args"]) } : {}) });
     }
   }

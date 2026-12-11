@@ -8,7 +8,7 @@ import Ajv2020 from "ajv/dist/2020";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { checkExpression, complete, effectiveRateLimit, leadingLoads, makeEnv, principalEnv, scenarioPrincipal, validateModelText, type SecurityIR } from "../src/index.ts";
+import { roleNames, checkExpression, complete, effectiveRateLimit, leadingLoads, makeEnv, principalEnv, scenarioPrincipal, validateModelText, type SecurityIR } from "../src/index.ts";
 
 const FIXTURE = readFileSync(join(import.meta.dir, "../../generator/test/fixtures/security.ddd.yaml"), "utf8");
 /** A model without security (the examples declare it). */
@@ -22,7 +22,7 @@ describe("security: parsing and the valid fixture", () => {
     const r = validateModelText(FIXTURE);
     expect(r.diagnostics.filter((d) => d.severity !== "info")).toEqual([]);
     const sec = r.model!.security!;
-    expect(sec.roles).toEqual(["admin", "staff", "candidate"]);
+    expect(roleNames(sec)).toEqual(["admin", "staff", "candidate"]);
     expect(sec.principal.idType).toBe("UUID");
     expect(sec.principal.claims.map((c) => [c.name, c.type, c.required, c.claim])).toEqual([
       ["company_id", "UUID", false, "https://example.com/company_id"],
