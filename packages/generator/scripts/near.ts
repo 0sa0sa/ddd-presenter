@@ -1,14 +1,19 @@
 /**
  * Near-duplicate emitters across the two targets: every function in `src/python` paired with every function in
  * `src/typescript`, scored by the token similarity of their bodies. A pair that scores high is one decision written
- * twice; the shared part belongs in a plan both targets render.
+ * twice; the shared part belongs in a plan both targets render (`test-plan.ts`, `policy-plan.ts`, `shared.ts`, …).
  *
  *   bun packages/generator/scripts/near.ts [--top N] [--min-tokens N] [--fail-above X] [--src DIR]
  *
  * Functions are `function` declarations and block-bodied arrows bound by `const`, nested ones included. Each string
- * and each template chunk is one token with its text, numbers become NUM, comments are dropped. Score = 2 * LCS / (|a| + |b|) over the body tokens, the ratio of Python's difflib. Functions
- * shorter than --min-tokens (default 40) are skipped: short helpers match by accident. --fail-above exits 1 when a
- * pair scores above X or two bodies are identical.
+ * and each template chunk is one token with its text, numbers become NUM, comments are dropped. Score =
+ * 2 * LCS / (|a| + |b|) over the body tokens, the ratio of Python's difflib. Functions shorter than --min-tokens
+ * (default 40) are skipped: short helpers match by accident.
+ *
+ * Exit 1 when a pair not in ALLOWED scores above --fail-above (default 0.85). Two functions that do different jobs
+ * reach 0.80 from the shared idioms alone (`c.line`, `imp.from`, a file's assembly: python useCasesFile ~ typescript
+ * aggregatesFile), and two renderers of one shared plan land between 0.70 and 0.83. Every pair measured above 0.85
+ * decided something twice, except the two in ALLOWED.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +26,14 @@ const opt = (name: string, fallback: number) => {
 };
 const top = opt("--top", 15);
 const minTokens = opt("--min-tokens", 40);
-const failAbove = opt("--fail-above", Number.POSITIVE_INFINITY);
+const failAbove = opt("--fail-above", 0.85);
+
+/** Pairs above the threshold that only render: the decision is shared already, what is left is target syntax. */
+const ALLOWED: { py: string; ts: string; reason: string }[] = [
+  { py: "python/tests.ts:importError", ts: "typescript/tests.ts:importError", reason: "renders errorHome (shared.ts) as an import" },
+  { py: "python/application.ts:useCasesFile", ts: "typescript/application.ts:useCasesFile", reason: "file assembly; an unrelated file function scores 0.80" },
+];
+const allowed = (p: { py: Fn; ts: Fn }) => ALLOWED.find((a) => a.py === p.py.label && a.ts === p.ts.label);
 
 const PUNCT = ["===", "!==", "...", "**=", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "**"];
 const REGEX_AFTER = new Set(["(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "&&", "||", "??", "return", "=>"]);
@@ -184,10 +196,11 @@ const identical = pairs.filter((p) => p.score === 1).length;
 console.log(`${py.length} Python and ${tsFns.length} TypeScript functions of ${minTokens}+ tokens; ${identical} identical bodies`);
 console.log("score  tokens py/ts  python ~ typescript");
 for (const p of pairs.slice(0, top)) {
-  console.log(`${p.score.toFixed(2)}   ${String(p.py.tokens.length).padStart(5)}/${String(p.ts.tokens.length).padEnd(5)}  ${p.py.label} ~ ${p.ts.label}`);
+  const allow = allowed(p);
+  console.log(`${p.score.toFixed(2)}   ${String(p.py.tokens.length).padStart(5)}/${String(p.ts.tokens.length).padEnd(5)}  ${p.py.label} ~ ${p.ts.label}${allow ? `  (allowed: ${allow.reason})` : ""}`);
 }
-const over = pairs.filter((p) => p.score > failAbove);
+const over = pairs.filter((p) => p.score > failAbove && !allowed(p));
 if (over.length > 0) {
-  console.error(`${over.length} pair(s) above ${failAbove}`);
+  console.error(`${over.length} pair(s) above ${failAbove}: ${over.map((p) => `${p.py.label} ~ ${p.ts.label}`).join(", ")}`);
   process.exit(1);
 }
