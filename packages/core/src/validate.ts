@@ -2,6 +2,7 @@ import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, makeEnv, referencedFi
 import { DiagnosticBag, hasErrors, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
 import { stateMachineDiagnostics } from "./statemachine.ts";
 import { checkAggregateScenario, checkUseCaseScenario, checkValue } from "./scenarios.ts";
+import { checkAggregateAccess, checkAggregateTenancy } from "./access.ts";
 import { checkUseCase } from "./steps.ts";
 import { setTyped, typedExprs } from "./typed.ts";
 import type {
@@ -16,26 +17,16 @@ import type {
   PolicyIR,
   RelationshipIR,
   SecurityIR,
-  StepIR,
   UseCaseIR,
   ValueObjectIR,
 } from "./ir.ts";
-import { fieldNumbers, MAX_FIELD_NUMBER, principalAuthorize, RESERVED_FIELD_NUMBERS, TENANT_FIELD } from "./ir.ts";
+import { fieldNumbers, MAX_FIELD_NUMBER, RESERVED_FIELD_NUMBERS } from "./ir.ts";
 import { parseModel, type ParseResult } from "./parse.ts";
-import { parseExpr, type Expr } from "./expr.ts";
 import {
-  checkAggregateAuthorize,
-  checkRateLimitUse,
-  checkRoles,
   checkSecurityBlock,
-  leadingLoads,
-  principalEnv,
   SECURITY_TYPE_NAMES,
   RBAC_TYPE_NAMES,
-  aggregateScope,
-  checkTenantRateLimit,
   isTenantScoped,
-  touchedAggregates,
   useCaseScope,
   eventIsTenantScoped,
 
@@ -1163,8 +1154,8 @@ class ContextValidator {
 
     const selfEnv = () => makeEnv(this.ctx, { self: { name: ag.name, fields: types, aggregate: ag } });
     this.checkInvariants(ag.invariants, selfEnv(), el, types, "aggregate");
-    this.checkAggregateAccess(ag, types, el);
-    this.checkAggregateTenancy(ag, el);
+    checkAggregateAccess(this, ag, types, el);
+    checkAggregateTenancy(this, ag, el);
 
     for (const g of ag.stateGuards) {
       const gel = `${el} › ${g.name}`;
@@ -1365,160 +1356,6 @@ class ContextValidator {
 
   // -- authorization (docs/09 §20) ---------------------------------------------
 
-  /** `authorize` / `rate_limit` of an aggregate (its read access); `allow_if` reads the aggregate's fields bare. */
-  checkAggregateAccess(ag: AggregateIR, types: Map<string, Type>, el: string): void {
-    const sec = this.security;
-    if (!sec) return;
-    if (!ag.authorize) {
-      this.bag.error("missing-authorize", `Aggregate ${ag.name} declares no authorize; with security declared, reading it is denied until you decide who may`, [...ag.path, "name"], {
-        element: el,
-        hint: "Add authorize: public, authenticated, or { roles: [...], allow_if: <rule over its fields> }",
-      });
-      return;
-    }
-    checkAggregateAuthorize(this.bag, ag, el);
-    const scope = aggregateScope(sec, ag);
-    checkRoles(this.bag, sec, ag.authorize, el, { kind: "aggregate", scope });
-    checkRateLimitUse(this.bag, ag, el);
-    checkTenantRateLimit(this.bag, sec, ag, scope, el);
-    const rule = principalAuthorize(ag.authorize);
-    if (rule?.allowIf !== undefined) {
-      const env = makeEnv(this.ctx, { self: { name: ag.name, fields: types }, principal: principalEnv(sec) });
-      setTyped(rule, { allowIf: this.expr(rule.allowIf, [...rule.path, "allow_if"], env, T.Boolean, el) });
-    }
-  }
-
-  /**
-   * `authorize` / `rate_limit` of a use case. Deny by default: with security declared every use case states who may
-   * run it. `allow_if` may read the inputs and the variables of the leading load steps (the only steps that run before
-   * it), so no generated path changes anything before authorization.
-   */
-  checkUseCaseAccess(uc: UseCaseIR, inputTypes: Map<string, Type>, el: string): void {
-    const sec = this.security;
-    if (!sec) return;
-    const a = uc.authorize;
-    if (!a) {
-      this.bag.error("missing-authorize", `Use case ${uc.name} declares no authorize; with security declared it is denied until you decide who may run it`, [...uc.path, "name"], {
-        element: el,
-        hint: "Add authorize: public, internal (policies and jobs only), authenticated, or { roles: [...], allow_if: <rule> }",
-      });
-      return;
-    }
-    const scope = useCaseScope(sec, this.ctx, uc);
-    const touched = touchedAggregates(uc);
-    const isShared = (n: string) => {
-      const ag = this.ctx.aggregates.find((x) => x.name === n);
-      return !!ag && !isTenantScoped(sec, ag);
-    };
-    const sharedSaves = [...touched.saved].filter(isShared);
-    checkRoles(this.bag, sec, a, el, { kind: "use case", scope, writesGlobal: sharedSaves.length > 0 });
-    checkRateLimitUse(this.bag, uc, el);
-    checkTenantRateLimit(this.bag, sec, uc, scope, el);
-    if (sec.tenancy) {
-      const touchesTenant = [...touched.all].some((n) => this.ctx.aggregates.some((x) => x.name === n) && !isShared(n));
-      if (principalAuthorize(a)?.crossTenant && !touchesTenant) {
-        this.bag.error("invalid-authorize", `Use case ${uc.name} touches no tenant-scoped aggregate, so there is no tenant to act in across tenants`, [...a.path, "cross_tenant"], { element: el, hint: "Remove cross_tenant" });
-      }
-      if ((scope === "tenant" || scope === "cross_tenant") && sharedSaves.length) {
-        this.bag.error("tenant-writes-global", `Use case ${uc.name} runs in a tenant but saves shared (tenancy: global) data: ${sharedSaves.join(", ")}`, [...uc.path, "name"], {
-          element: el,
-          hint: "Change shared data in a separate use case limited to platform roles (or internal)",
-        });
-      }
-    }
-    const rule = principalAuthorize(a);
-    if (rule?.allowIf === undefined) return;
-    const leading = leadingLoads(uc.steps);
-    const locals = new Map(inputTypes);
-    for (const l of leading) {
-      if (this.ctx.aggregates.some((x) => x.name === l.aggregate)) locals.set(l.as, { k: "aggregate", name: l.aggregate });
-    }
-    const path = [...a.path, "allow_if"];
-    // A variable bound later (after a non-load step, by create / let, or inside a branch) is not available yet.
-    const later = new Set<string>();
-    const collect = (steps: StepIR[]) => {
-      for (const s of steps) {
-        if ((s.kind === "load" || s.kind === "create") && !locals.has(s.as)) later.add(s.as);
-        if (s.kind === "let" && !locals.has(s.name)) later.add(s.name);
-        if (s.kind === "if") {
-          collect(s.then);
-          collect(s.else);
-        }
-      }
-    };
-    collect(uc.steps);
-    let ast: Expr | undefined;
-    try {
-      ast = parseExpr(rule.allowIf);
-    } catch {
-      ast = undefined;
-    }
-    const used = ast ? [...namesOf(ast)].filter((n) => later.has(n)) : [];
-    if (used.length) {
-      this.bag.error("authorize-too-late", `allow_if uses ${used.map((n) => `"${n}"`).join(", ")}, which a later step binds; authorization runs before every step that is not a leading load`, path, {
-        element: el,
-        hint: "Move the load steps it needs to the start of steps, or check the condition with an if + fail step instead",
-      });
-      return;
-    }
-    setTyped(rule, { allowIf: this.expr(rule.allowIf, path, makeEnv(this.ctx, { locals, allowReceiverGuards: true, principal: principalEnv(sec) }), T.Boolean, el) });
-  }
-
-  /**
-   * Multi-tenancy of an aggregate (docs/09 §22): `tenancy:` needs security.tenancy; tenant_id is the implicit tenant
-   * field; shared (global) data cannot point at one tenant's data.
-   */
-  checkAggregateTenancy(ag: AggregateIR, el: string): void {
-    const sec = this.security;
-    if (ag.tenancy !== undefined && !sec?.tenancy) {
-      this.bag.error("tenancy-not-declared", "tenancy needs security.tenancy", [...ag.path, "tenancy"], { element: el, hint: "Declare security.tenancy (claim, type) first" });
-    }
-    if (!sec?.tenancy) return;
-    for (const en of [ag, ...ag.entities]) {
-      for (const f of en.fields) {
-        if (f.name === TENANT_FIELD) {
-          this.bag.error("reserved-name", `"${TENANT_FIELD}" is the implicit tenant field once tenancy is declared`, [...f.path, "name"], {
-            element: el,
-            hint: "Tenant-scoped aggregates get tenant_id automatically (set from the caller's tenant); remove or rename the field",
-          });
-        }
-      }
-    }
-    for (const m of [...ag.factories, ...ag.operations]) {
-      for (const prm of m.parameters) {
-        if (prm.name === TENANT_FIELD) this.bag.error("reserved-name", `"${TENANT_FIELD}" is set from the caller's tenant, never passed in`, [...prm.path, "name"], { element: el });
-      }
-      for (const e of m.emits) {
-        for (const f of e.fields) {
-          if (f.name === TENANT_FIELD) this.bag.error("reserved-name", `"${TENANT_FIELD}" is added to the events of tenant-scoped aggregates automatically`, f.path, { element: el });
-        }
-      }
-    }
-    if (isTenantScoped(sec, ag)) return;
-    // Shared data must not reference one tenant's data: every tenant would see the reference.
-    for (const en of [ag, ...ag.entities]) {
-      for (const f of en.fields) {
-        const refs: string[] = [];
-        const collect = (x: Type | undefined) => {
-          if (!x) return;
-          if (x.k === "ref") refs.push(x.target);
-          else if (x.k === "optional") collect(x.inner);
-          else if (x.k === "list") collect(x.item);
-        };
-        collect(this.fieldTypes.get(en.name)?.get(f.name));
-        for (const target of refs) {
-          const other = this.ctx.aggregates.find((a) => a.name === target);
-          if (other && isTenantScoped(sec, other)) {
-            this.bag.error("global-references-tenant", `Shared aggregate ${ag.name} (tenancy: global) references tenant-scoped ${target}`, [...f.path, "type"], {
-              element: el,
-              hint: `Make ${ag.name} tenant-scoped, or reference it from the tenant side (a field of ${target} of type Ref[${ag.name}])`,
-            });
-          }
-        }
-      }
-    }
-  }
-
   // -- extension points -----------------------------------------------------
 
   checkExtensionPoints(): void {
@@ -1576,36 +1413,6 @@ class ContextValidator {
 // ---------------------------------------------------------------------------
 
 
-/** Bare names an expression refers to (not member names, not named-argument keys). */
-function namesOf(e: Expr, out = new Set<string>()): Set<string> {
-  switch (e.t) {
-    case "name":
-      out.add(e.name);
-      break;
-    case "member":
-      namesOf(e.object, out);
-      break;
-    case "call":
-      namesOf(e.callee, out);
-      e.args.forEach((a) => namesOf(a, out));
-      e.named?.forEach((a) => namesOf(a.value, out));
-      break;
-    case "not":
-    case "neg":
-      namesOf(e.operand, out);
-      break;
-    case "list":
-      e.items.forEach((a) => namesOf(a, out));
-      break;
-    case "binary":
-      namesOf(e.left, out);
-      namesOf(e.right, out);
-      break;
-    case "lit":
-      break;
-  }
-  return out;
-}
 
 
 

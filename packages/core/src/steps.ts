@@ -3,6 +3,7 @@ import { makeEnv, nullFacts, type ExprEnv, type TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, ParameterIR, StepIR, UseCaseIR } from "./ir.ts";
 import { principalAuthorize, TENANT_FIELD } from "./ir.ts";
+import { checkUseCaseAccess } from "./access.ts";
 import { setTyped } from "./typed.ts";
 import { closest, hasDuration, resolveType, sameType, T, typeToString, type Type } from "./types.ts";
 import { walkExpr, type ContextValidator, type UseCaseInfo } from "./validate.ts";
@@ -90,7 +91,7 @@ export function checkUseCase(cv: ContextValidator, uc: UseCaseIR): void {
       hint: "Aggregates are consistency boundaries; prefer one aggregate per transaction and domain events for the rest",
     });
   }
-  cv.checkUseCaseAccess(uc, inputTypes, el);
+  checkUseCaseAccess(cv, uc, inputTypes, el);
   info.repositories = uniqSorted(info.repositories);
   info.extensions = uniqSorted(info.extensions);
   info.publishes = uniqSorted(info.publishes);
