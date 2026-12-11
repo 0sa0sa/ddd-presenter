@@ -1,6 +1,6 @@
-# 生成するコード（generator 0.3.1）
+# 生成するコード（generator 0.3.3）
 
-`ddd generate` が今出すものを書く。版は `packages/generator/package.json` の `version` で、この文書はその 0.3.1 に合わせてある。
+`ddd generate` が今出すものを書く。版は `packages/generator/package.json` の `version` で、この文書はその 0.3.3 に合わせてある。
 
 - モデルの書き方は [DSL リファレンス](../10-dsl-reference.md) にある。
 - なぜそうしたかは各節の ADR にある。生成契約の全体は [ADR 0003](../adr/0003-generation-contract.md)。
@@ -187,12 +187,28 @@ Aggregate は不変である。Operation は新しい Aggregate と発生した�
 
 | 項目 | 意味 |
 |---|---|
+| Integer | ±(2^53 − 1) の安全な整数（`SEMANTICS.integer`）。TypeScript は Zod の `int()`、Python はランタイムの `Integer` が外の値を断る（[ADR 0039](../adr/0039-safe-integers.md)） |
+| `max_digits` | Pydantic の数え方（`maxDigitsRule`）。末尾の 0 は数えず、0 は 1 桁。`decimal_places` もあれば整数部は `max_digits - decimal_places` 桁まで。TypeScript のランタイムの `fitsMaxDigits` も同じ（[ADR 0038](../adr/0038-proof-constraints-from-semantics.md)） |
+| `pattern` | 一致する部分があればよい（Zod の `regex`、Pydantic の `pattern`）。`^`・`$` を書かなければ全体の一致ではない |
 | 文字列の長さ | `length()`・`min_length`・`max_length` は Unicode のコードポイントで数える |
 | Decimal の割り算 | 割り切れなければ有効数字 28 桁、偶数丸め（Python の既定の context、decimal.js の `precision`） |
 | `round(x, places)` | 0 から遠い方へ丸める（half-up） |
 | 0 での割り算 | `ConstraintViolation`（ランタイムの `divide`） |
 | 正規化 | Value Object の文字列は、制約より前に `strip`・`lower`・`upper` を順に当てる。大文字小文字の変換で長さが増えることがある（`ß` は `SS`） |
 | 日時 | Python は aware な `datetime`。TypeScript は UTC にそろえた `Instant` の文字列（[ADR 0017](../adr/0017-datetime-as-instant.md)） |
+
+Python のモデルの Integer のフィールドは `int` ではなく、ランタイムの `Integer` で注釈する。値オブジェクト、エンティティ、Aggregate、コマンド、クエリの引数と項目、イベント、JSON の列のどれも同じ。範囲は `Field(ge=..., le=...)` ではなく `AfterValidator` で確かめるので、フィールド自身の `min`・`max` を消さない。
+
+<!-- excerpt: examples/cleaning-platform/src/cleaning_platform/generated/_runtime.py -->
+```python
+def _safe_integer(value: int) -> int:
+    if not -_INTEGER_MAX <= value <= _INTEGER_MAX:
+        raise ValueError(f"Input should be between -{_INTEGER_MAX} and {_INTEGER_MAX}")
+    return value
+
+
+Integer: TypeAlias = Annotated[int, AfterValidator(_safe_integer)]
+```
 
 ## 5. アプリケーション層
 
@@ -346,11 +362,12 @@ Connect（`createConnectHandler`）は HTTP API の前に置く層である。�
 1 つの要求は次の順に進む（`generated/_connect.py` の `connect_app`）。
 
 1. 手続きを照合する。知らない手続きと、`services` に渡していないサービスは `unimplemented`。
-2. principal の手続きなら認証する。`public` の手続きは認証せず、トークンがあっても見ない。
-3. 資格情報がない、トークンを拒んだ、テナントの手続きで現在のテナントがない、のどれかなら、呼び出し元 IP のバケットからトークンを 1 つ取ってから `unauthenticated`（401）を返す。テナントがないときの `WWW-Authenticate` は `error_description="no active tenant"` を付ける。
-4. `RATE_LIMITS` のレート制限を 1 回取る。数える相手は `by` に従い、principal、テナント、`*`、呼び出し元 IP（`REMOTE_ADDR`）のどれかである。
-5. 本文を読む。`Content-Length` が `max_body_bytes`（既定 1 MiB）を超えれば、読まずに `resource_exhausted`（429）。JSON とバイナリ以外は 415 と `Accept-Post`。壊れた本文は `invalid_argument`（400）。
-6. コマンドのモデルで検証し、`execute(command, principal)`（`public` は `execute(command)`）を呼ぶ。
+2. principal なしで `rate_check` を呼ぶ。`by: ip` と `by: global` の制限、`public` の手続きならすべての制限をここで数える。数える相手は呼び出し元 IP（`REMOTE_ADDR`）か `*`。超えれば `resource_exhausted`（429）。
+3. principal の手続きなら認証する。`public` の手続きは認証せず、トークンがあっても見ない。
+4. 資格情報がない、トークンを拒んだ、テナントの手続きで現在のテナントがない、のどれかなら `unauthenticated`（401）を返す。呼び出し元 IP のバケットは減らさない。テナントがないときの `WWW-Authenticate` は `error_description="no active tenant"` を付ける。
+5. principal の手続きなら、認証した principal でもう一度 `rate_check` を呼ぶ。`by: principal` と `by: tenant` の制限をここで数える。
+6. 本文を読む。`Content-Length` が `max_body_bytes`（既定 1 MiB）を超えれば、読まずに `resource_exhausted`（429）。JSON とバイナリ以外は 415 と `Accept-Post`。壊れた本文は `invalid_argument`（400）。壊れた protobuf のメッセージ（不正な UTF-8、型の合わないワイヤ型、途中で切れたフィールド、64 ビットを超える varint、範囲外の Timestamp、100 段を超える入れ子）も、解読器が `ConnectInputError` にして `invalid_argument` になる。
+7. コマンドのモデルで検証し、`execute(command, principal)`（`public` は `execute(command)`）を呼ぶ。
 
 エラーは `connect_code` で Connect のコードになり、ドメインエラーのコードが `ddd-error-code` ヘッダーに入る。
 
@@ -436,6 +453,7 @@ CREATE TABLE IF NOT EXISTS cleaning_staff.cleaning_staff_invitation (
 ### 8.2 ページングとカーソル
 
 - ページングはキーセットで、`OFFSET` を使わない。`limit` はクエリの最大値までに縮める。
+- `limit` は 1 以上の Integer である。TypeScript は `z.number().int().min(1)`、Python はランタイムの `Integer` で、±(2^53 − 1) を超える値は検証エラーになる。生成するページの大きさのテストは `limit=0` と `limit=2**53` が断られることを確かめる。
 - 時刻の列は `to_char` で UTC の文字列として読み、セッションの設定に左右されない。
 - カーソルは `base64url(JSON) + "." + base64url(HMAC-SHA256)` である。秘密は 32 文字以上で、複数渡せば先頭で署名し、どれでも受ける（入れ替え用）。期限は任意。
 - カーソルは指紋に結び付く。指紋はクエリ、並び、検索の文字列、パラメータ、保護されたクエリなら呼び出し元とテナントから作る。合わないカーソルは `InvalidCursor`（400）。
