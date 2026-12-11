@@ -3,7 +3,7 @@
  * message / field / enum value / method options (text-format values), messages (nested), enums and services.
  * It reads what protoc and buf read; it does not resolve imports or check types (the assembler does what matters).
  */
-import { Cursor, lex, SplitSyntaxError, type Tok } from "./lexer.ts";
+import { Cursor, SplitSyntaxError, type Parsed, type Tok } from "./lexer.ts";
 
 /** A text-format value: `{ a: 1 b: [x, y] c { d: "e" } }`, a string, a number, or an identifier (enum / bool). */
 export type TfValue =
@@ -202,21 +202,31 @@ function bracketOptions(c: Cursor): ProtoOption[] {
   return list;
 }
 
+/** The entries of a `{ ... }` body (its `{` already read), each read with `entry`; one that does not parse is reported and skipped. */
+function body(c: Cursor, what: string, at: Tok, entry: () => void): void {
+  while (!c.accept("}")) {
+    if (c.peek().k === "eof" || c.atDeclaration()) {
+      c.report(new SplitSyntaxError(`Expected "}" to close ${what}`, at));
+      return;
+    }
+    if (c.accept(";")) continue;
+    c.attempt(true, entry);
+  }
+}
+
 function enumDecl(c: Cursor): ProtoEnum {
   const kw = c.expect("enum");
   const name = c.ident("an enum name");
   c.expect("{");
   const e: ProtoEnum = { name: name.v, values: [], options: [], doc: kw.doc, comments: kw.comments, tok: name };
-  while (!c.accept("}")) {
-    if (c.peek().k === "eof") throw new SplitSyntaxError(`Expected "}" to close enum ${name.v}`, name);
-    if (c.accept(";")) continue;
+  body(c, `enum ${name.v}`, name, () => {
     if (c.is("option")) {
       optionStatement(c, e.options);
-      continue;
+      return;
     }
     if (c.is("reserved")) {
       c.skipPast(";", "to end the reserved statement", c.next());
-      continue;
+      return;
     }
     const vname = c.ident("an enum value name");
     c.expect("=");
@@ -227,7 +237,7 @@ function enumDecl(c: Cursor): ProtoEnum {
     const options = bracketOptions(c);
     c.expect(";", `after ${vname.v}`);
     e.values.push({ name: vname.v, number: (neg ? -1 : 1) * Number(num.v), options, doc: vname.doc, tok: vname });
-  }
+  });
   return e;
 }
 
@@ -238,25 +248,23 @@ function messageDecl(c: Cursor): ProtoMessage {
   const name = c.ident("a message name");
   c.expect("{");
   const m: ProtoMessage = { name: name.v, fields: [], messages: [], enums: [], options: [], doc: kw.doc, comments: kw.comments, tok: name };
-  while (!c.accept("}")) {
+  body(c, `message ${name.v}`, name, () => {
     const t = c.peek();
-    if (t.k === "eof") throw new SplitSyntaxError(`Expected "}" to close message ${name.v}`, name);
-    if (c.accept(";")) continue;
     if (c.is("option")) {
       optionStatement(c, m.options);
-      continue;
+      return;
     }
     if (c.is("message")) {
       m.messages.push(c.nested(t, () => messageDecl(c)));
-      continue;
+      return;
     }
     if (c.is("enum")) {
       m.enums.push(enumDecl(c));
-      continue;
+      return;
     }
     if (c.is("reserved") || c.is("extensions")) {
       c.skipPast(";", `to end the ${t.v} statement`, c.next());
-      continue;
+      return;
     }
     if (c.is("oneof") || c.is("map") || c.is("extend") || c.is("group")) {
       throw new SplitSyntaxError(`"${t.v}" is not supported in model .proto files`, t, "Declare plain fields; a model field is optional, repeated or singular");
@@ -279,7 +287,7 @@ function messageDecl(c: Cursor): ProtoMessage {
     const options = bracketOptions(c);
     c.expect(";", `after field ${fname.v}`);
     m.fields.push({ label, type, name: fname.v, number: Number(num.v), options, doc: first.doc, comments: first.comments, tok: fname, typeTok });
-  }
+  });
   return m;
 }
 
@@ -288,12 +296,10 @@ function serviceDecl(c: Cursor): ProtoService {
   const name = c.ident("a service name");
   c.expect("{");
   const s: ProtoService = { name: name.v, rpcs: [], options: [], tok: name };
-  while (!c.accept("}")) {
-    if (c.peek().k === "eof") throw new SplitSyntaxError(`Expected "}" to close service ${name.v}`, name);
-    if (c.accept(";")) continue;
+  body(c, `service ${name.v}`, name, () => {
     if (c.is("option")) {
       optionStatement(c, s.options);
-      continue;
+      return;
     }
     const kw = c.expect("rpc", "(each entry of a service is an rpc)");
     const rname = c.ident("an rpc name");
@@ -310,80 +316,83 @@ function serviceDecl(c: Cursor): ProtoService {
     const output = c.dotted("the response message").v;
     c.expect(")");
     const rpc: ProtoRpc = { name: rname.v, input, output, inputTok, options: [], doc: kw.doc, comments: kw.comments, tok: rname };
-    if (c.accept("{")) {
-      while (!c.accept("}")) {
-        if (c.peek().k === "eof") throw new SplitSyntaxError(`Expected "}" to close rpc ${rname.v}`, rname);
-        if (c.accept(";")) continue;
-        optionStatement(c, rpc.options);
-      }
-    } else c.expect(";", `after rpc ${rname.v}`);
+    if (c.accept("{")) body(c, `rpc ${rname.v}`, rname, () => optionStatement(c, rpc.options));
+    else c.expect(";", `after rpc ${rname.v}`);
     s.rpcs.push(rpc);
-  }
+  });
   return s;
 }
 
-export function parseProto(src: string): ProtoFile {
-  const c = new Cursor(lex(src), src, true);
+/** Keywords that only start a top-level statement (`message`, `enum` and `option` also appear nested). */
+const PROTO_DECLARATIONS = new Set(["syntax", "edition", "package", "import", "service"]);
+
+/** Reads a .proto source as far as it goes. */
+export function parseProto(src: string): Parsed<ProtoFile> {
+  const c = new Cursor(src, true, PROTO_DECLARATIONS);
   const file: ProtoFile = { imports: [], options: [], decls: [] };
   while (c.peek().k !== "eof") {
-    const t = c.peek();
     if (c.accept(";")) continue;
-    if (c.is("syntax") || c.is("edition")) {
-      c.next();
-      c.expect("=");
-      const v = c.next();
-      if (v.k !== "str") throw new SplitSyntaxError('Expected syntax = "proto3"', v);
-      if (t.v === "edition" || v.v !== "proto3") throw new SplitSyntaxError(`Model .proto files are proto3 (found ${t.v} "${v.v}")`, v, 'Write syntax = "proto3";');
-      file.syntax = v.v;
-      c.expect(";");
-      continue;
-    }
-    if (c.is("package")) {
-      c.next();
-      file.package = c.dotted("a package name").v;
-      c.expect(";");
-      continue;
-    }
-    if (c.is("import")) {
-      c.next();
-      if (c.is("public") || c.is("weak")) c.next();
-      const p = c.next();
-      if (p.k !== "str") throw new SplitSyntaxError("Expected the imported file name as a string", p);
-      file.imports.push(p.v);
-      c.expect(";");
-      continue;
-    }
-    if (c.is("option")) {
-      optionStatement(c, file.options);
-      continue;
-    }
-    if (c.is("message")) {
-      file.decls.push({ kind: "message", message: messageDecl(c) });
-      continue;
-    }
-    if (c.is("enum")) {
-      file.decls.push({ kind: "enum", enum: enumDecl(c) });
-      continue;
-    }
-    if (c.is("service")) {
-      file.decls.push({ kind: "service", service: serviceDecl(c) });
-      continue;
-    }
-    if (c.is("extend")) {
-      // Option definitions (e.g. ddd/v1/options.proto itself): skip the block.
-      c.skipPast("{", "to open the extend block", t);
-      let depth = 1;
-      while (depth > 0) {
-        const n = c.next();
-        if (n.k === "eof") throw new SplitSyntaxError('Expected "}" to close extend', t);
-        if (n.v === "{" && n.k === "punct") depth++;
-        if (n.v === "}" && n.k === "punct") depth--;
-      }
-      continue;
-    }
-    throw new SplitSyntaxError(`Unexpected "${t.v}" at the top level of a .proto file`, t, "Expected syntax, package, import, option, message, enum or service");
+    c.attempt(false, () => topStatement(c, file));
   }
-  return file;
+  return { ast: file, errors: c.errors };
+}
+
+function topStatement(c: Cursor, file: ProtoFile): void {
+  const t = c.peek();
+  if (c.is("syntax") || c.is("edition")) {
+    c.next();
+    c.expect("=");
+    const v = c.next();
+    if (v.k !== "str") throw new SplitSyntaxError('Expected syntax = "proto3"', v);
+    if (t.v === "edition" || v.v !== "proto3") throw new SplitSyntaxError(`Model .proto files are proto3 (found ${t.v} "${v.v}")`, v, 'Write syntax = "proto3";');
+    file.syntax = v.v;
+    c.expect(";");
+    return;
+  }
+  if (c.is("package")) {
+    c.next();
+    file.package = c.dotted("a package name").v;
+    c.expect(";");
+    return;
+  }
+  if (c.is("import")) {
+    c.next();
+    if (c.is("public") || c.is("weak")) c.next();
+    const p = c.next();
+    if (p.k !== "str") throw new SplitSyntaxError("Expected the imported file name as a string", p);
+    file.imports.push(p.v);
+    c.expect(";");
+    return;
+  }
+  if (c.is("option")) {
+    optionStatement(c, file.options);
+    return;
+  }
+  if (c.is("message")) {
+    file.decls.push({ kind: "message", message: messageDecl(c) });
+    return;
+  }
+  if (c.is("enum")) {
+    file.decls.push({ kind: "enum", enum: enumDecl(c) });
+    return;
+  }
+  if (c.is("service")) {
+    file.decls.push({ kind: "service", service: serviceDecl(c) });
+    return;
+  }
+  if (c.is("extend")) {
+    // Option definitions (e.g. ddd/v1/options.proto itself): skip the block.
+    c.skipPast("{", "to open the extend block", t);
+    let depth = 1;
+    while (depth > 0) {
+      const n = c.next();
+      if (n.k === "eof") throw new SplitSyntaxError('Expected "}" to close extend', t);
+      if (n.v === "{" && n.k === "punct") depth++;
+      if (n.v === "}" && n.k === "punct") depth--;
+    }
+    return;
+  }
+  throw new SplitSyntaxError(`Unexpected "${t.v}" at the top level of a .proto file`, t, "Expected syntax, package, import, option, message, enum or service");
 }
 
 /** Text-format value → plain JS (repeated keys become arrays; `true` / `false` become booleans). */

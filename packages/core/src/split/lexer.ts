@@ -36,7 +36,7 @@ export class SplitSyntaxError extends Error {
 const PUNCT2 = ["==", "!=", "<=", ">=", "->"];
 const PUNCT1 = "{}()[]<>;:,.=+-*/?";
 
-function decodeString(src: string, start: number, quote: string, at: { line: number; col: number }): { value: string; end: number } {
+function decodeString(src: string, start: number, quote: string, at: { line: number; col: number }, errors: SplitSyntaxError[]): { value: string; end: number } {
   let i = start + 1;
   let out = "";
   while (i < src.length && src[i] !== quote) {
@@ -72,14 +72,20 @@ function decodeString(src: string, start: number, quote: string, at: { line: num
           break;
         case "u": {
           const hex = src.slice(i, i + 4);
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new SplitSyntaxError("Invalid \\u escape in a string", at);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+            errors.push(new SplitSyntaxError("Invalid \\u escape in a string", at));
+            break;
+          }
           out += String.fromCharCode(parseInt(hex, 16));
           i += 4;
           break;
         }
         case "x": {
           const hex = /^[0-9a-fA-F]{1,2}/.exec(src.slice(i))?.[0];
-          if (!hex) throw new SplitSyntaxError("Invalid \\x escape in a string", at);
+          if (!hex) {
+            errors.push(new SplitSyntaxError("Invalid \\x escape in a string", at));
+            break;
+          }
           out += String.fromCharCode(parseInt(hex, 16));
           i += hex.length;
           break;
@@ -92,11 +98,15 @@ function decodeString(src: string, start: number, quote: string, at: { line: num
     out += c;
     i++;
   }
-  if (src[i] !== quote) throw new SplitSyntaxError("Unterminated string", at, "Close the string on the same line");
+  if (src[i] !== quote) {
+    errors.push(new SplitSyntaxError("Unterminated string", at, "Close the string on the same line"));
+    return { value: out, end: i };
+  }
   return { value: out, end: i + 1 };
 }
 
-export function lex(src: string): Tok[] {
+/** Tokens of `src`. A string or comment that does not end is reported in `errors` and read up to the end of its line or file. */
+export function lex(src: string, errors: SplitSyntaxError[] = []): Tok[] {
   const toks: Tok[] = [];
   let i = 0;
   let line = 1;
@@ -149,7 +159,10 @@ export function lex(src: string): Tok[] {
     }
     if (c === "/" && src[i + 1] === "*") {
       const end = src.indexOf("*/", i + 2);
-      if (end < 0) throw new SplitSyntaxError("Unterminated /* comment", pos(i));
+      if (end < 0) {
+        errors.push(new SplitSyntaxError("Unterminated /* comment", pos(i)));
+        break;
+      }
       let breaks = false;
       for (let j = i; j < end; j++) {
         if (src[j] === "\n") {
@@ -184,7 +197,7 @@ export function lex(src: string): Tok[] {
       continue;
     }
     if (c === '"' || c === "'") {
-      const { value, end } = decodeString(src, i, c, pos(i));
+      const { value, end } = decodeString(src, i, c, pos(i), errors);
       i = end;
       push({ k: "str", v: value, s: start, e: i });
       continue;
@@ -211,10 +224,25 @@ export function lex(src: string): Tok[] {
 /** Deepest nesting of blocks / option messages (hostile input becomes a diagnostic, not a stack overflow). */
 export const MAX_NESTING = 64;
 
+/** Most syntax errors reported for one file; the rest of the file is not read. */
+export const MAX_ERRORS = 100;
+
+/** A source read as far as it goes: what parsed, and every syntax error. */
+export interface Parsed<T> {
+  ast: T;
+  errors: SplitSyntaxError[];
+}
+
+/** .proto declarations whose block, once closed, ends the declaration (no `;` after it). */
+const BLOCK_DECLARATIONS = new Set(["message", "enum", "service", "rpc", "extend", "oneof", "group"]);
+
 /** Cursor over tokens with the helpers both parsers use. */
 export class Cursor {
   p = 0;
   private depth = 0;
+  readonly toks: Tok[];
+  readonly errors: SplitSyntaxError[] = [];
+  private readonly reported = new Set<number>();
 
   /** Runs `parse` one nesting level deeper. */
   nested<T>(at: Tok, parse: () => T): T {
@@ -227,11 +255,81 @@ export class Cursor {
   }
 
   constructor(
-    readonly toks: Tok[],
     readonly src: string,
     /** Skip newline tokens transparently (.proto). */
     readonly skipNewlines: boolean,
-  ) {}
+    /** Keywords that start a declaration only at the top level of the file. */
+    private readonly topLevel: ReadonlySet<string>,
+  ) {
+    const lexErrors: SplitSyntaxError[] = [];
+    this.toks = lex(src, lexErrors);
+    for (const e of lexErrors) this.report(e);
+  }
+
+  /**
+   * Records a syntax error. A line gets one: a second error on it (a string that does not end, then the statement
+   * it cut short) follows from the first. Past `MAX_ERRORS` the cursor jumps to the end of the file.
+   */
+  report(e: SplitSyntaxError): void {
+    if (this.reported.has(e.tok.line) || this.errors.length >= MAX_ERRORS) return;
+    this.reported.add(e.tok.line);
+    this.errors.push(e);
+    if (this.errors.length >= MAX_ERRORS) this.p = this.toks.length - 1;
+  }
+
+  /**
+   * Reads one statement or declaration with `parse`. A syntax error in it is reported and reading goes on after
+   * it: past the end of its line (its `;` in .proto) at its own brace depth, before the `}` of the block it is in,
+   * or before a top-level declaration at the start of a line.
+   */
+  attempt(inBlock: boolean, parse: () => void): void {
+    this.peek();
+    const from = this.p;
+    try {
+      parse();
+    } catch (e) {
+      if (!(e instanceof SplitSyntaxError)) throw e;
+      this.report(e);
+      // From the token the error is about: an unclosed `(` may have read on to the end of the block.
+      const at = this.toks.indexOf(e.tok as Tok, from);
+      if (this.errors.length < MAX_ERRORS) this.p = this.resumeAt(from, at >= 0 && at < this.p ? at : this.p, inBlock);
+    }
+  }
+
+  private resumeAt(from: number, failedAt: number, inBlock: boolean): number {
+    const declaration = BLOCK_DECLARATIONS.has(this.toks[from]!.v);
+    const ends = (t: Tok) => (this.skipNewlines ? t.k === "punct" && t.v === ";" : t.k === "nl");
+    let braces = 0;
+    /** Just past the end of the failed line: where to go on when a `{` in it is not closed. */
+    let lineEnd: number | undefined;
+    for (let p = from; ; p++) {
+      const t = this.toks[p]!;
+      if (t.k === "eof" || (p > from && this.declarationAt(p))) return braces > 0 && lineEnd !== undefined ? lineEnd : p;
+      const past = p >= failedAt;
+      if (past && lineEnd === undefined && ends(t)) lineEnd = p + 1;
+      if (t.k === "punct" && t.v === "{") braces++;
+      else if (t.k === "punct" && t.v === "}") {
+        if (braces === 0) return inBlock && p > from ? p : p + 1;
+        // A `}` that starts a line left of the failed statement closes the block around it, not a `{` in the statement.
+        if (inBlock && this.toks[p - 1]!.k === "nl" && t.col < this.toks[from]!.col) return lineEnd ?? p;
+        braces--;
+        if (braces === 0 && past && this.skipNewlines && declaration) return p + 1;
+      } else if (braces === 0 && past && ends(t)) return p + 1;
+    }
+  }
+
+  /** Whether token `p` starts a top-level declaration at the start of its line (a block above it was left open). */
+  private declarationAt(p: number): boolean {
+    const t = this.toks[p]!;
+    const n = this.toks[p + 1]!;
+    return t.k === "id" && t.col === 1 && this.topLevel.has(t.v) && !(n.k === "punct" && n.v === ":");
+  }
+
+  /** Whether the next token starts a top-level declaration at the start of its line. */
+  atDeclaration(): boolean {
+    this.peek();
+    return this.declarationAt(this.p);
+  }
 
   private skip(): void {
     if (this.skipNewlines) while (this.toks[this.p]!.k === "nl") this.p++;

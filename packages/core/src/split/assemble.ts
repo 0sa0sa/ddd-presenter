@@ -49,6 +49,11 @@ export interface SplitParseResult extends ParseResult {
   /** The assembled data (the shape of the YAML format), for tooling and tests. */
   data?: Record<string, unknown>;
   locate: (path: Path) => Loc | undefined;
+  /**
+   * What a syntax error may have left incomplete: the files that have one, and the parts of the model that read
+   * from them. A semantic diagnostic there could follow from the part that was lost.
+   */
+  incomplete: { files: Set<string>; paths: Path[] };
 }
 
 type Obj = Record<string, unknown>;
@@ -134,7 +139,31 @@ const OPTION_FIELDS: Record<string, readonly string[]> = {
 };
 
 /** Cross-file checks that a syntax error elsewhere makes meaningless (the declaration may be in the unreadable file). */
-const CROSS_FILE = new Set(["missing-flow", "missing-rpc", "unknown-scenario-owner", "unknown-aggregate", "unknown-value-object", "unknown-entity", "missing-proto", "unlisted-context"]);
+const CROSS_FILE = new Set(["missing-flow", "missing-rpc", "unknown-scenario-owner", "unknown-aggregate", "unknown-value-object", "unknown-entity", "missing-proto", "unlisted-context", "unknown-input", "missing-input"]);
+
+/** The sections of a context that read what each kind of source declares (the whole context reads its .proto). */
+const READS: Record<"domain" | "flow", readonly string[]> = {
+  domain: ["aggregates", "value_objects", "use_cases", "queries", "policies"],
+  flow: ["use_cases", "queries", "policies"],
+};
+
+/**
+ * The model paths whose semantic diagnostics a syntax error in these sources makes untrustworthy. The manifest's
+ * relationships read every context's events and the policies that consume them; other contexts' policies read the
+ * events a context's .proto declares and its .domain emits.
+ */
+function incompletePaths(damaged: readonly { kind: "proto" | "domain" | "flow"; context?: string }[], contextNames: readonly string[]): Path[] {
+  const out: Path[] = [];
+  for (const d of damaged) {
+    const ci = d.context === undefined ? -1 : contextNames.indexOf(d.context);
+    if (ci < 0) return [[]];
+    if (d.kind === "proto") out.push(["contexts", ci]);
+    else out.push(...READS[d.kind].map((section) => ["contexts", ci, section]));
+    out.push(["relationships"]);
+    if (d.kind !== "flow") out.push(...contextNames.map((_, i) => ["contexts", i, "policies"]));
+  }
+  return out;
+}
 
 class Assembler {
   readonly bag = new DiagnosticBag();
@@ -151,9 +180,8 @@ class Assembler {
     this.bag.error(code, message, [], { file, ...(tok ? { line: tok.line, column: tok.col } : {}), ...(hint ? { hint } : {}) });
   }
 
-  syntax(file: string, e: unknown): void {
-    if (e instanceof SplitSyntaxError) this.error("syntax", e.message, file, e.tok, e.hint);
-    else throw e;
+  syntax(file: string, e: SplitSyntaxError): void {
+    this.error("syntax", e.message, file, e.tok, e.hint);
   }
 
   /** A `ddd.v1` option value as plain data, reporting fields the option does not have. */
@@ -407,8 +435,10 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
         if (loc) Object.assign(d, loc);
       }
     }
-    return { model, data, diagnostics: a.bag.items, locate: (p) => a.map.locate(p), rangeOf: () => undefined, keyRangeOf: () => undefined };
+    return { model, data, diagnostics: a.bag.items, locate: (p) => a.map.locate(p), rangeOf: () => undefined, keyRangeOf: () => undefined, incomplete: { files: new Set(damaged.map((d) => d.file)), paths: incompletePaths(damaged, contextNames) } };
   };
+  const damaged: { file: string; kind: "proto" | "domain" | "flow"; context?: string }[] = [];
+  const contextNames: string[] = [];
 
   const paths = Object.keys(files).sort();
   const manifests = paths.filter((p) => sourceKind(p) === "manifest");
@@ -432,7 +462,6 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
   const locateManifest = yamlLocator(mdoc, lc, manifestFile);
   a.map.mount([], (rest) => (rest[0] === "contexts" && rest.length > 1 ? undefined : locateManifest(rest)));
 
-  const contextNames: string[] = [];
   const declared = (manifest as Obj).contexts;
   if (declared !== undefined && !Array.isArray(declared)) {
     a.error("invalid-shape", "contexts in ddd.yaml lists the context names in order: contexts: [Ordering, Billing]", manifestFile, locateManifest(["contexts"]) && { line: locateManifest(["contexts"])!.line, col: locateManifest(["contexts"])!.column });
@@ -451,54 +480,58 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
   for (const file of paths) {
     const kind = sourceKind(file);
     const text = files[file]!;
-    try {
-      if (kind === "proto") {
-        if (!isModelSource(file, text)) continue; // not part of the model (another service's or a dependency's proto)
-        const ast = parseProto(text);
-        const ctx = findOption(ast.options, "ddd.v1.context");
-        if (!ctx) continue; // not a model file (e.g. ddd/v1/options.proto, shared protos)
-        const name = ctx.value.k === "msg" ? ctx.value.fields.find((f) => f.name === "name") : undefined;
-        if (!name || name.value.k !== "str") {
-          a.error("missing-key", "(ddd.v1.context) needs the context name: { name: \"Ordering\" }", file, ctx.tok);
-          continue;
-        }
-        const s = sources(name.value.v);
-        if (s.proto) a.error("duplicate-context", `Context ${name.value.v} has two .proto files (${s.proto.file} and ${file})`, file, ctx.tok, "Keep one .proto per context");
-        else s.proto = { file, ast };
-        where.set(name.value.v, { file, tok: ctx.tok });
-      } else if (kind === "domain") {
-        const ast = parseDomain(text);
-        sources(ast.context).domains.push({ file, ast });
-        if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
-      } else if (kind === "flow") {
-        const ast = parseFlow(text);
-        sources(ast.context).flows.push({ file, ast });
-        if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
-      } else if (kind === "scenarios") {
-        const slc = new LineCounter();
-        const doc = parseDocument(text, { lineCounter: slc, uniqueKeys: true, prettyErrors: false });
-        for (const err of doc.errors) {
-          const p = err.linePos?.[0] ?? slc.linePos(err.pos[0]);
-          a.error("yaml-syntax", err.message.split("\n")[0] ?? err.message, file, p && { line: p.line, col: p.col });
-        }
-        if (doc.errors.length) continue;
-        const data = doc.toJS({ maxAliasCount: 50 }) as unknown;
-        if (data === null || data === undefined) continue;
-        if (typeof data !== "object" || Array.isArray(data) || typeof (data as Obj).context !== "string") {
-          a.error("invalid-shape", "A scenarios file starts with context: <Name>, then aggregates: / use_cases: / queries: keyed by name", file, { line: 1, col: 1 });
-          continue;
-        }
-        const o = data as Obj;
-        for (const k of Object.keys(o)) {
-          if (!["context", "aggregates", "use_cases", "queries"].includes(k)) {
-            const l = yamlLocator(doc, slc, file)([k]);
-            a.error("unknown-key", `Unknown key "${k}" in a scenarios file`, file, l && { line: l.line, col: l.column }, "Allowed keys: context, aggregates, use_cases, queries");
-          }
-        }
-        sources(o.context as string).scenarios.push({ file, doc, lc: slc, data: o });
+    if (kind === "proto") {
+      if (!isModelSource(file, text)) continue; // not part of the model (another service's or a dependency's proto)
+      const { ast, errors } = parseProto(text);
+      for (const e of errors) a.syntax(file, e);
+      const ctx = findOption(ast.options, "ddd.v1.context");
+      const name = ctx?.value.k === "msg" ? ctx.value.fields.find((f) => f.name === "name") : undefined;
+      if (errors.length) damaged.push({ file, kind, ...(name?.value.k === "str" ? { context: name.value.v } : {}) });
+      if (!ctx) continue; // not a model file (e.g. ddd/v1/options.proto, shared protos)
+      if (!name || name.value.k !== "str") {
+        a.error("missing-key", "(ddd.v1.context) needs the context name: { name: \"Ordering\" }", file, ctx.tok);
+        continue;
       }
-    } catch (e) {
-      a.syntax(file, e);
+      const s = sources(name.value.v);
+      if (s.proto) a.error("duplicate-context", `Context ${name.value.v} has two .proto files (${s.proto.file} and ${file})`, file, ctx.tok, "Keep one .proto per context");
+      else s.proto = { file, ast };
+      where.set(name.value.v, { file, tok: ctx.tok });
+    } else if (kind === "domain") {
+      const { ast, errors } = parseDomain(text);
+      for (const e of errors) a.syntax(file, e);
+      if (errors.length) damaged.push({ file, kind, ...(ast ? { context: ast.context } : {}) });
+      if (!ast) continue;
+      sources(ast.context).domains.push({ file, ast });
+      if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
+    } else if (kind === "flow") {
+      const { ast, errors } = parseFlow(text);
+      for (const e of errors) a.syntax(file, e);
+      if (errors.length) damaged.push({ file, kind, ...(ast ? { context: ast.context } : {}) });
+      if (!ast) continue;
+      sources(ast.context).flows.push({ file, ast });
+      if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
+    } else if (kind === "scenarios") {
+      const slc = new LineCounter();
+      const doc = parseDocument(text, { lineCounter: slc, uniqueKeys: true, prettyErrors: false });
+      for (const err of doc.errors) {
+        const p = err.linePos?.[0] ?? slc.linePos(err.pos[0]);
+        a.error("yaml-syntax", err.message.split("\n")[0] ?? err.message, file, p && { line: p.line, col: p.col });
+      }
+      if (doc.errors.length) continue;
+      const data = doc.toJS({ maxAliasCount: 50 }) as unknown;
+      if (data === null || data === undefined) continue;
+      if (typeof data !== "object" || Array.isArray(data) || typeof (data as Obj).context !== "string") {
+        a.error("invalid-shape", "A scenarios file starts with context: <Name>, then aggregates: / use_cases: / queries: keyed by name", file, { line: 1, col: 1 });
+        continue;
+      }
+      const o = data as Obj;
+      for (const k of Object.keys(o)) {
+        if (!["context", "aggregates", "use_cases", "queries"].includes(k)) {
+          const l = yamlLocator(doc, slc, file)([k]);
+          a.error("unknown-key", `Unknown key "${k}" in a scenarios file`, file, l && { line: l.line, col: l.column }, "Allowed keys: context, aggregates, use_cases, queries");
+        }
+      }
+      sources(o.context as string).scenarios.push({ file, doc, lc: slc, data: o });
     }
   }
   for (const [name, w] of where) {
@@ -945,12 +978,13 @@ export function modelSourceText(files: Record<string, string>): string {
 
 /**
  * The multi-file sources as one YAML model (for editors that work on YAML, e.g. the Web editor's import).
- * Comments are not carried over; the IR is the same.
+ * Comments are not carried over; the IR is the same. When a source does not read, there is no YAML, and the
+ * diagnostics include the semantic ones of the rest of the model.
  */
 export function splitToYaml(files: Record<string, string>): { yaml?: string; diagnostics: Diagnostic[] } {
   const parsed = parseModelFiles(files);
   const failed = !parsed.data || parsed.diagnostics.some((d) => d.severity === "error" && (d.code === "syntax" || d.code === "yaml-syntax" || d.code === "missing-manifest"));
-  if (failed) return { diagnostics: parsed.diagnostics };
+  if (failed) return { diagnostics: validateModelFiles(files).diagnostics };
   const { schema_version, project, description, generation, security, contexts, relationships, ...rest } = parsed.data!;
   const ordered = { schema_version, project, description, generation, security, ...rest, contexts, relationships };
   const clean = Object.fromEntries(Object.entries(ordered).filter(([, v]) => v !== undefined));
@@ -960,11 +994,14 @@ export function splitToYaml(files: Record<string, string>): { yaml?: string; dia
 /** Parse + semantic validation of the multi-file format (the counterpart of `validateModelText`). */
 export function validateModelFiles(files: Record<string, string>): ValidateResult & { parsed: SplitParseResult } {
   const parsed = parseModelFiles(files);
-  if (!parsed.model || blocksAnalysis(parsed.diagnostics)) {
+  // The parsers keep what they read around a syntax error, so the rest of the model is still worth analysing.
+  if (!parsed.model || blocksAnalysis(parsed.diagnostics.filter((d) => d.code !== "syntax"))) {
     return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false, parsed };
   }
   const analysis = analyzeModel(parsed.model, parsed);
-  const diagnostics: Diagnostic[] = sortDiagnostics([...parsed.diagnostics, ...analysis.diagnostics]);
+  const { files: broken, paths } = parsed.incomplete;
+  const semantic = analysis.diagnostics.filter((d) => !(d.file && broken.has(d.file)) && !paths.some((p) => p.every((x, i) => d.path[i] === x)));
+  const diagnostics: Diagnostic[] = sortDiagnostics([...parsed.diagnostics, ...semantic]);
   return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error"), parsed };
 }
 

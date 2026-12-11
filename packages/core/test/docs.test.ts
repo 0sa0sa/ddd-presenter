@@ -32,7 +32,7 @@ describe("DSL reference §12 (multi-file format)", () => {
   test("the query and policy example parses", () => {
     const md = docs("10-dsl-reference.md").split("## 12. 複数ファイル形式")[1]!;
     const second = md.split("```ddd-flow\n")[2]!.split("```")[0]!;
-    const f = parseFlow(`context CleaningStaff\n${second}`);
+    const f = parseFlow(`context CleaningStaff\n${second}`).ast!;
     expect(f.queries[0]).toMatchObject({ name: "search_invitations", from: "Invitation", returns: ["id", "email", "status"] });
     expect(f.queries[0]!.where.map((w) => [w.field, w.op, w.param ?? w.principal ?? w.value])).toEqual([
       ["status", "eq", "status"],
