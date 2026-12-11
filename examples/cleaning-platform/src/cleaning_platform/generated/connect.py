@@ -152,16 +152,15 @@ def create_connect_app(
         procedure: Procedure, principal: Principal | None, client_ip: str
     ) -> RateDecision:
         limit = RATE_LIMITS.get(procedure.service)
-        if limit is None:
+        early = limit is not None and (limit.by in ("ip", "global") or not procedure.principal)
+        if limit is None or early != (principal is None):
             return RateDecision(allowed=True, headers={})
-        if limit.by == "principal" and principal is not None:
-            subject = str(principal.id)
-        elif limit.by == "tenant" and principal is not None and principal.tenant_id is not None:
+        if principal is None:
+            subject = "*" if limit.by == "global" else client_ip
+        elif limit.by == "tenant" and principal.tenant_id is not None:
             subject = str(principal.tenant_id)
-        elif limit.by == "global":
-            subject = "*"
         else:
-            subject = client_ip
+            subject = str(principal.id)
         decision = limiter.consume(limit, subject)
         return RateDecision(decision.allowed, rate_limit_headers(limit, decision))
 

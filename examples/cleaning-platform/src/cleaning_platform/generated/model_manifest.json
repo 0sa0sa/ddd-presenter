@@ -1,6 +1,6 @@
 {
   "generator": "ddd-presenter",
-  "generator_version": "0.3.2",
+  "generator_version": "0.3.3",
   "schema_version": 1,
   "project": "cleaning-platform",
   "model_sha256": "e78d8de2474e73bc624be8c3700db7e72b093bc2f5e894a347f640ae9e545d46",
@@ -15,7 +15,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/_connect.py",
-      "sha256": "b696b49d25df9568905f1040937c482bec41aef2771d95b9c01a7644215d9a97"
+      "sha256": "b12a0724925caca90a2124c11f88fb8c921d3c21df25290d491131c7ae360075"
     },
     {
       "path": "src/cleaning_platform/generated/_persistence.py",
@@ -51,7 +51,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/application/queries.py",
-      "sha256": "5d9876c4d4947118328a3773fbfa6f0f0760e66b1eddc07c449966454bede205"
+      "sha256": "83fc08ce42cfe76932dfe30a6546262aa2a1d18eefe9ca6ed7ba2b5545d9c973"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/application/read_access.py",
@@ -119,7 +119,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/connect.py",
-      "sha256": "831270745f4b3050443fbb2033c2f42ae20853d0add8515960c2bf90141a9fe3"
+      "sha256": "d41d407c3871fbb7acafc85e61a691826526684ceb49b98d5d0af68dadb2c43e"
     },
     {
       "path": "src/cleaning_platform/generated/proto/buf.yaml",
@@ -247,11 +247,11 @@
     },
     {
       "path": "tests/generated/test_cleaning_staff_search_invitations.py",
-      "sha256": "15d0649e99ea6be239fac1443fe1d33c416b6a3331ea93dd2c32c45833287f9b"
+      "sha256": "5b922a25dec90d2ffdc4c66f641166f9d024065c2bfc19f49eebc08ab3a9d2cc"
     },
     {
       "path": "tests/generated/test_connect.py",
-      "sha256": "1ad1f1530b9b3de87d9dd06af2fbb856a0959615e52b4628930817c67e674592"
+      "sha256": "44233f458da179cbebd313a6d222465721c2f1b230a07946d6fcb81ad52a3db6"
     },
     {
       "path": "tests/generated/test_security.py",

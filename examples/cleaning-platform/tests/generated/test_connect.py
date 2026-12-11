@@ -248,9 +248,9 @@ def test_a_missing_token_answers_401_before_the_body_is_read() -> None:
     assert reply.headers["WWW-Authenticate"] == "Bearer"
 
 
-def test_failed_authentications_use_up_the_client_ip_bucket() -> None:
-    """Guessing tokens is rate limited: each rejected token takes a token of the caller's IP
-    bucket.
+def test_a_limit_per_principal_counts_only_authenticated_callers() -> None:
+    """It applies after authentication, as in the TypeScript server: a rejected token takes no
+    token.
     """
     path = "/cleaning_staff.v1.CleaningStaffService/IssueInvitation"
     limit = RATE_LIMITS[PROCEDURES[path].service]
@@ -259,7 +259,7 @@ def test_failed_authentications_use_up_the_client_ip_bucket() -> None:
     statuses = [
         call(path, app=app, authorization="Bearer x").status for _ in range(limit.requests + 1)
     ]
-    assert statuses == [401] * limit.requests + [429]
+    assert statuses == [401] * (limit.requests + 1)
 
 
 class AnyMessage(BaseModel):
