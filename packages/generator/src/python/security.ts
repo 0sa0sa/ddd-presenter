@@ -10,6 +10,7 @@ import {
   claimType,
   effectiveRateLimit,
   formatPath,
+  generationFeatures,
   rateLimitKey,
   roleIncludes,
   rolePermissions,
@@ -209,7 +210,6 @@ function emailNote(claims: PrincipalClaimIR[]): string[] {
 /** RATE_LIMITS and the files: security.py, rate_limit.py and (bearer_jwt) authentication.py. */
 function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregates: AggregateIR[] }, c: Code, imp: ModuleImports, mod: string): PyFile[] {
   const sec = model.security!;
-  const auth = sec.authentication;
   // The endpoints' rate limits, for a web framework's middleware or dependency. With tenancy, `by: tenant` counts per
   // tenant only where there is one (else per principal, or per IP without a principal).
   const by = (l: RateLimitIR, scope: AccessScope, principal: boolean) => (sec.tenancy ? rateLimitKey(l, scope, principal) : l.by);
@@ -259,7 +259,7 @@ function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregate
       content: `${header(model)}\n\n${docstringLines("Rate limiting for any web framework: token buckets, a pluggable store and the IETF RateLimit header fields (stdlib only).", "").join("\n")}\n\n${rateLimitPy(!!model.security?.tenancy).trimEnd()}\n`,
     },
   ];
-  if (auth?.scheme === "bearer_jwt") {
+  if (generationFeatures(model, "python").jwt) {
     files.push({
       path: modulePath(model, authenticationModule(model)),
       content: `${header(model)}\n\n${docstringLines("Bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725) with PyJWT, for any web framework.", "").join("\n")}\n\n${authenticationPy(model.generation.package).trimEnd()}\n`,

@@ -1,4 +1,4 @@
-import { architectureMarkdown, deriveArchitecture, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
+import { architectureMarkdown, deriveArchitecture, generationFeatures, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
 import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "../output.ts";
 import { apiContexts, apiQueriesFile, clientFile, contextContractFile, contractFile, queriesFile, serverFile } from "./api.ts";
 import { apiTestFile } from "./api-tests.ts";
@@ -19,18 +19,18 @@ import API_RUNTIME_TS from "./templates/api-runtime.ts.txt" with { type: "text" 
 import API_CONNECT_RUNTIME_TS from "./templates/api-connect-runtime.ts.txt" with { type: "text" };
 import { connectFiles, connectTestFile } from "./connect.ts";
 import { connectPlan } from "../connect-plan.ts";
+import { contextQueryPlans, hasQueries } from "../shared.ts";
 import PERSISTENCE_TS from "./templates/persistence.ts.txt" with { type: "text" };
 import RUNTIME_TS from "./templates/runtime.ts.txt" with { type: "text" };
-import { applicationQueriesFile, contextPlans, hasQueries, persistenceTestFile, postgresFile, queryTestFile, rowsFile } from "./queries.ts";
+import { applicationQueriesFile, persistenceTestFile, postgresFile, queryTestFile, rowsFile } from "./queries.ts";
 import { contextSqlFile } from "../sql.ts";
 import TESTING_TS from "./templates/testing.ts.txt" with { type: "text" };
 import { aggregateTestFile, invariantTestFile, testingFile, useCaseTestFile } from "./tests.ts";
 import { propertyTestFile } from "./properties.ts";
 import { tsType } from "./types.ts";
-import { readAccessFile, securityFile, usesJwt } from "./security.ts";
+import { readAccessFile, securityFile } from "./security.ts";
 import { rbacTestFile, securityTestFile } from "./security-tests.ts";
 
-export { usesJwt };
 
 /** Versions written into the scaffolded package.json (customer-owned afterwards). */
 export const TS_DEPENDENCIES = {
@@ -165,7 +165,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     }
     // Read side and PostgreSQL persistence: only for contexts that declare queries (docs/09 §19).
     if (hasQueries(L)) {
-      for (const f of [applicationQueriesFile(L), rowsFile(L), postgresFile(L), persistenceTestFile(L), ...contextPlans(L).map((p) => queryTestFile(L, p))]) gen(f.path, f.content);
+      for (const f of [applicationQueriesFile(L), rowsFile(L), postgresFile(L), persistenceTestFile(L), ...contextQueryPlans(L).map((p) => queryTestFile(L, p))]) gen(f.path, f.content);
       const sql = contextSqlFile(model, ca);
       if (sql) gen(sql.path, sql.content);
     }
@@ -175,7 +175,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
   if (layouts.some(hasQueries)) {
     gen(P.file(P.persistenceRuntime), template("Read side and PostgreSQL runtime: SQL client port, cursor codec (HMAC-SHA256), keyset paging, pg_trgm similarity, optimistic locking (no model-specific code).", templateSections(PERSISTENCE_TS, { security: !!model.security, tenancy: !!model.security?.tenancy, rls: !!model.security?.tenancy?.rls })));
   }
-  const api = model.generation.typescript.api;
+  const { httpApi: api, jwt } = generationFeatures(model, "typescript");
   if (api) {
     // Not re-exported from generated/index.ts or a context's index.ts: a backend importing the domain never loads
     // TanStack Query. Shared modules live in generated/api/, each context's contract and queries in generated/<context>/api/.
@@ -193,7 +193,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     if (secured) {
       gen(P.file(P.apiModule("rate-limit")), template("Rate limiting of the HTTP API: a token bucket per endpoint and caller, a pluggable store, the IETF RateLimit header fields (no dependencies).", templateSections(API_RATE_LIMIT_TS, { tenancy: !!model.security?.tenancy })));
     }
-    if (usesJwt(model)) {
+    if (jwt) {
       gen(P.file(P.apiModule("authentication")), template("Bearer JWT authentication of the HTTP API (RFC 6750, RFC 7519, RFC 8725) with jose.", API_AUTHENTICATION_TS));
     }
     if (queries) {
@@ -294,7 +294,8 @@ function extensionsScaffold(L: TsLayout): { path: string; content: string } {
 
 function packageJson(model: ModelIR): string {
   const bun = model.generation.typescript.testRunner === "bun";
-  const api = !!model.generation.typescript.api;
+  const { httpApi, jwt } = generationFeatures(model, "typescript");
+  const api = !!httpApi;
   const name = model.project.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "") || "domain";
   const pkg = {
     name,
@@ -306,7 +307,7 @@ function packageJson(model: ModelIR): string {
     dependencies: {
       ...(api ? { "@tanstack/react-query": TS_API_DEPENDENCIES["@tanstack/react-query"] } : {}),
       "decimal.js": TS_DEPENDENCIES["decimal.js"],
-      ...(usesJwt(model) ? { jose: TS_SECURITY_DEPENDENCIES.jose } : {}),
+      ...(jwt ? { jose: TS_SECURITY_DEPENDENCIES.jose } : {}),
       ...(api ? { react: TS_API_DEPENDENCIES.react } : {}),
       zod: TS_DEPENDENCIES.zod,
     },

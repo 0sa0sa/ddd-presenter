@@ -12,9 +12,9 @@ import { camel, ident, kebab, pascal, prop, toSnake } from "./names.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { zodSchema } from "./types.ts";
 import { readAccessName } from "./security.ts";
-import { contextPlans, hasQueries, inputName, itemName, pageName, queryClass } from "./queries.ts";
+import { inputName, itemName, pageName, queryClass } from "./queries.ts";
 import type { QueryPlan } from "@ddd/core";
-import { protectedAggregates, protectedQuery } from "../shared.ts";
+import { contextQueryPlans, hasQueries, protectedAggregates, protectedQuery } from "../shared.ts";
 
 /** `readonly name?: Pick<Type, "member">;` at `depth`, broken like Prettier breaks long type arguments. */
 function pickLine(c: Code, depth: number, name: string, type: string, member: string): void {
@@ -356,7 +356,7 @@ export function contextContractFile(L: TsLayout, api: ApiSettings): TsFile {
     else c.block(`export const ${jsonName(o.name)} = z.object(`, () => c.lines_(fields), ");");
     c.line(`export type ${jsonName(o.name)} = z.output<typeof ${jsonName(o.name)}>;`);
   }
-  const plans = contextPlans(L);
+  const plans = contextQueryPlans(L);
   for (const plan of plans) {
     const ag = plan.aggregate;
     const fields = plan.returns.map((f) => `${prop(f)}: ${jsonSchema(L, L.tsFieldType(ag.name, f)!, imp, ag.fields.find((x) => x.name === f)?.constraints ?? {})},`);
@@ -495,7 +495,7 @@ export function serverFile(P: TsPaths, Ls: TsLayout[]): TsFile {
           imp.value(P.apiModule("query-runtime"), "queryRoute");
           imp.namespace(L.queries, `${ns}Queries`);
           c.block("readonly queries?:", () => {
-            for (const plan of contextPlans(L)) {
+            for (const plan of contextQueryPlans(L)) {
               pickLine(c, 3, queryKey(plan), `${ns}Queries.${queryClass(plan)}`, "execute");
               routes.push(`queryRoute(contract.${key}.queries.${queryKey(plan)}, (d) => d.${key}?.queries?.${queryKey(plan)}),`);
             }
@@ -606,7 +606,7 @@ export function clientFile(P: TsPaths, Ls: TsLayout[]): TsFile {
         if (hasQueries(L)) {
           imp.value(P.apiModule("query-runtime"), "queryCaller");
           c.block("queries:", () => {
-            for (const plan of contextPlans(L)) c.line(`${queryKey(plan)}: queryCaller(transport, queries.${queryKey(plan)}, errors),`);
+            for (const plan of contextQueryPlans(L)) c.line(`${queryKey(plan)}: queryCaller(transport, queries.${queryKey(plan)}, errors),`);
           }, ",");
         }
       }, ";");
@@ -673,7 +673,7 @@ export function queriesFile(L: TsLayout): TsFile {
           const kind = idKind(L, ag);
           const T = idParam(kind);
           const call = (id: string) => `api.${key}.aggregates.${prop(toSnake(ag.name))}(${id}, { signal })`;
-          const own = contextPlans(L).filter((p) => p.aggregate.name === ag.name);
+          const own = contextQueryPlans(L).filter((p) => p.aggregate.name === ag.name);
           c.block(`${aggregateKey(ag.name)}:`, () => {
             c.line(`all: () => [{ ...${base} }] as const,`);
             if (own.length) c.comment(`Prefix of every list query of ${ag.name} (${own.map(queryKey).join(", ")}): the mutations that save it invalidate them.`);

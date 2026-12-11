@@ -11,7 +11,7 @@
  * bundle uses it. Design and sources: docs/09 §23; contract of ARCHITECTURE.md: docs/05.
  */
 import type { Path } from "./diagnostics.ts";
-import type { AuthorizeIR, ContextIR, GenerationTarget, ModelIR, RateLimitIR, StepIR, UseCaseIR } from "./ir.ts";
+import type { ApiSettings, AuthorizeIR, ContextIR, GenerationTarget, ModelIR, RateLimitIR, StepIR, UseCaseIR } from "./ir.ts";
 import { parseEventRef, pascal, type Analysis } from "./validate.ts";
 import { effectiveRateLimit, isTenantScoped, servedOverHttp, touchedAggregates } from "./security.ts";
 
@@ -105,15 +105,29 @@ export function architectureView(arch: Architecture, level: ArchLevel): ArchView
   return arch.contexts.find((v) => v.level === level);
 }
 
-/** Whether the model generates the TypeScript HTTP API (and its TanStack Query client). */
-export function generatesHttpApi(model: ModelIR, target: GenerationTarget = model.generation.target): boolean {
-  return target === "typescript" && !!model.generation.typescript.api;
+/** Which transports and security parts a generator run emits for a model and target (docs/09 §23, §25). */
+export interface GenerationFeatures {
+  readonly target: GenerationTarget;
+  /** TypeScript: the HTTP API and its TanStack Query client (`generation.typescript.api`), Connect optionally over it. */
+  readonly httpApi: ApiSettings | undefined;
+  /** Python: the use cases and queries as a Connect WSGI app (`generation.python.connect`). */
+  readonly pythonConnect: { basePath: string } | undefined;
+  /** The generated code verifies bearer JWTs (Python: the PyJWT authenticator; TypeScript: jose, only with the HTTP API). */
+  readonly jwt: boolean;
 }
 
-/** Whether the generated code verifies bearer JWTs (Python: PyJWT authenticator; TypeScript: only with the HTTP API). */
-export function generatesJwt(model: ModelIR, target: GenerationTarget = model.generation.target): boolean {
-  if (model.security?.authentication?.scheme !== "bearer_jwt") return false;
-  return target === "python" || generatesHttpApi(model, target);
+/** The one place that decides what a run generates: both generators, the architecture and the flows read this. */
+export function generationFeatures(model: ModelIR, target: GenerationTarget = model.generation.target): GenerationFeatures {
+  const httpApi = target === "typescript" ? model.generation.typescript.api : undefined;
+  const python = model.generation.python;
+  const pythonConnect = target === "python" && python?.connect ? { basePath: python.basePath } : undefined;
+  const bearer = model.security?.authentication?.scheme === "bearer_jwt";
+  return { target, httpApi, pythonConnect, jwt: bearer && (target === "python" || !!httpApi) };
+}
+
+/** `generationFeatures(model, target).httpApi` as a boolean; remove once flows.ts reads `generationFeatures`. */
+export function generatesHttpApi(model: ModelIR, target: GenerationTarget = model.generation.target): boolean {
+  return !!generationFeatures(model, target).httpApi;
 }
 
 /** `rate 60/min by tenant` */
@@ -242,8 +256,8 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
   /** The generator's target (`ddd generate --target` may differ from `generation.target`). */
   const target = options.target ?? model.generation.target;
   const lang = target === "typescript" ? "TypeScript" : "Python";
-  const http = generatesHttpApi(model, target);
-  const jwt = generatesJwt(model, target);
+  const { httpApi, pythonConnect, jwt } = generationFeatures(model, target);
+  const http = !!httpApi;
   const withQueries = model.contexts.filter((c) => c.queries.length > 0);
   const trigram = withQueries.some((c) => c.queries.some((q) => q.search?.mode === "trigram"));
   const defaultRate = sec?.rateLimits.default;
@@ -345,7 +359,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
     t("What `ddd generate` produces for this model and target, and how the parts talk.", "このモデルとターゲットで ddd generate が生成するものと、そのつながり"),
   );
   const apiPath: Path = ["generation", "typescript", "api"];
-  if (http) {
+  if (httpApi) {
     L2.add({
       id: "ctr:web-client",
       kind: "container",
@@ -362,27 +376,26 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
       label: "HTTP API",
       technology: t("TypeScript, Web-standard fetch handler, zod", "TypeScript・Web 標準の fetch ハンドラ・zod"),
       description: t(
-        `Contract, server routes and error mapping under ${model.generation.typescript.api!.basePath || "/"}.${sec ? " Authenticates, authorizes and rate limits every request." : ""}${model.generation.typescript.api!.connect ? " Also serves the protobuf contract (generated/proto) over the Connect protocol." : ""}`,
-        `${model.generation.typescript.api!.basePath || "/"} 以下の契約・サーバーのルート・エラーの対応づけ。${sec ? "すべてのリクエストを認証・認可・レート制限する。" : ""}${model.generation.typescript.api!.connect ? "protobuf の契約（generated/proto）を Connect プロトコルでも出す。" : ""}`,
+        `Contract, server routes and error mapping under ${httpApi.basePath || "/"}.${sec ? " Authenticates, authorizes and rate limits every request." : ""}${httpApi.connect ? " Also serves the protobuf contract (generated/proto) over the Connect protocol." : ""}`,
+        `${httpApi.basePath || "/"} 以下の契約・サーバーのルート・エラーの対応づけ。${sec ? "すべてのリクエストを認証・認可・レート制限する。" : ""}${httpApi.connect ? "protobuf の契約（generated/proto）を Connect プロトコルでも出す。" : ""}`,
       ),
       path: apiPath,
-      badges: [model.generation.typescript.api!.basePath || "/", model.generation.typescript.api!.connect && "Connect", jwt && "JWT", defaultRate && rateBadge(defaultRate), tenancy && "tenant"],
+      badges: [httpApi.basePath || "/", httpApi.connect && "Connect", jwt && "JWT", defaultRate && rateBadge(defaultRate), tenancy && "tenant"],
       code: [{ area: "api" }],
     });
   }
-  const pyConnect = target === "python" && !!model.generation.python?.connect;
-  if (pyConnect) {
+  if (pythonConnect) {
     L2.add({
       id: "ctr:connect",
       kind: "container",
       label: t("Connect API", "Connect API"),
       technology: t("Python, WSGI application (Connect protocol, JSON and binary)", "Python・WSGI アプリ（Connect プロトコル、JSON とバイナリ）"),
       description: t(
-        `The use cases and queries as the rpcs of the protobuf contract (generated/proto) under ${model.generation.python!.basePath || "/"}.`,
-        `${model.generation.python!.basePath || "/"} 以下で、Use case とクエリを protobuf の契約（generated/proto）の rpc として出す。`,
+        `The use cases and queries as the rpcs of the protobuf contract (generated/proto) under ${pythonConnect.basePath || "/"}.`,
+        `${pythonConnect.basePath || "/"} 以下で、Use case とクエリを protobuf の契約（generated/proto）の rpc として出す。`,
       ),
       path: ["generation", "python"],
-      badges: [model.generation.python!.basePath || "/", "Connect"],
+      badges: [pythonConnect.basePath || "/", "Connect"],
       code: [{ area: "api" }],
     });
   }
@@ -488,9 +501,9 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
   }
   // L2 relations
   const entry = (ctxName: string) => (http ? "ctr:http-api" : `ctr:app:${ctxName}`);
-  if (http) {
+  if (httpApi) {
     for (const name of persons) L2.link(`person:${name}`, "ctr:web-client", t("uses", "使う"));
-    const wire = model.generation.typescript.api!.connect ? "HTTPS JSON / Connect" : "HTTPS JSON";
+    const wire = httpApi.connect ? "HTTPS JSON / Connect" : "HTTPS JSON";
     L2.link("ctr:web-client", "ctr:http-api", t("calls", "呼び出す"), { technology: jwt ? `${wire}, Bearer JWT` : wire });
     if (jwt) L2.link("ctr:web-client", "ctr:idp", t("signs in, obtains JWT", "サインインして JWT を得る"), { technology: "OIDC" });
     if (sec) L2.link("ctr:http-api", "ctr:security", t("authenticates, authorizes, rate limits", "認証・認可・レート制限"));
@@ -498,7 +511,7 @@ export function deriveArchitecture(model: ModelIR, analysis?: Analysis, options:
     for (const [name, a] of actors) if (a.external) for (const c of a.contexts) L2.link(`person:${name}`, entry(c), t("uses (in-process API)", "使う（プロセス内 API）"));
   }
   for (const r of sec?.platformRoles ?? []) for (const c of crossTenantContexts) L2.link(`role:${r.name}`, entry(c), t("operates across tenants", "テナントをまたいで操作"), { technology: "cross_tenant" });
-  if (pyConnect) {
+  if (pythonConnect) {
     if (sec) L2.link("ctr:connect", "ctr:security", t("authenticates, rate limits", "認証・レート制限"), { technology: t("in-process call", "プロセス内呼び出し") });
     for (const ctx of model.contexts) {
       if (ctx.useCases.some(servedOverHttp) || ctx.queries.length) L2.link("ctr:connect", `ctr:app:${ctx.name}`, t("runs use cases and queries", "ユースケース・クエリを実行"), { technology: t("in-process call", "プロセス内呼び出し") });

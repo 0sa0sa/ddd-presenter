@@ -6,8 +6,12 @@
 import {
   claimType,
   formatPath,
+  leadingLoads,
+  planQuery,
   queryScope,
   requiresPrincipal,
+  tableOf,
+  walkExpr,
   type AggregateIR,
   type ColumnIR,
   type ContextAnalysis,
@@ -19,6 +23,7 @@ import {
   type ScenarioThenIR,
   type SecurityIR,
   type StepIR,
+  type TableIR,
   type TExpr,
   type Type,
   type UseCaseIR,
@@ -82,6 +87,33 @@ export function bindings(steps: StepIR[], out = new Map<string, string>()): Map<
   return out;
 }
 
+/** How a use case is authorized (only when `security` is declared and it needs a principal). */
+export interface UseCaseAuthorization {
+  roles: string[];
+  /** Permissions any of which admits the principal (map-form roles). */
+  permissions: string[];
+  /** The typed `allow_if`, if any. */
+  rule?: TExpr;
+  /** The leading load after which `allow_if` runs; undefined → first, before any step. */
+  after?: StepIR;
+}
+
+export function useCaseAuthorization(L: ContextView, uc: UseCaseIR): UseCaseAuthorization | undefined {
+  if (!L.model.security || !requiresPrincipal(uc)) return undefined;
+  const a = uc.authorize!;
+  const permissions = a.permissions ?? [];
+  if (a.allowIf === undefined) return { roles: a.roles, permissions };
+  const rule = L.ca.exprs.get(formatPath([...a.path, "allow_if"]));
+  if (!rule) throw new Error(`missing typed allow_if of ${uc.name}`);
+  const used = new Set<string>();
+  walkExpr(rule, (n) => {
+    if (n.t === "local") used.add(n.name);
+  });
+  let after: StepIR | undefined;
+  for (const l of leadingLoads(uc.steps)) if (used.has(l.as)) after = l;
+  return { roles: a.roles, permissions, rule, ...(after ? { after } : {}) };
+}
+
 export interface ResolvedPolicy {
   policy: PolicyIR;
   info: PolicyInfo;
@@ -102,6 +134,21 @@ export function policyArgExpr(L: ContextView, p: PolicyIR, input: string): TExpr
   const e = L.ca.exprs.get(formatPath([...p.path, "args", input]));
   if (!e) throw new Error(`missing typed policy argument ${p.name}.${input}`);
   return e;
+}
+
+/** The resolved queries of the context. */
+export function contextQueryPlans(L: ContextView): QueryPlan[] {
+  return (L.ca.ir.queries ?? []).map((q) => planQuery(L.ca.ir, L.ca.fieldTypes, q, L.model.security)!);
+}
+
+/** The read side and PostgreSQL persistence are generated only for contexts that declare queries (docs/09 §19). */
+export function hasQueries(L: ContextView): boolean {
+  return (L.ca.ir.queries ?? []).length > 0;
+}
+
+/** Tables of every aggregate of the context (a context with queries persists all of them). */
+export function contextTables(L: ContextView): TableIR[] {
+  return L.ca.ir.aggregates.map((a) => tableOf(L.ca.ir, L.ca.fieldTypes, a, L.model.security));
 }
 
 /** How a column's values are read back (the in-memory readers compare by this kind). */
