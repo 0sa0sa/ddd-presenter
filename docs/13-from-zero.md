@@ -485,7 +485,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 | 対象 | 変わること |
 |---|---|
-| 生成器の版 | 0.3.0（wave 1・2）、0.3.1（wave 3。Python の Connect の認証の流れ）。既存のプロジェクトは再生成が要る。出力が変わったのに版を上げないと `output-stamp.test.ts` が落ちる（`UPDATE_STAMP=1` で記録） |
+| 生成器の版 | 0.3.0（wave 1・2）、0.3.1・0.3.2・0.3.3（wave 3。下の表）。既存のプロジェクトは再生成が要る。出力が変わったのに版を上げないと `output-stamp.test.ts` が落ちる（`UPDATE_STAMP=1` で記録） |
 | テナントの表 | 主キーが `(tenant_id, id)`。既存の DB には DDL の移行が要る（[ADR 0022](adr/0022-multi-tenancy-and-rbac.md)） |
 | `TenantMismatch` | 両 target でドメインエラーではなくなった（TS は `Error`、Python は `Exception`）。HTTP は 500、Python Connect は `internal`。TS では `details` を取らない |
 | Python の永続化 | Use case はリポジトリではなく Unit of Work の工場を受け取り、呼び出しごとに接続・トランザクション・リポジトリを持つ。冪等キーを別のコマンドに使うと `IdempotencyKeyReused` |
@@ -508,8 +508,16 @@ wave 3 で変わる点（`wave3-integrate`）:
 | 証明（サーバー） | 完了した証明の結果を `version_artifacts` に保存し、再起動しても残る。同じ本文の版は（別のプロジェクトでも）保存した結果を使う。`model_versions.generates` 列はこの表に移った（マイグレーションあり）。`@ddd/verify` の版が変わると古い結果は使わない（[ADR 0034](adr/0034-stored-proofs.md)） |
 | `@ddd/verify` | 0.1.1。証明の前提の文の長さの 1 行が変わった（UTF-16 で数えうるという古い文を消した）。保存した 0.1.0 の結果は使われず、証明し直す |
 | 複数ファイル形式の構文エラー | 構文エラーのあとも読み続け、ファイルごとにすべての構文エラーを出す（100 件まで）。ほかのファイルの意味の診断と状態機械の検査は消えない。`ddd validate`・LSP・Web で同じ |
-| 名前の変更 | 両形式で、名前ではなく宣言への参照をたどって変える。別のコンテキストや別の集約に同名の宣言があっても断らず、選んだ方だけを変える。VS Code に「参照の一覧」が増えた（[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)） |
-| Python の Connect（生成器 0.3.1） | `public` の rpc は認証しない（前は不正なトークンで `unauthenticated`）。principal の rpc に資格情報がなければ、本文を読む前に `unauthenticated`（前は Use case が `principal=None` で断った）。テナントの rpc で現在のテナントがなければ、テナントがないことを示す `unauthenticated`。資格情報がない要求も IP のバケットからトークンを 1 つ使う。生成する `test_connect.py` が変わる（[ADR 0033](adr/0033-service-plan.md)） |
+| 名前の変更 | 両形式で、名前ではなく宣言への参照をたどって変える。別のコンテキストや別の集約に同名の宣言があっても断らず、選んだ方だけを変える。VS Code に「参照の一覧」が増えた（[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。フィールド・Enum の値・Use case も、規則・シナリオのデータ・クエリ・ポリシーの引数・`.proto` の rpc と Request/Response の名前までたどって変える。Use case のコマンドが Use case の名前の PascalCase なら、どちらを変えても両方が変わる。`new { id }` のような短い書き方は、変えたあと `ident: id` の形になり、戻せば元の形に戻る。YAML のエイリアスで届くデータはアンカーで変える。複数ファイル形式の補完に、コマンドとエラーの詳細のフィールドが出る |
+| Python の Connect（生成器 0.3.1） | `public` の rpc は認証しない（前は不正なトークンで `unauthenticated`）。principal の rpc に資格情報がなければ、本文を読む前に `unauthenticated`（前は Use case が `principal=None` で断った）。テナントの rpc で現在のテナントがなければ、テナントがないことを示す `unauthenticated`。資格情報がない要求も IP のバケットからトークンを 1 つ使う（0.3.3 で変わった。下の行）。生成する `test_connect.py` が変わる（[ADR 0033](adr/0033-service-plan.md)） |
+| 生成器 0.3.2（TS） | ランタイムの `max_digits` が Pydantic と同じ数え方になった（`fitsMaxDigits`）。前は `max_digits: 6, decimal_places: 2` で 99999 を受け、`max_digits` と `decimal_places` が等しいとどの 0 も受けた。今はどちらも断る（0 については §4.6） |
+| 生成器 0.3.2（Python） | ランタイムに `Integer`（±(2^53−1) の外を断る `Annotated[int, AfterValidator]`）。Integer のフィールドはすべて（値オブジェクト、エンティティ、集約、コマンド、クエリの引数と項目、イベント、JSON の列）この型で注釈される。前は Python だけがどんな `int` も受けた |
+| 生成器 0.3.3（Python のクエリ） | ページングの `limit` の型が `int` から `Integer` になった。生成した関数の型注釈が変わるので、呼び出し側の型検査には破壊的な変更。`limit=2**53` は断られる |
+| 生成器 0.3.3（Python の Connect） | 解読器は 13 種の壊れた入力（不正な UTF-8、フィールドと合わないワイヤー型、途中で切れた固定長、64 ビットを超える varint、protobuf の範囲外の Timestamp、100 段を超える入れ子など）をすべて `ConnectInputError` にする。前は `UnicodeDecodeError`・`ValueError`・`RecursionError` が漏れるか、壊れた値を読んだ。1000 年より前の Timestamp も Linux で 4 桁の年で出す。rate limit は `ServicePlan` の順で数える。IP と全体の rate limit（と public の rpc のすべての rate limit）は認証の前、principal とテナントの rate limit は認証のあと。不正なトークンや資格情報のない要求は、もう IP のバケットのトークンを使わない（§4.6）。生成する `test_connect.py` は順ごとのテストになる |
+| `@ddd/verify` 0.1.2 | Z3 と Lean が `max_digits` と `pattern` を見る。生成したコードが断る値を「証明」と言わなくなった（例: `max_digits: 4` での `Meter.set(12345)`）。制約の文に `pattern` が出る。結果が変わるのは新しい fixtures（digits、pattern）だけ。版が変わったので、保存した証明の結果は使われず、証明し直す |
+| `@ddd/verify` 0.1.3 | Integer の範囲を証明で仮定し、Integer のフィールドに制約の義務が付く。範囲の外に出る操作（例: `Counter.add` を 2^53−2 と 2 で）は証明できなくなる。保存した結果は証明し直す |
+| Inspector（Web） | Use case の手順を `.flow` の書き方で表示する（前は独自の番号付けで、`let` を出さなかった）。図の Use case の箱も同じ手順を出す。Use case・フィールド・Enum の値に名前の入力欄があり、Enter で参照ごと変える。断られたら理由を出し、元の名前に戻す |
+| パッケージ（ライブラリを import する人） | ボード・ワークショップ・draw.io・同期・assist・facilitator は `@ddd/board`、PM への質問・証明の質問と Markdown・フロー図・条件・振る舞いの差分は `@ddd/review` に移った。`planQuery` と `QueryPlan` は `@ddd/generator` に移った。`@ddd/core` は移した board と review の名前を非推奨の再 export で 1 リリース残す（§4.6）。証明の報告の型、`tableOf`、クエリの検査、rulecheck は core に残る |
 | Python のランタイム | 出力はバイト単位で同じ。`bun run check` が ruff と mypy `--strict` をかける |
 | CLI | `ddd verify --lean/--prove` のヘルプに「実験的」。`bun run check --strict` は Lean のテストの飛ばしだけでは失敗しない |
-| 内部の名前（利用者には見えない） | `connect-plan.ts` は `service-plan.ts`。`generatesHttpApi` は `generationFeatures(model, target)`。`declaredErrors` は `operationPlan`。`board-authorship.ts`・`boardMerge.ts` は削除。docs/09 は ADR の索引（`docs/adr/`） |
+| 内部の名前（利用者には見えない） | `scripts/consumers.ts` を `bun run check` で回す。`connect-plan.ts` は `service-plan.ts`。`generatesHttpApi` は `generationFeatures(model, target)`。`declaredErrors` は `operationPlan`。`board-authorship.ts`・`boardMerge.ts` は削除。docs/09 は ADR の索引（`docs/adr/`） |
