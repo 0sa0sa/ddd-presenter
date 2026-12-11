@@ -1,7 +1,7 @@
 # ADR 0009. draw.io の読み込みと書き出し
 
 - 日付: 2026-09-29
-- 状態: STATUS_9
+- 状態: 採用。「新しいボードとして読み込む」は操作で送る（[ADR 0030](0030-board-saves-as-operations.md)）
 - 元: docs/09 §9。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 - draw.io のファイルは DOM を使わない小さな XML 読み取りで読む（ブラウザ・サーバー・テストで同じコードを使うため）。圧縮ページは fflate で展開する（core の依存に追加）。

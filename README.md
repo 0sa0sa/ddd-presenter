@@ -93,13 +93,13 @@ bun run ddd generate model.ddd.yaml   # 初回は package.json・tsconfig.json�
 npm install && npm run typecheck && npm test   # または bun install && bun run typecheck && bun run test
 ```
 
-Value Object・コマンド・イベントは Zod スキーマと推論型、Entity・Aggregate は不変のクラス（`X.from(...)` で検証して作る）、操作は `Transition<T>`（新しい状態と発生イベント）を返す。Decimal は decimal.js、UUID は `Id<"Order">` のようなブランド型。詳しい対応は [docs/05 §8](docs/05-generation-and-architecture.md) と [docs/09 §14](docs/09-implementation-decisions.md)。
+Value Object・コマンド・イベントは Zod スキーマと推論型、Entity・Aggregate は不変のクラス（`X.from(...)` で検証して作る）、操作は `Transition<T>`（新しい状態と発生イベント）を返す。Decimal は decimal.js、UUID は `Id<"Order">` のようなブランド型。詳しい対応は [docs/05 §8](docs/05-generation-and-architecture.md) と [ADR 0014](docs/adr/0014-typescript-zod.md)。
 
 #### HTTP API と TanStack Query のクライアント（オプトイン）
 
-`api: { base_path: /api, connect: true }` にすると、同じ Use case とクエリを Connect プロトコル（protobuf JSON とバイナリ）でも出す（サーバー `generated/api/connect.ts`、型付きのクライアント `connect-client.ts`、契約は `generated/proto/`。docs/10 §1.2、docs/09 §25）。Python target では `generation.python: { connect: true }` で WSGI アプリ（`generated/connect.py`）を生成する（docs/10 §1.3）。
+`api: { base_path: /api, connect: true }` にすると、同じ Use case とクエリを Connect プロトコル（protobuf JSON とバイナリ）でも出す（サーバー `generated/api/connect.ts`、型付きのクライアント `connect-client.ts`、契約は `generated/proto/`。docs/10 §1.2、[ADR 0025](docs/adr/0025-connect-protocol.md)）。Python target では `generation.python: { connect: true }` で WSGI アプリ（`generated/connect.py`）を生成する（docs/10 §1.3）。
 
-`typescript.api` を書くと、Use case ごとの `POST /api/<context>/<use-case>` と Aggregate ごとの `GET /api/<context>/<aggregate>/:id` の契約（Zod）、Web 標準のハンドラ（`Request` → `Response`）、型付きのクライアントと TanStack Query v5 のクエリファクトリ（キーと queryOptions を Aggregate ごとに1つのオブジェクトにまとめたもの）と mutationOptions を生成する。カスタムフックは生成しない（TkDodo の最近の記事に沿う。[docs/05 §8](docs/05-generation-and-architecture.md)・[docs/09 §18](docs/09-implementation-decisions.md)）。
+`typescript.api` を書くと、Use case ごとの `POST /api/<context>/<use-case>` と Aggregate ごとの `GET /api/<context>/<aggregate>/:id` の契約（Zod）、Web 標準のハンドラ（`Request` → `Response`）、型付きのクライアントと TanStack Query v5 のクエリファクトリ（キーと queryOptions を Aggregate ごとに1つのオブジェクトにまとめたもの）と mutationOptions を生成する。カスタムフックは生成しない（TkDodo の最近の記事に沿う。[docs/05 §8](docs/05-generation-and-architecture.md)・[ADR 0018](docs/adr/0018-tanstack-query-client.md)）。
 
 ```yaml
   typescript:
@@ -159,7 +159,7 @@ queryClient.invalidateQueries({ queryKey: [{ scope: "cleaning-staff" }] }); // �
 
 #### 認証・認可・レート制限（`security`、オプトイン）
 
-モデルに `security` を書くと、Principal（呼び出し元）の型、Use case と読み取りの認可（ロールは何も読み込む前、`allow_if` は読み込んだ Aggregate に対して変更の前）、HTTP API の bearer JWT 認証（jose / PyJWT、RFC 8725）とトークンバケットのレート制限（429 と IETF の RateLimit ヘッダー）を生成する。書くと既定は拒否で、すべての Use case・Aggregate・クエリに `authorize` が要る（[docs/10 §11](docs/10-dsl-reference.md)・[docs/05 §8](docs/05-generation-and-architecture.md)・[docs/09 §20](docs/09-implementation-decisions.md)）。
+モデルに `security` を書くと、Principal（呼び出し元）の型、Use case と読み取りの認可（ロールは何も読み込む前、`allow_if` は読み込んだ Aggregate に対して変更の前）、HTTP API の bearer JWT 認証（jose / PyJWT、RFC 8725）とトークンバケットのレート制限（429 と IETF の RateLimit ヘッダー）を生成する。書くと既定は拒否で、すべての Use case・Aggregate・クエリに `authorize` が要る（[docs/10 §11](docs/10-dsl-reference.md)・[docs/05 §8](docs/05-generation-and-architecture.md)・[ADR 0020](docs/adr/0020-auth-and-rate-limits.md)）。
 
 ```yaml
 security:
@@ -203,7 +203,7 @@ Python（HTTP 層は生成しない）は `generated/security.py`（Principal・
 
 #### マルチテナントとロールの継承・権限（`security.tenancy` / マップ形式の `roles`）
 
-`roles` をマップで書くと、ロールの継承（`inherits`）と権限（`permissions`、`resource.action`）を書け、`authorize: { permissions: [...] }` と `allow_if` の `has_permission(principal, x.y)` で認可する（継承は生成時に解決した凍結したマップ）。`security.tenancy` を書くと、テナント（JWT の `claim` だけから決まる）ごとに行を分ける: テナントの Aggregate は暗黙の `tenant_id` を持ち、リポジトリは `get(tenant, id)` / `save(tenant, aggregate)`、クエリの SQL はいつも `tenant_id = $1` で絞り、PostgreSQL の DDL には（`rls: on`、既定なら）行レベルセキュリティのポリシーが入る（リポジトリとリーダーはトランザクションの中で `set_config('app.tenant_id', ..., true)` を送る）。テナントをまたぐ運用は `platform_roles` と `cross_tenant: true`（監査ポート `CrossTenantAudit` に記録してから）、全テナント共有の参照データは Aggregate の `tenancy: global`。HTTP API はテナントのないトークンに 401、`tenantOf` でパスのテナントが違えば 403、`by: tenant` でテナントごとのレート制限（[docs/10 §11.1〜§11.3](docs/10-dsl-reference.md)・[docs/05 §8](docs/05-generation-and-architecture.md)・[docs/09 §22](docs/09-implementation-decisions.md)）。
+`roles` をマップで書くと、ロールの継承（`inherits`）と権限（`permissions`、`resource.action`）を書け、`authorize: { permissions: [...] }` と `allow_if` の `has_permission(principal, x.y)` で認可する（継承は生成時に解決した凍結したマップ）。`security.tenancy` を書くと、テナント（JWT の `claim` だけから決まる）ごとに行を分ける: テナントの Aggregate は暗黙の `tenant_id` を持ち、リポジトリは `get(tenant, id)` / `save(tenant, aggregate)`、クエリの SQL はいつも `tenant_id = $1` で絞り、PostgreSQL の DDL には（`rls: on`、既定なら）行レベルセキュリティのポリシーが入る（リポジトリとリーダーはトランザクションの中で `set_config('app.tenant_id', ..., true)` を送る）。テナントをまたぐ運用は `platform_roles` と `cross_tenant: true`（監査ポート `CrossTenantAudit` に記録してから）、全テナント共有の参照データは Aggregate の `tenancy: global`。HTTP API はテナントのないトークンに 401、`tenantOf` でパスのテナントが違えば 403、`by: tenant` でテナントごとのレート制限（[docs/10 §11.1〜§11.3](docs/10-dsl-reference.md)・[docs/05 §8](docs/05-generation-and-architecture.md)・[ADR 0022](docs/adr/0022-multi-tenancy-and-rbac.md)）。
 
 ```yaml
 security:
@@ -217,7 +217,7 @@ security:
 
 ### 一覧・trigram 検索・ページング（`queries:`）
 
-コンテキストに `queries:` を書くと、読み取り側（CQRS の Query）を両方の target で生成する: 入力の検証、pg_trgm の trigram 検索（`prefix` / `exact` も可）、OFFSET を使わないキーセット方式のページング、HMAC-SHA256 で署名したトークン（カーソル）。クエリを宣言したコンテキストには PostgreSQL のスキーマ（`sql/<context>.sql`）、楽観ロック付きのリポジトリとリーダー、インメモリのリーダー（テスト用）も生成する。DSL は [docs/10 §10](docs/10-dsl-reference.md)、契約は [docs/05 §9](docs/05-generation-and-architecture.md)、決定と出典は [docs/09 §19](docs/09-implementation-decisions.md)。
+コンテキストに `queries:` を書くと、読み取り側（CQRS の Query）を両方の target で生成する: 入力の検証、pg_trgm の trigram 検索（`prefix` / `exact` も可）、OFFSET を使わないキーセット方式のページング、HMAC-SHA256 で署名したトークン（カーソル）。クエリを宣言したコンテキストには PostgreSQL のスキーマ（`sql/<context>.sql`）、楽観ロック付きのリポジトリとリーダー、インメモリのリーダー（テスト用）も生成する。DSL は [docs/10 §10](docs/10-dsl-reference.md)、契約は [docs/05 §9](docs/05-generation-and-architecture.md)、決定と出典は [ADR 0019](docs/adr/0019-queries-search-paging.md)。
 
 ```yaml
     queries:
@@ -252,7 +252,7 @@ page = query.execute(SearchInvitationsInput(q="staff", status=InvitationStatus.P
 repository = PostgresCleaningStaffInvitationRepository(conn)  # 作業単位ごとに1つ。古い版を保存すると ConcurrencyConflict
 ```
 
-`security` を書いたモデルでは、クエリにも `authorize`（`public` / `authenticated` / `{ roles }`）が要る。行を呼び出し元に絞るのは行ごとの `allow_if` ではなく `where` の `{ field: company_id, op: eq, principal: company_id }`（`principal.id` か宣言したクレーム。SQL とインメモリのリーダーで同じ条件になり、キーセットのページングが崩れない）。カーソルは発行した principal に結び付き、別の principal が使うと `InvalidCursor`（[docs/10 §10.5](docs/10-dsl-reference.md)・[docs/09 §21](docs/09-implementation-decisions.md)）。
+`security` を書いたモデルでは、クエリにも `authorize`（`public` / `authenticated` / `{ roles }`）が要る。行を呼び出し元に絞るのは行ごとの `allow_if` ではなく `where` の `{ field: company_id, op: eq, principal: company_id }`（`principal.id` か宣言したクレーム。SQL とインメモリのリーダーで同じ条件になり、キーセットのページングが崩れない）。カーソルは発行した principal に結び付き、別の principal が使うと `InvalidCursor`（[docs/10 §10.5](docs/10-dsl-reference.md)・[ADR 0021](docs/adr/0021-query-authorization.md)）。
 
 ### VS Code 拡張
 
@@ -330,7 +330,7 @@ DDD_HOST=127.0.0.1 DDD_ALLOWED_HOSTS=ddd.example.com DDD_SECURE_COOKIES=1 DDD_AI
 | `DDD_PROOF_WAIT_MS` | `8000` | 証明が終わるのを 1 回の要求で待つ時間。過ぎると 202「実行中」を返し、画面が聞き直す |
 | `DDD_SERVE_SOURCEMAPS` | （なし） | `1` で `bun run start` でもソースマップを配信する |
 
-セッションは 14 日で切れ、期限切れは 1 時間ごとに消す。データベースにはセッションのトークンそのものではなくハッシュを保存する（データベースの写しを手に入れてもログインできない）。右上のメニューの「すべての端末からログアウト」で自分のセッションをすべて終了できる。要求の本文は 4 MB まで（モデルは 1 MB、ボードは 2 MB・付箋 3000 枚まで）。詳しい決定は docs/09 §11。
+セッションは 14 日で切れ、期限切れは 1 時間ごとに消す。データベースにはセッションのトークンそのものではなくハッシュを保存する（データベースの写しを手に入れてもログインできない）。右上のメニューの「すべての端末からログアウト」で自分のセッションをすべて終了できる。要求の本文は 4 MB まで（モデルは 1 MB、ボードは 2 MB・付箋 3000 枚まで）。詳しい決定は [ADR 0011](docs/adr/0011-security-hardening.md)。
 
 ## 生成されるもの
 
@@ -449,9 +449,9 @@ accept(args: { readonly at: Instant }): Transition<CleaningStaffInvitation> {
 
 - 認証はパスワード（argon2id）か認証プロキシのヘッダー。多要素認証・パスワードの再設定メールはない（SSO が必要なら認証プロキシを前に置く）。インターネットに公開するときは HTTPS と `DDD_SECURE_COOKIES=1` が必要。
 - 課金（FR-042）、Git 連携（FR-041）、AI 補助（FR-035）、シミュレーション（FR-022）は Phase 3 以降として未実装。
-- 生成対象は Python（Pydantic v2）と TypeScript（Zod v4）。TypeScript 版の違い（日時はミリ秒精度の ISO 文字列 `Instant`、文字列の長さの数え方など）は docs/09 §14・§17。Outbox などの確実なイベント配信は EventPublisher アダプタ側の責務。
+- 生成対象は Python（Pydantic v2）と TypeScript（Zod v4）。TypeScript 版の違い（日時はミリ秒精度の ISO 文字列 `Instant`、文字列の長さの数え方など）は [ADR 0014](docs/adr/0014-typescript-zod.md)・[ADR 0017](docs/adr/0017-datetime-as-instant.md)。Outbox などの確実なイベント配信は EventPublisher アダプタ側の責務。
 - TypeScript の HTTP API（`typescript.api`）は Use case の POST、ID による Aggregate の GET、`queries:` に書いたクエリの GET（キーセットのページング）。それ以外の一覧は生成しない（`queries.<context>.<aggregate>.lists()` のキーを接頭辞に手で書くと、生成したミューテーションの無効化に乗る）。認証・認可・レート制限はモデルに `security` を書いたときだけ生成する（書かなければハンドラの前に置く）。ポリシーが後で別のコンテキストを変える影響（結果整合）は無効化しない（docs/05 §8）。
-- 生成する認可はロール（any-of。マップ形式なら継承と権限）と `allow_if`（入力と先頭の `load` だけを読む）。クエリの行は `where` の `principal:`（呼び出し元の id かクレームとの比較）で絞る（行ごとの `allow_if` はない）。トークンの失効・リフレッシュ、複数のエンドポイントをまとめたレート制限はない。インメモリのレート制限のストアは1プロセス用（docs/09 §20）。
-- マルチテナントは共有スキーマ + `tenant_id` 列（+ RLS）だけ。テナントごとのスキーマ・データベース、テナントの退会（データの削除・エクスポート）、テナントごとの暗号鍵、既存のテーブルにテナントを足すマイグレーションは生成しない。1つのトークンは1つのアクティブなテナントだけを持つ（docs/09 §22）。
+- 生成する認可はロール（any-of。マップ形式なら継承と権限）と `allow_if`（入力と先頭の `load` だけを読む）。クエリの行は `where` の `principal:`（呼び出し元の id かクレームとの比較）で絞る（行ごとの `allow_if` はない）。トークンの失効・リフレッシュ、複数のエンドポイントをまとめたレート制限はない。インメモリのレート制限のストアは1プロセス用（[ADR 0020](docs/adr/0020-auth-and-rate-limits.md)）。
+- マルチテナントは共有スキーマ + `tenant_id` 列（+ RLS）だけ。テナントごとのスキーマ・データベース、テナントの退会（データの削除・エクスポート）、テナントごとの暗号鍵、既存のテーブルにテナントを足すマイグレーションは生成しない。1つのトークンは1つのアクティブなテナントだけを持つ（[ADR 0022](docs/adr/0022-multi-tenancy-and-rbac.md)）。
 - Web のフォーム編集は主要な操作（追加・名前変更・式・エラー・削除）に限る。細かい編集は同じ画面の YAML で行う（どちらも同じモデルを編集する）。
 - 診断メッセージは英語（CLI と共通）。UI は日本語。

@@ -1,7 +1,7 @@
 # ADR 0007. ポリシーとコンテキストマップ
 
 - 日付: 2026-09-27
-- 状態: STATUS_7
+- 状態: 採用
 - 元: docs/09 §7。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 - **ポリシーはコンテキストの要素**（`contexts[].policies`）。`when` はイベント（同じコンテキストなら `Event`、別のコンテキストなら `Context.Event`）、`run` は**自分のコンテキストの** Use case。別のコンテキストの Use case を直接呼ぶ書き方は作らない（コンテキストをまたぐのはイベントだけ）。

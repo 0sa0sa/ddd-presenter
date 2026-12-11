@@ -1,7 +1,7 @@
 # ADR 0020. 認証・認可・レート制限の生成
 
 - 日付: 2026-10-06
-- 状態: STATUS_20
+- 状態: 採用。Python の Connect の認証の流れは [ADR 0033](0033-service-plan.md) で TS に揃えた
 - 元: docs/09 §20。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 モデルに `security` を足すと、生成コードに認証・認可・レート制限が入る（DSL は docs/10 §11、生成物・契約・エラーの対応・ヘッダーは docs/05 §8「認証・認可・レート制限」）。DDD Presenter のサーバー自身の認証（packages/server、§11）とは別物で、こちらは**生成される顧客のコード**の機能。`security` を書かなければ、Python・TypeScript・HTTP API のどの生成物もバイト単位で以前と同じ（全フィクスチャで、変更前の生成器の出力と比べて確かめた）。

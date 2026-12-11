@@ -1,7 +1,7 @@
 # ADR 0018. TanStack Query クライアントの生成（TkDodo のベストプラクティス）
 
 - 日付: 2026-10-04
-- 状態: STATUS_18
+- 状態: 採用
 - 元: docs/09 §18。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 TypeScript target に、オプトインの HTTP API を足した（`generation.typescript.api: { base_path, client: tanstack-query }`。DSL は docs/10 §1.2、契約とエラーの対応・無効化の規則は docs/05 §8）。生成器はこれまで HTTP 層を出していなかったので、クライアントだけでは動かない。そこで、使える最小の一続きを生成する: フレームワーク非依存の契約（Zod）、Web 標準のサーバーハンドラ、型付きのクライアント、TanStack Query v5（`@tanstack/react-query`）のクエリファクトリと mutation options、そしてそれらを DOM なしで通しで確かめるテスト。設定がなければ出力はバイト単位で以前と同じで、Python target は変えていない。

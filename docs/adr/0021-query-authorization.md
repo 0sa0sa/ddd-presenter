@@ -1,7 +1,7 @@
 # ADR 0021. クエリの認可
 
 - 日付: 2026-10-06
-- 状態: STATUS_21
+- 状態: 採用
 - 元: docs/09 §21。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 §19 の読み取り（`queries:`）と §20 の `security` は並行して作り、統合した時点ではクエリに `authorize` がなく、`security` を宣言したモデルでもクエリのエンドポイントは principal なしで誰でも読めた（Use case と Aggregate には既定で拒否を課していたのに、一覧だけが穴になっていた）。クエリにも同じ決まりを当てはめた。DSL は docs/10 §10.5、契約は docs/05 §8・§9。

@@ -1,7 +1,7 @@
 # ADR 0023. アーキテクチャ図
 
 - 日付: 2026-10-12
-- 状態: STATUS_23
+- 状態: 一部置き換え。L2 の条件は `generationFeatures(model, target)` を生成器と共有する（[ADR 0033](0033-service-plan.md)）。ドメイン図はアーキテクチャ図の段になった（[ADR 0031](0031-domain-diagram-as-architecture-level.md)）
 - 元: docs/09 §23。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 「アーキテクチャ全体を図にし、図として管理し、図から操作できるようにする」ために、検証済みのモデルから C4 風の3レベルのアーキテクチャを導く層（`packages/core/src/architecture.ts`）を足し、それを生成する文書（`ARCHITECTURE.md`、docs/05 §10）と Web の「アーキテクチャ」タブ（docs/11 §9）の両方で使う。図はモデルから導くだけで、図だけの情報（意味）は持たない。持つのは配置（座標）だけ。

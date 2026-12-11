@@ -1,7 +1,7 @@
 # ADR 0014. TypeScript（Zod）の生成
 
 - 日付: 2026-10-03
-- 状態: STATUS_14
+- 状態: 採用
 - 元: docs/09 §14。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 同じモデルから TypeScript のドメイン層・アプリケーション層とテストを生成する（docs/05 §8、DSL は docs/10 §1.1）。Python の出力と生成物は変えていない（golden test でバイト単位に確認）。

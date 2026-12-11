@@ -82,7 +82,7 @@ tests/
 
 ### 4.1 生成コードの規約と互換性（2026-10-03）
 
-監査の根拠・出典・従わなかった項目は [docs/09 §15](09-implementation-decisions.md)。
+監査の根拠・出典・従わなかった項目は [ADR 0015](adr/0015-python-best-practices.md)。
 
 - **検証の保証**: 生成モデル（`DomainModel` を継承する Value Object・Entity・Aggregate・イベント・コマンド）は、どの経路で新しい状態を作っても検証する。対象はコンストラクタ、`model_validate`、`model_copy(update=...)`、`_replace`（Pydantic 2.10 以上なら `copy.replace` も）。制約違反は `ConstraintViolation`（`__cause__` に Pydantic の `ValidationError`）、Invariant 違反は宣言した Domain Error になる。検証しないのは `model_construct` だけで、検証済みのデータを再び読み込むときの逃げ道として残す。
 - **型と書式**: Enum は `StrEnum`。定数は `Final`。`Transition`・`StateGuard`・`Rule`・`RecordedResult` は `@dataclass(frozen=True, slots=True)`。生成モジュールは `__all__` で公開名を示し、`src/<package>/py.typed` を雛形として作る。
@@ -156,12 +156,12 @@ tests/
 
 ## 8. TypeScript出力（Zod）
 
-`generation.target: typescript` のとき、同じモデル・同じ意味論から TypeScript を生成する。決定・理由・Python との違いは [docs/09 §14](09-implementation-decisions.md)。
+`generation.target: typescript` のとき、同じモデル・同じ意味論から TypeScript を生成する。決定・理由・Python との違いは [ADR 0014](adr/0014-typescript-zod.md)。
 
 ### 実行環境と依存
 
 - TypeScript（strict、ESM / `module: NodeNext`、`verbatimModuleSyntax`、`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess`、`noUnusedLocals`、`noUnusedParameters`、`noImplicitReturns`、`erasableSyntaxOnly`）。生成物は `tsc --noEmit` をこの設定で通る。
-- 整形と lint: 生成物は Prettier（`printWidth: 100`、scaffold の `.prettierrc.json`）で `prettier --check` が通り、typescript-eslint の `strict-type-checked`（未使用の引数は `_` で示す `argsIgnorePattern: "^_"` だけ追加）で警告が出ない。生成器のテストが実行テストの全モデルで確かめる（docs/09 §16）。
+- 整形と lint: 生成物は Prettier（`printWidth: 100`、scaffold の `.prettierrc.json`）で `prettier --check` が通り、typescript-eslint の `strict-type-checked`（未使用の引数は `_` で示す `argsIgnorePattern: "^_"` だけ追加）で警告が出ない。生成器のテストが実行テストの全モデルで確かめる（[ADR 0016](adr/0016-typescript-best-practices.md)）。
 - 実行時の依存は `zod`（v4）と `decimal.js` だけ。DDD Presenter のランタイムライブラリには依存しない（共通部分は `generated/runtime.ts` として生成する）。
 - テストは vitest（既定）か `bun test`（`generation.typescript.test_runner`）。初回だけ `package.json`・`tsconfig.json` を作り、以後は顧客所有。
 
@@ -201,7 +201,7 @@ tests/generated/<context>-<name>.test.ts
 
 ### HTTP API と TanStack Query のクライアント（`generation.typescript.api`, 2026-10-04）
 
-オプトイン（DSL は docs/10 §1.2、TkDodo のベストプラクティスとの対応は docs/09 §18）。設定がなければ生成物は以前とバイト単位で同じ。Python target には影響しない。
+オプトイン（DSL は docs/10 §1.2、TkDodo のベストプラクティスとの対応は [ADR 0018](adr/0018-tanstack-query-client.md)）。設定がなければ生成物は以前とバイト単位で同じ。Python target には影響しない。
 
 ```text
 src/<package>/generated/api/runtime.ts      # モデルに依存しない部分: エンドポイントの型、ハンドラ、fetch のトランスポート、エラーの対応（zod だけ）
@@ -215,7 +215,7 @@ src/<package>/generated/<context>/api/queries.ts   # create<Context>Queries(api)
 tests/generated/<context>-api.test.ts
 ```
 
-- **縦の配置**: コンテキストごとの API のファイルは、そのコンテキストのドメインと同じディレクトリ（`generated/<context>/api/`）に置く（一緒に変わるものを一緒に置く。docs/09 §18）。コンテキストをまたぐもの（runtime・全体の contract・server・client・register・全体の queries）は `generated/api/` に残す。
+- **縦の配置**: コンテキストごとの API のファイルは、そのコンテキストのドメインと同じディレクトリ（`generated/<context>/api/`）に置く（一緒に変わるものを一緒に置く。[ADR 0018](adr/0018-tanstack-query-client.md)）。コンテキストをまたぐもの（runtime・全体の contract・server・client・register・全体の queries）は `generated/api/` に残す。
 - `generated/index.ts` とコンテキストの `index.ts` は `api/` を再 export しない（ドメインだけを使うバックエンドが TanStack Query を読み込まないように）。API はファイルを直接 import する（`generated/api/queries.js` など）。
 - 生成したファイルは React の API（フック・Context）を使わない。`queryOptions` / `mutationOptions` / `skipToken` は `@tanstack/react-query` から import するので、依存としての React は残る（`@tanstack/react-query` の peer）。
 - `Api` という名前のコンテキストは `generated/api/` を共有のファイルと分け合う（ファイル名は重ならないが紛らわしい）。避けることを勧める。
@@ -295,7 +295,7 @@ await queryClient.query({ ...queries.cleaningStaff.cleaningStaffInvitation.detai
 | 保存しない | なし（`onSuccess` を付けない） |
 
   `setQueryData` で結果を書き込むことはしない（Use case の戻り値は多くが ID や真偽値で、Aggregate の新しい状態ではない）。楽観的更新も生成しない。ポリシーがコミット後に別のコンテキストを変える影響（例: 招待の受諾 → Staffing がスタッフを登録）は結果整合なので無効化しない。必要ならアプリが `mutate(input, { onSuccess })` で無効化する。
-- **フックは生成しない**: `useQuery(queries.x.y.detail(id))`・`useMutation(mutations.x.y)` と、TanStack Query のフックに生成した options をそのまま渡す。フックはコンポーネントの中でしか使えず、`useQuery` / `useSuspenseQuery` の選択を固定し、設定を共有するだけでロジックを足さないため（docs/09 §18）。UI の反応は `mutate(input, { onSuccess })` に書き、`useMutation` の `onSuccess` を上書きしない（無効化が消える）。
+- **フックは生成しない**: `useQuery(queries.x.y.detail(id))`・`useMutation(mutations.x.y)` と、TanStack Query のフックに生成した options をそのまま渡す。フックはコンポーネントの中でしか使えず、`useQuery` / `useSuspenseQuery` の選択を固定し、設定を共有するだけでロジックを足さないため（[ADR 0018](adr/0018-tanstack-query-client.md)）。UI の反応は `mutate(input, { onSuccess })` に書き、`useMutation` の `onSuccess` を上書きしない（無効化が消える）。
 - **ルーター（TanStack Router など）**: loader は同じ options でキャッシュを満たすだけにし、コンポーネントは useSuspenseQuery / useQuery で購読する（observer をコンポーネントに置くので、フォーカス時の再取得や GC が働く）。TanStack Query 5.104 で `ensureQueryData` / `fetchQuery` は非推奨になったので、loader は `queryClient.query({ ...options, staleTime: "static" })`（`ensureQueryData` と同じく、キャッシュにあれば取得しない）か `queryClient.query(options)` を使う。それより前の版では `ensureQueryData(options)`。
 - **QueryClient はアプリが作る**（`QueryClientProvider`）。`register.ts` をアプリのプログラムに含める（このパッケージの `tsconfig` の対象なら自動で、別のパッケージからは `import "<package>/generated/api/register.js"`）と、`error` の型が `DomainError | ApiError` になる。
 
@@ -319,7 +319,7 @@ DOM もネットワークも使わない。クライアントの `fetch` を生�
 
 #### 移行メモ（2026-10-06、TanStack Query のファクトリを TkDodo の最近の記事に合わせた。破壊的変更）
 
-`typescript.api` を使っているプロジェクトだけが対象（理由は docs/09 §18）。`ddd diff` は次の変更を破壊的変更（`module removed` など）として表示する。
+`typescript.api` を使っているプロジェクトだけが対象（理由は [ADR 0018](adr/0018-tanstack-query-client.md)）。`ddd diff` は次の変更を破壊的変更（`module removed` など）として表示する。
 
 - **フックを削除**: `use<Aggregate>(id)` と `use<UseCase>()`（`api/<context>/hooks.ts`）、`ApiClientContext` / `useApiClient`（`api/react.ts`）はなくなった。`use<Aggregate>(id)` → `useQuery(queries.<context>.<aggregate>.detailOrSkip(id))`（id が必ずあるなら `detail(id)`）、`use<UseCase>()` → `useMutation(mutations.<context>.<useCase>)`。`<ApiClientContext value={api}>` は不要になり、`export const queries = createApiQueries(api)` をモジュールかルーターの context に置く。
 - **ファクトリの名前と形**: `<aggregate>Keys` と `<aggregate>Queries` は `create<Context>Queries(api).<aggregate>` の1つのオブジェクトになった（`<aggregate>Queries.detail(api, id)` → `queries.<context>.<aggregate>.detail(id)`、`<aggregate>Keys.lists()` → `queries.<context>.<aggregate>.lists()`、`<aggregate>Keys.detail(id)` → `queries.<context>.<aggregate>.detail(id).queryKey`、`<aggregate>Keys.all` → `all()`（関数））。`<context>Mutations.<useCase>(api)` → `create<Context>Mutations(api).<useCase>`（関数ではなく options）。全体は `createApiQueries(api)` / `createApiMutations(api)`。
@@ -330,7 +330,7 @@ DOM もネットワークも使わない。クライアントの `fetch` を生�
 
 ### 認証・認可・レート制限（`security`, 2026-10-06）
 
-モデルに `security` を書いたときだけ生成する（DSL は docs/10 §11、決定と出典は docs/09 §20）。書かなければ、Python・TypeScript・HTTP API のどの生成物も以前とバイト単位で同じ。
+モデルに `security` を書いたときだけ生成する（DSL は docs/10 §11、決定と出典は [ADR 0020](adr/0020-auth-and-rate-limits.md)）。書かなければ、Python・TypeScript・HTTP API のどの生成物も以前とバイト単位で同じ。
 
 ```text
 # 両方の target
@@ -360,7 +360,7 @@ tests/generated/security.test.ts
 - **冪等性**: principal が要る Use case の冪等性キーは principal ごと（`"<principal.id>:<key>"`）。認可は記録の参照より前なので、別の principal が同じキーで記録した結果を受け取ることはない。
 - **エラー**: `NotAuthorized`（コード `not_authorized`）の `details` は `{ action, requiredRoles }`（Python は `required_roles`）か `{ action, rule: "allow_if" }`。比べた値は入れない。`Unauthenticated`（`unauthenticated`）の `details` は `{ action }`、認証器が拒否したトークンなら `{ error: "invalid_token" }`。どちらも Domain Error なので、既存のエラー処理（`ALL_ERRORS` とは別の `SECURITY_ERRORS`）で扱える。
 - **読み取り**: `authorize` が principal を要る Aggregate は、`read_<aggregate>(repository, id, principal)` / `read<Aggregate>(repository, id, principal)` を生成する。ロールを確かめてから読み込み、見つかれば `allow_if` を確かめる。`public` の Aggregate は生成しない（リポジトリをそのまま読む）。
-- **クエリ**（§9、docs/10 §10.5、docs/09 §21）: `authorize` が `authenticated` か `{ roles }` のクエリは `execute(input, principal)`（Python は `execute(params, principal)`）。`public` のクエリは `execute(input)` のまま。`execute` の最初の文が `authorize(principal, "<query>", roles)` で、次に `where` の `principal:` が使う省略可能なクレームを確かめ（なければ `NotAuthorized`、`details: { action, missingClaim }` / `missing_claim`）、それから入力・カーソルを検証してリーダーを呼ぶ。絞り込みの値（`principal.id` やクレーム）は `QueryScope { principal, values }` として `runQuery` / `run_query` に渡り、リーダーには `request.scope` で届き、カーソルの指紋に入る。
+- **クエリ**（§9、docs/10 §10.5、[ADR 0021](adr/0021-query-authorization.md)）: `authorize` が `authenticated` か `{ roles }` のクエリは `execute(input, principal)`（Python は `execute(params, principal)`）。`public` のクエリは `execute(input)` のまま。`execute` の最初の文が `authorize(principal, "<query>", roles)` で、次に `where` の `principal:` が使う省略可能なクレームを確かめ（なければ `NotAuthorized`、`details: { action, missingClaim }` / `missing_claim`）、それから入力・カーソルを検証してリーダーを呼ぶ。絞り込みの値（`principal.id` やクレーム）は `QueryScope { principal, values }` として `runQuery` / `run_query` に渡り、リーダーには `request.scope` で届き、カーソルの指紋に入る。
 - **テストダブル**: 既存のインメモリのダブルはそのまま。生成テストは `Principal.create(...)` / `Principal(...)` を作って渡す。
 
 #### HTTP API（TypeScript、`typescript.api`）
@@ -454,7 +454,7 @@ def accept(command: AcceptInvitation, who: Principal | None = Depends(principal)
 
 ### マルチテナントと権限（`security.tenancy`・マップ形式の `roles`, 2026-10-12）
 
-DSL は docs/10 §11.1〜§11.3、決定と出典は docs/09 §22。`tenancy` を書かず、ロールをリストで書いたモデルは何も変わらない。
+DSL は docs/10 §11.1〜§11.3、決定と出典は [ADR 0022](adr/0022-multi-tenancy-and-rbac.md)。`tenancy` を書かず、ロールをリストで書いたモデルは何も変わらない。
 
 ```text
 src/<package>/generated/security.(py|ts)      # 追加: PERMISSIONS、ROLE_INCLUDES / ROLE_PERMISSIONS（継承を生成時に解決した凍結したマップ）、
@@ -532,7 +532,7 @@ const repository = new PostgresCleaningStaffInvitationRepository(client);
 
 ### 移行メモ（2026-10-03、ベストプラクティスの見直し）
 
-docs/09 §16 の見直しで生成 API が変わった。`ddd diff` は次の変更を「破壊的変更」として表示する（引数の追加のように互換性がある変更も、シグネチャの変化として表示される）。
+[ADR 0016](adr/0016-typescript-best-practices.md) の見直しで生成 API が変わった。`ddd diff` は次の変更を「破壊的変更」として表示する（引数の追加のように互換性がある変更も、シグネチャの変化として表示される）。
 
 - **イベント**: `X.is` はメソッドからアロー関数のプロパティになった（呼び方は同じ。分離して渡しても安全）。`<Event>Payload` 定数はなくなり、`X.schema`（`type` を含む strict スキーマ）と `X.parse` を使う。`<Event>Input` は `Omit<z.input<typeof <Event>Schema>, "type">`（形は以前と同じ）。新しく `<Ctx>EventSchema` と `parse<Ctx>Event` を出す。
 - **エラー**: すべての Domain Error（`DomainError`・`ConstraintViolation`・`AggregateNotFound`・生成したエラー）のコンストラクタに省略可能な第3引数 `options?: ErrorOptions`（`cause`）が付いた。既存の呼び出しはそのまま動く。サブクラスを手書きしている場合は `super(details, message, options)` に揃える。`ConstraintIssue` に `code`（Zod の issue code）が増え、`ConstraintViolation.cause` は ZodError。
@@ -546,7 +546,7 @@ docs/09 §16 の見直しで生成 API が変わった。`ddd diff` は次の変
 
 ### 移行メモ（2026-10-03、DateTime を Instant に）
 
-DSL の `DateTime` は JavaScript の `Date` ではなく、不変の `Instant`（UTC に正規化したミリ秒付きの ISO 8601 文字列 `"2026-01-08T10:00:00.000Z"` のブランド付き文字列）になった。理由は docs/09 §17。`ddd diff` は該当するシグネチャをすべて破壊的変更として表示する。
+DSL の `DateTime` は JavaScript の `Date` ではなく、不変の `Instant`（UTC に正規化したミリ秒付きの ISO 8601 文字列 `"2026-01-08T10:00:00.000Z"` のブランド付き文字列）になった。理由は [ADR 0017](adr/0017-datetime-as-instant.md)。`ddd diff` は該当するシグネチャをすべて破壊的変更として表示する。
 
 - **フィールド・引数・戻り値**: Aggregate / Entity / Value Object のフィールド、コマンド・イベント、操作・ファクトリの引数、Use case の戻り値で `Date` だった型が `Instant` になった。入力（`X.from` / `X.create`）は従来どおりオフセット付きの ISO 文字列か `Date` を受け付けるので、組み立てるコードはそのまま動く。読み出した値は文字列なので `.getTime()`・`.toISOString()` などの `Date` のメソッドは使えない。
 - **比較**: `a.getTime() < b.getTime()` は `a < b`、等しさは `a === b` でよい（正規化してあるので文字列の順が時刻の順）。runtime の `equals` も `Date` を特別に扱わなくなった。
@@ -559,7 +559,7 @@ DSL の `DateTime` は JavaScript の `Date` ではなく、不変の `Instant`�
 
 ## 9. 読み取り（クエリ）と永続化（PostgreSQL, 2026-10-06）
 
-DSL は docs/10 §10、決定と出典は docs/09 §19。**クエリを宣言したコンテキストだけ**が対象で、クエリのないモデルの生成物はバイト単位で以前と同じ（生成器のテストで確かめる）。両 target で同じ意味論を生成し、SQL は共通の生成器（`packages/generator/src/sql.ts`）が作る（Python はプレースホルダを psycopg の形にしただけの同じ文）。
+DSL は docs/10 §10、決定と出典は [ADR 0019](adr/0019-queries-search-paging.md)。**クエリを宣言したコンテキストだけ**が対象で、クエリのないモデルの生成物はバイト単位で以前と同じ（生成器のテストで確かめる）。両 target で同じ意味論を生成し、SQL は共通の生成器（`packages/generator/src/sql.ts`）が作る（Python はプレースホルダを psycopg の形にしただけの同じ文）。
 
 ### 生成物
 
@@ -644,13 +644,13 @@ tests/generated/test_<context>_<query>.py, test_<context>_persistence.py
 ### 移行メモ（2026-10-06）
 
 - 既存のモデルは何も変わらない（`queries:` を書いたコンテキストだけが対象）。
-- `security` のあるモデルのクエリには `authorize` が要る（2026-10-06、docs/09 §21）。`public` 以外のクエリの `execute` に principal の引数が増え（`ddd diff` が破壊的変更として示す）、`persistence.ts` / `_persistence.py` の `runQuery` / `run_query` と指紋に省略可能な `scope` が加わる（`security` のないモデルの生成物は変わらない）。
+- `security` のあるモデルのクエリには `authorize` が要る（2026-10-06、[ADR 0021](adr/0021-query-authorization.md)）。`public` 以外のクエリの `execute` に principal の引数が増え（`ddd diff` が破壊的変更として示す）、`persistence.ts` / `_persistence.py` の `runQuery` / `run_query` と指紋に省略可能な `scope` が加わる（`security` のないモデルの生成物は変わらない）。
 - `queries:` を足すと、そのコンテキストに `sql/<context>.sql` と永続化のファイルが増える。TypeScript の API を使っていれば `api/runtime.ts` の `send` が export され、`api/query-runtime.ts` が増え、保存する Use case のエラーの一覧に `concurrency_conflict: 409` が加わる。
 - 依存は増えない（TypeScript は `node:crypto`、Python は標準ライブラリ）。PostgreSQL のドライバ（`pg` / PGlite / psycopg）はアプリが選んで入れる。
 
 ## 10. アーキテクチャ文書（ARCHITECTURE.md, 2026-10-12）
 
-`ddd generate` は、生成するコードの構成を C4 モデルの考え方で3つのレベルに分けた文書を、両方のターゲットで生成する。設計と出典は docs/09 §23、Web の使い方は docs/11 §9。
+`ddd generate` は、生成するコードの構成を C4 モデルの考え方で3つのレベルに分けた文書を、両方のターゲットで生成する。設計と出典は [ADR 0023](adr/0023-architecture-diagram.md)、Web の使い方は docs/11 §9。
 
 - **場所:** `<src_dir>/<package>/generated/ARCHITECTURE.md`（各コンテキストの `README.md` と同じ生成ディレクトリ）。所有は generated で、マニフェストに hash が入る（手で編集すると `ddd diff --check` が検出する。モデルを直して再生成する）。
 - **中身:** 冒頭に生成物であることの注記、プロジェクトの説明とターゲット。続いて「1. System context」「2. Containers」「3.n Components of <Context>」（モデルの順にコンテキストごと）。各節は Mermaid の `flowchart TB`（C4 の配色の `classDef`、グループは `subgraph`）と、要素の表（Element / Kind / Technology / Description / Badges）、関係の表（From / To / Relationship / Technology）。

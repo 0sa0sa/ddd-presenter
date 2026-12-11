@@ -1,7 +1,7 @@
 # ADR 0003. 生成契約の決定
 
-- 日付: 2026-09-26
-- 状態: STATUS_3
+- 日付: 2026-09-27
+- 状態: 採用。今の出力の場所は [reference/generated-code.md](../reference/generated-code.md)。生成器の版は `packages/generator/package.json` から読む（wave 1、ARCH-2）
 - 元: docs/09 §3。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 - 出力（docs/05の案からの差分を含む）:

@@ -1,7 +1,7 @@
 # ADR 0026. AI 進行役（ディスカバリーボードのチャット）
 
 - 日付: 2026-10-14
-- 状態: STATUS_26
+- 状態: 採用
 - 元: docs/09 §26。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 EventStorming のワークショップを、AI がチャットで進行する（docs/11 §4「AI 進行役」）。

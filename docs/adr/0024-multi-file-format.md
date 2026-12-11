@@ -1,7 +1,7 @@
 # ADR 0024. 複数ファイル形式: `.proto` / `.domain` / `.flow`
 
 - 日付: 2026-10-13
-- 状態: STATUS_24
+- 状態: 一部置き換え。正とする形式は YAML のまま（[ADR 0035](0035-yaml-stays-canonical.md)）。書いたフィールド番号はワイヤー形式に反映する（wave 2）
 - 元: docs/09 §24。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 YAML の DSL は、手で書く部分が読みにくい。主な原因は次のとおり。

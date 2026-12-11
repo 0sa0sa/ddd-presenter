@@ -1,7 +1,7 @@
 # ADR 0019. 読み取り: 一覧・trigram 検索・トークン方式のページング
 
 - 日付: 2026-10-06
-- 状態: STATUS_19
+- 状態: 採用
 - 元: docs/09 §19。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 一覧・検索・ページングを DSL（コンテキストの `queries:`、docs/10 §10）から両 target に生成するようにした。読み取りは書き込み（Use case）と分けた Query（CQRS）で、1つの Aggregate を読み、型付きのパラメータで絞り込み、pg_trgm の trigram で検索し、OFFSET を使わないキーセット方式で1ページずつ返す。次のページは不透明な署名付きトークン（カーソル）で指す。生成物と SQL の契約は docs/05 §9。

@@ -1,7 +1,7 @@
 # ADR 0015. 生成コードのベストプラクティス（Python / Pydantic）
 
 - 日付: 2026-10-03
-- 状態: STATUS_15
+- 状態: 採用。ランタイムは repo の本物の `.py` になった（wave 3、GP-16）
 - 元: docs/09 §15。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 生成する Python（`packages/generator/src/python/**`）を、公式ドキュメントと識者の推奨に照らして監査した。対象は例（`examples/cleaning-platform`）と生成器のテスト用モデル（kitchen-sink・context-map・ordering・long-rules・ボードから反映したモデル）の出力。表の「**従う**」はすべて実装した。互換性への影響と移行の手順は docs/05 §4.1。

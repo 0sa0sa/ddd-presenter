@@ -83,7 +83,7 @@ generation:
 | `client` | `tanstack-query` | ほかの値は `invalid-value` |
 | `connect` | `true` / `false` | 真偽値でなければ `invalid-shape` |
 
-**`connect: true`（Connect プロトコル、docs/09 §25）:** モデルの protobuf の契約（§12 の `.proto` と同じもの）を `src/<package>/generated/proto/` に書き、その rpc を Connect プロトコル（unary。protobuf JSON とバイナリの両方の codec）で出す。
+**`connect: true`（Connect プロトコル、[ADR 0025](adr/0025-connect-protocol.md)）:** モデルの protobuf の契約（§12 の `.proto` と同じもの）を `src/<package>/generated/proto/` に書き、その rpc を Connect プロトコル（unary。protobuf JSON とバイナリの両方の codec）で出す。
 
 - `generated/api/connect.ts` の `createConnectHandler(dependencies, options)` は `createApiHandler` と同じ引数を取る。`POST <base_path>/<package>.<Service>/<Method>`（例 `/api/cleaning_staff.v1.CleaningStaffService/IssueInvitation`）に protobuf JSON（`application/json`）またはバイナリ（`application/proto`）を受け、各呼び出しをその rpc の HTTP API のエンドポイントに通す。認証・認可・レート制限・検証は HTTP API と同じになる。応答は要求と同じ codec で返す。
 - クエリは副作用のない rpc なので `GET …?encoding=json|proto&message=…` でも呼べる。
@@ -95,7 +95,7 @@ generation:
 - ストリーミングの rpc はモデルにないので生成しない（rpc はすべて unary）。内部用の Use case（`authorize: internal`）は rpc として宣言されるが、エンドポイントがないので `unimplemented` になる。
 - テスト `tests/generated/connect.test.ts` も生成する（両方の codec での往復、プロトコルの境界、エラーコード）。Python target は §1.3。
 
-生成するもの（詳細と規約は docs/05 §8、設計の理由は docs/09 §18）:
+生成するもの（詳細と規約は docs/05 §8、設計の理由は [ADR 0018](adr/0018-tanstack-query-client.md)）:
 
 - `src/<package>/generated/api/`（共有）: `contract.ts`（全エンドポイント）、`server.ts`（`createApiHandler`、Web 標準の `Request` → `Response`）、`client.ts`（`createApiClient`）、`queries.ts`（`createApiQueries` / `createApiMutations`: 全コンテキストのクエリファクトリと mutationOptions）、`runtime.ts`（モデルに依存しない部分）、`register.ts`（TanStack Query の `Register` に error の型を登録）。
 - `src/<package>/generated/<context>/api/`（コンテキストの隣、縦の配置）: `contract.ts`（JSON 形とエンドポイント）、`queries.ts`（`create<Context>Queries` / `create<Context>Mutations`）。カスタムフックと React の Context は生成しない。
@@ -117,7 +117,7 @@ generation:
 | `connect` | `true` / `false` | 真偽値でなければ `invalid-shape` |
 | `base_path` | `/` で始まり末尾に `/` のないパスか `""` | 形が違えば `invalid-value` |
 
-生成するもの（設計の理由は docs/09 §25）:
+生成するもの（設計の理由は [ADR 0025](adr/0025-connect-protocol.md)）:
 
 - `src/<package>/generated/proto/`: §1.2 と同じ protobuf の契約。
 - `generated/_connect.py`: モデルに依存しない部分。protobuf JSON とバイナリの変換、手続きの表、Connect のエラー、WSGI アプリ。依存は Pydantic と標準ライブラリだけ。
@@ -484,7 +484,7 @@ relationships:
 
 ## 10. クエリ（読み取り: 一覧・trigram 検索・ページング）
 
-Aggregate を1つ読み、絞り込み・検索・並べ替えをして、1ページずつ返す読み取り（CQRS の Query）。書き込み（Use case）とは別に、コンテキストの `queries:` に書く。決定と出典は docs/09 §19、生成物と SQL の契約は docs/05 §9。
+Aggregate を1つ読み、絞り込み・検索・並べ替えをして、1ページずつ返す読み取り（CQRS の Query）。書き込み（Use case）とは別に、コンテキストの `queries:` に書く。決定と出典は [ADR 0019](adr/0019-queries-search-paging.md)、生成物と SQL の契約は docs/05 §9。
 
 ```yaml
 queries:
@@ -584,7 +584,7 @@ scenarios:
 
 ### 10.5 クエリの認可（`security` があるとき）
 
-`security`（§11）を宣言したモデルでは、Use case・Aggregate と同じく**すべてのクエリに `authorize` が要る**（既定は拒否。書かないと `missing-authorize`）。決定の理由は docs/09 §21。
+`security`（§11）を宣言したモデルでは、Use case・Aggregate と同じく**すべてのクエリに `authorize` が要る**（既定は拒否。書かないと `missing-authorize`）。決定の理由は [ADR 0021](adr/0021-query-authorization.md)。
 
 ```yaml
 security:
@@ -634,7 +634,7 @@ queries:
 
 ## 11. 認証・認可・レート制限（`security`）
 
-トップレベルの `security` を書くと、Principal（呼び出し元）の型、Use case・Aggregate の読み取り・クエリ（§10.5）の認可、HTTP API の認証とレート制限を生成する（決定の理由と出典は docs/09 §20、生成物とエラーの対応は docs/05 §8）。書かなければ生成物は以前とバイト単位で同じ。
+トップレベルの `security` を書くと、Principal（呼び出し元）の型、Use case・Aggregate の読み取り・クエリ（§10.5）の認可、HTTP API の認証とレート制限を生成する（決定の理由と出典は [ADR 0020](adr/0020-auth-and-rate-limits.md)、生成物とエラーの対応は docs/05 §8）。書かなければ生成物は以前とバイト単位で同じ。
 
 ```yaml
 security:
@@ -724,7 +724,7 @@ scenarios:
 
 ### 11.1 ロールの継承と権限（RBAC、2026-10-12）
 
-`roles` はリスト（平らなロール。今までどおり）か、マップで書く。マップでは各ロールに継承（`inherits`、NIST RBAC1 の階層）と権限（`permissions`）を書ける。決定と出典は docs/09 §22。
+`roles` はリスト（平らなロール。今までどおり）か、マップで書く。マップでは各ロールに継承（`inherits`、NIST RBAC1 の階層）と権限（`permissions`）を書ける。決定と出典は [ADR 0022](adr/0022-multi-tenancy-and-rbac.md)。
 
 ```yaml
 security:
@@ -828,7 +828,7 @@ scenarios:
 
 ## 12. 複数ファイル形式（`.proto` / `.domain` / `.flow`）
 
-YAML の1ファイルの代わりに、層ごとのファイルにモデルを書ける。読み込むと YAML と同じ内部表現になるので、検証・生成されるコード・`ddd` の各コマンドは同じ（生成テストでも、サンプルのモデルすべてで同じコードになることを確かめている）。決定の経緯は docs/09 §24。
+YAML の1ファイルの代わりに、層ごとのファイルにモデルを書ける。読み込むと YAML と同じ内部表現になるので、検証・生成されるコード・`ddd` の各コマンドは同じ（生成テストでも、サンプルのモデルすべてで同じコードになることを確かめている）。決定の経緯は [ADR 0024](adr/0024-multi-file-format.md)。
 
 | ファイル | 中身 | 層 |
 |---|---|---|

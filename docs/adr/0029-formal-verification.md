@@ -1,7 +1,7 @@
 # ADR 0029. 形式検証: Z3 の証明と反例、プロパティテスト、Lean の証明、振る舞いの差分
 
 - 日付: 2026-10-24
-- 状態: STATUS_29
+- 状態: 一部置き換え。検査の順と値の意味は `OperationPlan` と `SEMANTICS`（[ADR 0032](0032-operation-plan-and-semantics.md)）。証明の結果は保存する（[ADR 0034](0034-stored-proofs.md)）。Lean と `--prove` は実験的（[ADR 0036](0036-keep-format-ts-lean-experimental.md)）
 - 元: docs/09 §29。本文の「§n」は docs/09 の節番号で、[索引](../09-implementation-decisions.md)から ADR を引ける
 
 Anthropic の「LLM-Scaled Formal Verification」（2026-10）の考え方を、この生成器の規模に合わせて取り入れる。記事は、既存のテスト（fuzz テスト）を仕様にして「どの入力でも落ちない」を Rocq で証明し、Claude が証明を書き、証明器が確かめ、人は定理の文と前提だけを見る、という分担をとる。抜け道（定理を通すためにプログラムを変える）を見張り、「検証済み」が「バグがない」ではないことを前提として書き出す。ここでは、モデル（DSL）が仕様、Aggregate の Factory と Operation が証明の対象、生成したコードはテストで追う。
