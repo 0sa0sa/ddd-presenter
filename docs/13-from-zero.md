@@ -457,7 +457,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | 13 | 済 | ブラウザでの操作確認（同期ストア、`<dialog>`、遅延タブ、ボードの同期） | 済: ログイン（メール形式の名前）、保存の二重押しで PUT 1 回、ボードの自動保存、ボードを離れたあとの通信 0、証明、401 のあとの別ユーザー。409 の衝突ダイアログ（Escape で閉じ、自分の版を v3 として保存）、証明の時間切れの注意、複数ファイル形式の編集が YAML の 3 行だけを変える（コメント 23 個はそのまま）、他人の投票・コメントの保存は 403（API で）。証明の busy（429 のあと 4 秒で頼み直して結果が出る）、YAML を書き直す取り込み（取り込む前にダイアログで警告） | S |
 | 14 | wave 3 済 | 整理（ARCH-10）: `/board` の削除、版の定数を `python/` から出す、core と web のテストが `cli` のサンプルを使わない（`sample.ts` は `ddd init` 用に残す）、vscode → lsp の依存（wave 1・2）。docs のずれ D5・D6・D8（4d01178、c44796e）。Inspector の手順を `.flow` の印字器で表示し、`describeSteps` を消した（D7。3e89698） | `graph.ts` でパッケージをまたぐ相対 import が 0。outline のテストに `let` | S |
 | 15 | wave 3 済 | `generationFeatures(model, target)` を 1 つ（ARCH-6 の一部。9acdad3、2e8d5f8） | `architecture.test.ts` がそのまま通る | S |
-| 16 | wave 3 一部済 | 生成器の共有: 同じ補助関数を共有モジュールへ（wave 2）→ テストとクエリの計画をデータで返す（GP-19、TS-10。552aba7、dd736db、aa2dc76、443acd4）。残り: 両ターゲットでほぼ同じだが少し違う出力器（バイト単位で同じ関数は共有済み）。`dup.ts` は repo にないので、同一の関数が 0 であることは確かめていない | golden がバイト単位で同じ（済）。`dup.ts` で同一の関数が 0（未確認） | M |
+| 16 | wave 3 済 | 生成器の共有: 同じ補助関数を共有モジュールへ（wave 2）→ テストとクエリの計画をデータで返す（GP-19、TS-10。552aba7、dd736db、aa2dc76、443acd4）→ 残っていたほぼ同じ出力器を計画に寄せる（`policy-plan.ts`、`shared.ts` の `rowTree`・`paramTypes`・`useCaseDeps` など。ee28b43〜8d8270a） | golden がバイト単位で同じ（済。両ターゲットで生成した 1264 ファイルも同じ）。`scripts/near.ts` の類似度が 0.85 を超える組は 0（理由つきの例外 2 つ）。`test/near.test.ts` が `check` で見張る | M |
 | 17 | wave 3 済 | 式の型をノードに載せる（ARCH-3、CORE-17 の段階版。12540ba、823b816）。`exprs` は 1 リリースだけ派生のビューで残す | golden が同じ。`exprs.get(` の grep が 0 | M |
 | 18 | wave 3 済 | `SymbolIndex` と 1 つの言語サービス、参照による名前の変更（SPLIT-2、15、CORE-9）。型・ガード・Factory・Operation・Extension（759eeee、eac5677）。フィールド・Enum の値・Use case とそのコマンド（ca793e5）。複数ファイル形式の補完も索引から（`splitSymbols` を削除。8d0ff89）。Inspector から Use case・フィールド・Enum の値の名前を変える（1ec3bca） | 文脈の違う同名の宣言を、断らずに片方だけ変える。両形式で同じテスト。両例と生成器の fixtures の 449 の記号が両形式で同じモデルになり、元に戻る | L |
 | 19 | wave 3 済 | 回復する構文解析器（SPLIT-12。2cb539f、7ea4f5e、ddd1640、f219b2e） | 1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断が消えない | M |
@@ -485,7 +485,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 
 | 対象 | 変わること |
 |---|---|
-| 生成器の版 | 0.3.0（wave 1・2）、0.3.1・0.3.2・0.3.3（wave 3。下の表）。既存のプロジェクトは再生成が要る。出力が変わったのに版を上げないと `output-stamp.test.ts` が落ちる（`UPDATE_STAMP=1` で記録） |
+| 生成器の版 | 0.3.0（wave 1・2）、0.3.1・0.3.2・0.3.3・0.3.4（wave 3。下の表）。既存のプロジェクトは再生成が要る。出力が変わったのに版を上げないと `output-stamp.test.ts` が落ちる（`UPDATE_STAMP=1` で記録） |
 | テナントの表 | 主キーが `(tenant_id, id)`。既存の DB には DDL の移行が要る（[ADR 0022](adr/0022-multi-tenancy-and-rbac.md)） |
 | `TenantMismatch` | 両 target でドメインエラーではなくなった（TS は `Error`、Python は `Exception`）。HTTP は 500、Python Connect は `internal`。TS では `details` を取らない |
 | Python の永続化 | Use case はリポジトリではなく Unit of Work の工場を受け取り、呼び出しごとに接続・トランザクション・リポジトリを持つ。冪等キーを別のコマンドに使うと `IdempotencyKeyReused` |
@@ -514,6 +514,7 @@ wave 3 で変わる点（`wave3-integrate`）:
 | 生成器 0.3.2（Python） | ランタイムに `Integer`（±(2^53−1) の外を断る `Annotated[int, AfterValidator]`）。Integer のフィールドはすべて（値オブジェクト、エンティティ、集約、コマンド、クエリの引数と項目、イベント、JSON の列）この型で注釈される。前は Python だけがどんな `int` も受けた |
 | 生成器 0.3.3（Python のクエリ） | ページングの `limit` の型が `int` から `Integer` になった。生成した関数の型注釈が変わるので、呼び出し側の型検査には破壊的な変更。`limit=2**53` は断られる |
 | 生成器 0.3.3（Python の Connect） | 解読器は 13 種の壊れた入力（不正な UTF-8、フィールドと合わないワイヤー型、途中で切れた固定長、64 ビットを超える varint、protobuf の範囲外の Timestamp、100 段を超える入れ子など）をすべて `ConnectInputError` にする。前は `UnicodeDecodeError`・`ValueError`・`RecursionError` が漏れるか、壊れた値を読んだ。1000 年より前の Timestamp も Linux で 4 桁の年で出す。rate limit は `ServicePlan` の順で数える。IP と全体の rate limit（と public の rpc のすべての rate limit）は認証の前、principal とテナントの rate limit は認証のあと。不正なトークンや資格情報のない要求は、もう IP のバケットのトークンを使わない（§4.6）。生成する `test_connect.py` は順ごとのテストになる |
+| 生成器 0.3.4 | 生成する `options.proto` と TS の `rate-limit.ts` のコメントが、移した docs のパス（`docs/reference/dsl.md`、`docs/product/05-…`）を指す。コードの動きは変わらない |
 | `@ddd/verify` 0.1.2 | Z3 と Lean が `max_digits` と `pattern` を見る。生成したコードが断る値を「証明」と言わなくなった（例: `max_digits: 4` での `Meter.set(12345)`）。制約の文に `pattern` が出る。結果が変わるのは新しい fixtures（digits、pattern）だけ。版が変わったので、保存した証明の結果は使われず、証明し直す |
 | `@ddd/verify` 0.1.3 | Integer の範囲を証明で仮定し、Integer のフィールドに制約の義務が付く。範囲の外に出る操作（例: `Counter.add` を 2^53−2 と 2 で）は証明できなくなる。保存した結果は証明し直す |
 | Inspector（Web） | Use case の手順を `.flow` の書き方で表示する（前は独自の番号付けで、`let` を出さなかった）。図の Use case の箱も同じ手順を出す。Use case・フィールド・Enum の値に名前の入力欄があり、Enter で参照ごと変える。断られたら理由を出し、元の名前に戻す |

@@ -67,7 +67,8 @@ export function takeToken(
 /**
  * Where buckets live. `consume` must be atomic per key: two concurrent requests must not both take
  * the last token. The in-memory store is right for one process; several instances need a shared
- * store (e.g. Redis or Upstash running `takeToken` in a Lua script, see docs/05 §8).
+ * store (e.g. Redis or Upstash running `takeToken` in a Lua script, see
+ * docs/product/05-generation-and-architecture.md §8).
  */
 export interface RateLimitStore {
   consume(key: string, policy: RateLimitPolicy, now: number): Awaitable<RateLimitDecision>;

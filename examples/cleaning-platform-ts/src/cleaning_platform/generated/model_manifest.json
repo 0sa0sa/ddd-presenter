@@ -1,6 +1,6 @@
 {
   "generator": "ddd-presenter",
-  "generator_version": "0.3.3",
+  "generator_version": "0.3.4",
   "schema_version": 1,
   "project": "cleaning-platform",
   "model_sha256": "fd959b4bfb864dbc6ad16404b240ef99751fe12284f16283ddad46a1280224c6",
@@ -51,7 +51,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/api/rate-limit.ts",
-      "sha256": "c2e850e2b1cbbe093a09e39041569d2a9d907ffff063a3f966efc9e4b19233da"
+      "sha256": "f8d27d00250a000b9ae05f5c7e54b89150c97663218cbd77a8ad0c1270560c16"
     },
     {
       "path": "src/cleaning_platform/generated/api/register.ts",
@@ -163,7 +163,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/proto/ddd/v1/options.proto",
-      "sha256": "1b25855b6e993594855ce835bfd15f20017560f131e2b75fab289d89e8a37c4b"
+      "sha256": "a268420de788357a58ca03c9fee828d2b1ddcccfb9dc3733ff1e913fdf58b22a"
     },
     {
       "path": "src/cleaning_platform/generated/proto/staffing/v1/staffing.proto",

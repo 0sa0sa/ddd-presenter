@@ -1,6 +1,6 @@
 {
   "generator": "ddd-presenter",
-  "generator_version": "0.3.3",
+  "generator_version": "0.3.4",
   "schema_version": 1,
   "project": "cleaning-platform",
   "model_sha256": "91ef067ee6666a70b7f8cf2c6e23c525ff03a384d8dabdbe91331211873f832e",
@@ -131,7 +131,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/proto/ddd/v1/options.proto",
-      "sha256": "b6e0c1df92eb20fdc5d23bbdb3a90efdf198313f360a04e191e03a8f59af34ed"
+      "sha256": "144b6922659a04c4ac5e4daa431bec80de0acd8cb917479969b97ab3c5e259e3"
     },
     {
       "path": "src/cleaning_platform/generated/proto/staffing/v1/staffing.proto",

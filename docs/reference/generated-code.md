@@ -1,6 +1,6 @@
-# 生成するコード（generator 0.3.3）
+# 生成するコード（generator 0.3.4）
 
-`ddd generate` が今出すものを書く。版は `packages/generator/package.json` の `version` で、この文書はその 0.3.3 に合わせてある。
+`ddd generate` が今出すものを書く。版は `packages/generator/package.json` の `version` で、この文書はその 0.3.4 に合わせてある。
 
 - モデルの書き方は [DSL リファレンス](dsl.md) にある。
 - なぜそうしたかは各節の ADR にある。生成契約の全体は [ADR 0003](../adr/0003-generation-contract.md)。
