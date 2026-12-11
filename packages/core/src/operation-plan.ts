@@ -140,10 +140,10 @@ function builtRecords(ca: ContextAnalysis, ag: AggregateIR, exprs: TExpr[]): Own
   return [...names].flatMap((name) => ca.ir.valueObjects.find((v) => v.name === name) ?? ag.entities.find((v) => v.name === name) ?? []);
 }
 
-/** The constraints as written (`min: 1, max_length: 40`), without a pattern. */
+/** The constraints as written (`min: 1, max_length: 40`). */
 export function constraintText(c: Constraints): string {
   return Object.entries(c)
-    .filter(([k, x]) => x !== undefined && k !== "pattern")
+    .filter(([, x]) => x !== undefined)
     .map(([k, x]) => `${k}: ${x}`)
     .join(", ");
 }

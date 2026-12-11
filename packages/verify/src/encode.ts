@@ -2,9 +2,10 @@
  * Symbolic values of the rule language for Z3 (docs/09 §29). A typed expression (`TExpr`) evaluates to a `V`: Z3 terms
  * shaped like the runtime value. Integer → Int, Decimal → Real (exact, as decimal.js / Python Decimal), DateTime /
  * Date / Duration → Int milliseconds (a Date is a whole day), String / UUID / Ref → an Int standing for the value (equal
- * or not) with an uninterpreted length, enums → Int index, optional → (null flag, value), value objects / entities →
- * records, lists → slots that are each present or not (every list function the language has is order-independent,
- * so a list is the set of its present slots; `append` adds a slot).
+ * or not) with an uninterpreted length and an uninterpreted "matches" per pattern (decided for literals), enums → Int
+ * index, optional → (null flag, value), value objects / entities → records, lists → slots that are each present or
+ * not (every list function the language has is order-independent, so a list is the set of its present slots; `append`
+ * adds a slot).
  *
  * Building a value object or an entity (and `with`) records the checks the generated code runs on it (its
  * constraints and invariants), each with the condition under which it runs.
@@ -12,6 +13,8 @@
 import { rationalOf, type Smt, type T } from "./smt.ts";
 import {
   enforcedInvariants,
+  matchesPattern,
+  maxDigitsRule,
   normalizeGrowth,
   quotientErrorBound,
   recordPlan,
@@ -94,6 +97,8 @@ export class Encoder {
   private literals = new Map<string, number>();
   private counter = 0;
   private normalizers = new Map<string, Fn>();
+  /** Per `pattern` constraint: whether a string matches it (Bool). */
+  private patterns = new Map<string, Fn>();
   /** Set when a list bound limited what was checked. */
   usedLists = false;
   /** The fewest slots any fresh list got: the bound a result over this encoding can claim. */
@@ -122,6 +127,7 @@ export class Encoder {
       id = -(this.literals.size + 1);
       this.literals.set(s, id);
       this.facts.push(this.strLen.call(this.z.Int.val(id)).eq(stringLength(s)));
+      for (const [p, f] of this.patterns) this.facts.push(this.literalMatch(f, id, p, s));
     }
     return this.z.Int.val(id);
   }
@@ -133,6 +139,22 @@ export class Encoder {
 
   len(e: ZArith): ZArith {
     return this.strLen.call(e) as ZArith;
+  }
+
+  /** Whether the string `e` matches `pattern`: decided for literals, the same for equal strings otherwise. */
+  matches(pattern: string, e: ZArith): ZBool {
+    let f = this.patterns.get(pattern);
+    if (!f) {
+      f = this.z.Function.declare(`pattern_${this.patterns.size}`, "Bool");
+      this.patterns.set(pattern, f);
+      for (const [s, id] of this.literals) this.facts.push(this.literalMatch(f, id, pattern, s));
+    }
+    return f.call(e);
+  }
+
+  private literalMatch(f: Fn, id: number, pattern: string, s: string): ZBool {
+    const m = f.call(this.z.Int.val(id));
+    return matchesPattern(pattern, s) ? m : this.z.Not(m);
   }
 
   // -------------------------------------------------------------------------
@@ -266,26 +288,60 @@ export class Encoder {
   constraint(c: Constraints, v: V): ZBool {
     const z = this.z;
     if (v.k === "opt") return z.Or(v.isNull, this.constraint(c, v.v));
-    const parts: ZBool[] = [];
-    if (v.k === "atom" && v.of === "string") {
-      if (c.min_length !== undefined) parts.push(this.len(v.e).ge(c.min_length));
-      if (c.max_length !== undefined) parts.push(this.len(v.e).le(c.max_length));
-    }
-    if (v.k === "int" || v.k === "real") {
-      const num = (n: number) => (v.k === "int" ? n : z.Real.val(String(n)));
-      if (c.min !== undefined) parts.push(v.e.ge(num(c.min) as never));
-      if (c.max !== undefined) parts.push(v.e.le(num(c.max) as never));
-      if (v.k === "real" && c.decimal_places !== undefined) {
-        // A whole number of the smallest unit: x * 10^p is an integer (no fresh variable: the check may be negated).
-        parts.push(z.IsInt(v.e.mul(z.Real.val(String(10 ** c.decimal_places)))));
-      }
-    }
-    if (v.k === "list") {
-      const n = this.count(v);
-      if (c.min_items !== undefined) parts.push(n.ge(c.min_items));
-      if (c.max_items !== undefined) parts.push(n.le(c.max_items));
-    }
+    const parts = (Object.keys(c) as (keyof Constraints)[]).filter((k) => c[k] !== undefined).map((k) => this.constraintKind(k, c, v));
     return parts.length ? z.And(...parts) : z.Bool.val(true);
+  }
+
+  /**
+   * One kind of constraint on a present value, as the generated code checks it. Every kind of `Constraints` has a case
+   * (the switch is exhaustive: a new kind does not compile until it is encoded here).
+   */
+  private constraintKind(k: keyof Constraints, c: Constraints, v: V): ZBool {
+    const z = this.z;
+    const str = (): ZArith => {
+      if (v.k !== "atom" || v.of !== "string") throw new Unsupported(`${k} on a ${v.k}`);
+      return v.e;
+    };
+    const num = (): ZArith => {
+      if (v.k !== "int" && v.k !== "real") throw new Unsupported(`${k} on a ${v.k}`);
+      return v.e;
+    };
+    // An Integer is at least 0.5 exactly when it is at least 1.
+    const bound = (n: number, round: (x: number) => number): ZArith => (v.k === "int" ? z.Int.val(round(n)) : z.Real.val(String(n)));
+    const dec = (): ZArith => {
+      if (v.k !== "real") throw new Unsupported(`${k} on a ${v.k}`);
+      return v.e;
+    };
+    const items = (): ZArith => {
+      if (v.k !== "list") throw new Unsupported(`${k} on a ${v.k}`);
+      return this.count(v);
+    };
+    switch (k) {
+      case "min_length":
+        return this.len(str()).ge(c.min_length!);
+      case "max_length":
+        return this.len(str()).le(c.max_length!);
+      case "pattern":
+        return this.matches(c.pattern!, str());
+      case "min":
+        return num().ge(bound(c.min!, Math.ceil));
+      case "max":
+        return num().le(bound(c.max!, Math.floor));
+      case "decimal_places":
+        // A whole number of the smallest unit: x * 10^p is an integer (no fresh variable: the check may be negated).
+        return z.IsInt(dec().mul(z.Real.val(pow10(c.decimal_places!))));
+      case "max_digits": {
+        const x = dec();
+        const rule = maxDigitsRule(c.max_digits!, c.decimal_places);
+        const abs = z.If(x.ge(z.Real.val("0")), x, x.neg());
+        const fits = z.Or(...rule.cases.map((r) => z.And(z.IsInt(x.mul(z.Real.val(pow10(r.places)))), abs.lt(z.Real.val(pow10(r.wholeDigits))))));
+        return rule.zero ? fits : z.And(z.Not(x.eq(z.Real.val("0"))), fits);
+      }
+      case "min_items":
+        return items().ge(c.min_items!);
+      case "max_items":
+        return items().le(c.max_items!);
+    }
   }
 
   count(l: Extract<V, { k: "list" }>, pred?: (s: Slot) => ZBool): ZArith {
@@ -777,7 +833,12 @@ export function unwrap(v: V): V {
 }
 
 export function hasConstraints(c: Constraints): boolean {
-  return Object.values(c).some((x) => x !== undefined && typeof x !== "string");
+  return Object.values(c).some((x) => x !== undefined);
+}
+
+/** 10^k as a decimal string (exact for any k). */
+function pow10(k: number): string {
+  return `1${"0".repeat(k)}`;
 }
 
 /** A rational as a decimal string: exact when it terminates ("3.5"), else 10 places. */

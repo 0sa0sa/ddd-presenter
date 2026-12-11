@@ -1,0 +1,21 @@
+schema_version: 1
+project: limits
+generation:
+  package: limits
+contexts:
+  - name: L
+    aggregates:
+      - name: Box
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: items, type: "List[Integer]" }
+          - { name: code, type: String, constraints: { max_length: 5, pattern: "^[A-Z]+$" } }
+          - { name: amount, type: Decimal, constraints: { max_digits: 6, decimal_places: 2 } }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, items: [], code: '"ABC"', amount: 0 }
+        operations:
+          - name: touch
+            changes: { items: "remove_where(items, item > 1)", code: code, amount: amount }

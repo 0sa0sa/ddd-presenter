@@ -138,14 +138,14 @@ export class Smt {
   };
 
   readonly Function = {
-    /** An uninterpreted function `name: Int → Int`. */
-    declare: (name: string) => {
+    /** An uninterpreted function `name: Int → range`. */
+    declare: (name: string, range: Sort = "Int") => {
       const sym = symbol(name);
       if (!this.declared.has(sym)) {
         this.declared.add(sym);
-        this.lines.push(`(declare-fun ${sym} (Int) Int)`);
+        this.lines.push(`(declare-fun ${sym} (Int) ${range})`);
       }
-      return { call: (x: T) => new T(this, `(${sym} ${x.s})`, "Int") };
+      return { call: (x: T) => new T(this, `(${sym} ${x.s})`, range) };
     },
   };
 
