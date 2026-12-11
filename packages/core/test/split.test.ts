@@ -816,6 +816,16 @@ describe("multi-file format: a syntax error does not hide the rest of the model"
     expect(codes(r.diagnostics)).toEqual(codes(sortDiagnostics([...clean.diagnostics, { severity: "error", code: "syntax", message: "", path: [], file: "ordering.flow", line: 5 }])));
   });
 
+  test("a syntax error in the .flow keeps the state-machine warnings of the other files", () => {
+    const machine = (ds: Diagnostic[]) => ds.filter((d) => d.code === "unreachable-state" || d.code === "never-enabled-operation").map((d) => [d.file, d.line, d.message]);
+    const clean = machine(validateModelFiles(files()).diagnostics);
+    expect(clean).toEqual([["ordering.proto", 28, "Order.status can never become on_hold: no factory creates it and no operation changes it to on_hold"]]);
+    // The broken `let` leaves `save order` without a variable: an error of the broken file, which is not reported.
+    const r = validateModelFiles(files({ "ordering.flow": FLOW.replace("Order.open(id: ids.new)", "Order.open(id: ids.new") }));
+    expect(codes(r.diagnostics)).toEqual([["ordering.flow", 4, "syntax"]]);
+    expect(machine(r.diagnostics)).toEqual(clean);
+  });
+
   test("writing the files back into the YAML (the Web's split dialog) refuses, and still names the semantic errors", () => {
     const domain = DOMAIN.replace("guard is_open: status == open else OrderClosed", "guard is_open: status == open else NoSuchError");
     const back = applySplitToYaml("", files({ "ordering.domain": domain, "ordering.flow": FLOW.replace("save order\n  return", "save order extra\n  return") }));

@@ -998,10 +998,9 @@ export function validateModelFiles(files: Record<string, string>): ValidateResul
   if (!parsed.model || blocksAnalysis(parsed.diagnostics.filter((d) => d.code !== "syntax"))) {
     return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false, parsed };
   }
-  const analysis = analyzeModel(parsed.model, parsed);
   const { files: broken, paths } = parsed.incomplete;
-  const semantic = analysis.diagnostics.filter((d) => !(d.file && broken.has(d.file)) && !paths.some((p) => p.every((x, i) => d.path[i] === x)));
-  const diagnostics: Diagnostic[] = sortDiagnostics([...parsed.diagnostics, ...semantic]);
+  const analysis = analyzeModel(parsed.model, parsed, (d) => !(d.file && broken.has(d.file)) && !paths.some((p) => p.every((x, i) => d.path[i] === x)));
+  const diagnostics: Diagnostic[] = sortDiagnostics([...parsed.diagnostics, ...analysis.diagnostics]);
   return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error"), parsed };
 }
 

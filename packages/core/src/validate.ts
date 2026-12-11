@@ -1,5 +1,5 @@
 import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, ITEM_NAME, makeEnv, nullFacts, referencedFields, type ExprEnv, type TExpr } from "./checker.ts";
-import { DiagnosticBag, formatPath, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
+import { DiagnosticBag, formatPath, hasErrors, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
 import { stateMachineDiagnostics } from "./statemachine.ts";
 import type {
   AggregateIR,
@@ -2361,20 +2361,23 @@ export { pascal, toSnake };
 // Public API
 // ---------------------------------------------------------------------------
 
-export function analyzeModel(model: ModelIR, parsed?: Pick<ParseResult, "locate">): Analysis {
+/**
+ * Semantic validation of a parsed model. `keep` drops diagnostics after they are located (the multi-file format
+ * drops those of the parts a syntax error cut short); the state-machine check runs when no kept error remains.
+ */
+export function analyzeModel(model: ModelIR, parsed?: Pick<ParseResult, "locate">, keep: (d: Diagnostic) => boolean = () => true): Analysis {
   const v = new Validator(model);
   v.run();
-  const diagnostics = v.bag.items;
-  // State machines are read from the checked expressions, so only a model without errors gets them.
-  if (!v.bag.hasErrors) diagnostics.push(...stateMachineDiagnostics({ model, contexts: v.contexts, diagnostics: [] }));
-  if (parsed) {
-    for (const d of diagnostics) {
-      if (d.line === undefined) {
-        const loc = parsed.locate(d.path);
-        if (loc) Object.assign(d, loc);
-      }
+  const located = (ds: Diagnostic[]) => {
+    for (const d of ds) {
+      const loc = parsed && d.line === undefined ? parsed.locate(d.path) : undefined;
+      if (loc) Object.assign(d, loc);
     }
-  }
+    return ds.filter(keep);
+  };
+  const diagnostics = located(v.bag.items);
+  // State machines are read from the checked expressions, so only a model without errors gets them.
+  if (!hasErrors(diagnostics)) diagnostics.push(...located(stateMachineDiagnostics({ model, contexts: v.contexts, diagnostics: [] })));
   return { model, contexts: v.contexts, diagnostics: sortDiagnostics(diagnostics) };
 }
 
