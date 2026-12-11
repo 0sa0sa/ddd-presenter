@@ -10,6 +10,7 @@ import {
   principalAuthorize,
   queryScope,
   requiresPrincipal,
+  SEMANTICS,
   tableOf,
   walkExpr,
   type AggregateIR,
@@ -331,3 +332,9 @@ export function wrapWords(text: string, width: number): string[] {
   out.push(cur);
   return out;
 }
+
+/** A rounding mode of `SEMANTICS.decimal` as the constant decimal.js (`Decimal.ROUND_HALF_UP`) and Python's decimal module share. */
+export const ROUNDING_CONSTANT = { "half-up": "ROUND_HALF_UP", "half-even": "ROUND_HALF_EVEN" } as const;
+
+/** `round(x, places)`'s rounding constant. */
+export const ROUND = ROUNDING_CONSTANT[SEMANTICS.decimal.round];

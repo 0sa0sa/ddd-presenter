@@ -34,6 +34,18 @@ export const SEMANTICS = {
 
 export type CheckPhase = (typeof SEMANTICS.checkOrder)[number];
 
+const LENGTH_JA: Record<(typeof SEMANTICS)["stringLength"], string> = { "code-points": "文字（Unicode のコードポイント）の数" };
+
+/** The proof assumptions, in Japanese (the CLI, the web and the docs show the same list). */
+export const PROOF_ASSUMPTIONS = [
+  "操作の前の Aggregate は、すべての Invariant とフィールドの制約を満たし、状態のフィールドはたどり着ける値のどれかである（どの手順でそこに来たかは問わない）。",
+  "引数と状態の中の値オブジェクト・エンティティは、それ自身の制約と construct の Invariant を満たす（transition だけの Invariant は生成するコードが確かめないので、成り立つとはしない）。",
+  `Integer は上限のない整数として扱う。Decimal の足し算・引き算・掛け算は正確とし（結果が ${SEMANTICS.decimal.precision} 桁に収まるとする）、割り切れない割り算は生成するコードと同じく ${SEMANTICS.decimal.precision} 桁に丸めた値のどれかとする。割る数が 0 なら ${SEMANTICS.divisionByZero}。decimal_places は守る。日時は時刻の数値として扱う。`,
+  `文字列は「同じか違うか」と長さだけを見る（pattern・前後の空白の除去・大文字小文字の変換の中身は見ない）。大文字・小文字への変換は長さが変わりうる（ß → SS）。length()・min_length・max_length は${LENGTH_JA[SEMANTICS.stringLength]}で数える（両方の生成コードと同じ）。`,
+  "リストを含む性質は、要素の数に上限を置いて調べる（上限は結果ごとに示す。引数や入れ子のリストも含めて、いちばん少ない枠の数）。上限のない証明ではない。",
+  "Use case（読み込み・保存・ほかの Aggregate）・Extension point・時計は対象外。Aggregate の Factory と Operation だけを調べる。",
+];
+
 /** The length of `s` as the rule language counts it. */
 export function stringLength(s: string): number {
   return [...s].length;

@@ -1,5 +1,5 @@
 import { pascal, T, toSnake, type AccessScope, type TExpr, type Type } from "@ddd/core";
-import { isDecimal, wrapWords } from "../shared.ts";
+import { isDecimal, ROUND, wrapWords } from "../shared.ts";
 
 export { pascal, toSnake };
 
@@ -340,11 +340,11 @@ function emitBuiltin(e: Extract<TExpr, { t: "builtin" }>, ctx: ExprContext): [st
       ctx.imports.from("datetime", "timedelta");
       return [`timedelta(${e.fn}=${s(0)})`, ATOM];
     case "round": {
-      ctx.imports.from("decimal", "Decimal", "ROUND_HALF_UP");
+      ctx.imports.from("decimal", "Decimal", ROUND);
       const places = Number((e.args[1] as { value: number }).value);
       const quantum = places === 0 ? "1" : `0.${"0".repeat(places - 1)}1`;
       const x = emitCoerced(e.args[0]!, T.Decimal, ctx);
-      return [`${wrap(x, ATOM)}.quantize(Decimal(${pyString(quantum)}), rounding=ROUND_HALF_UP)`, ATOM];
+      return [`${wrap(x, ATOM)}.quantize(Decimal(${pyString(quantum)}), rounding=${ROUND})`, ATOM];
     }
     case "min":
     case "max":

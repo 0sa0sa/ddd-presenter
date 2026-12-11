@@ -4,7 +4,7 @@ import { tsString, type TsImports } from "./code.ts";
 import type { TsLayout } from "./layout.ts";
 import { ident, prop } from "./names.ts";
 import { isPrim, strip } from "./types.ts";
-import { isDecimal } from "../shared.ts";
+import { isDecimal, ROUND } from "../shared.ts";
 
 /**
  * TypeScript emission of typed rule expressions.
@@ -154,7 +154,7 @@ function emitBuiltin(e: Extract<TExpr, { t: "builtin" }>, ctx: ExprContext): Out
     case "round": {
       rt("Decimal");
       const places = Number((e.args[1] as { value: number }).value);
-      return [`${decimal(e.args[0]!, ctx)}.toDecimalPlaces(${places}, Decimal.ROUND_HALF_UP)`, P.atom];
+      return [`${decimal(e.args[0]!, ctx)}.toDecimalPlaces(${places}, Decimal.${ROUND})`, P.atom];
     }
     case "min":
     case "max": {
