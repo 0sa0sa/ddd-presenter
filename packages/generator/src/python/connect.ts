@@ -183,18 +183,17 @@ export function pyConnectFiles(model: ModelIR, plan: ServicePlan): PyFile[] {
       c.line(") -> RateDecision:");
       c.indent(() => {
         c.line("limit = RATE_LIMITS.get(procedure.service)");
-        c.line("if limit is None:");
+        c.line('early = limit is not None and (limit.by in ("ip", "global") or not procedure.principal)');
+        c.line("if limit is None or early != (principal is None):");
         c.indent(() => c.line("return RateDecision(allowed=True, headers={})"));
-        c.line('if limit.by == "principal" and principal is not None:');
-        c.indent(() => c.line("subject = str(principal.id)"));
+        c.line("if principal is None:");
+        c.indent(() => c.line('subject = "*" if limit.by == "global" else client_ip'));
         if (sec.tenancy) {
-          c.line('elif limit.by == "tenant" and principal is not None and principal.tenant_id is not None:');
+          c.line('elif limit.by == "tenant" and principal.tenant_id is not None:');
           c.indent(() => c.line("subject = str(principal.tenant_id)"));
         }
-        c.line('elif limit.by == "global":');
-        c.indent(() => c.line('subject = "*"'));
         c.line("else:");
-        c.indent(() => c.line("subject = client_ip"));
+        c.indent(() => c.line("subject = str(principal.id)"));
         c.line("decision = limiter.consume(limit, subject)");
         c.line("return RateDecision(decision.allowed, rate_limit_headers(limit, decision))");
       });
@@ -476,20 +475,40 @@ function negativePathTests(model: ModelIR, plan: ServicePlan, c: Code, imp: Modu
       c.line('assert codes(reply) == [(400, "invalid_argument")]');
     });
   }
-  const limited = plan.procedures.find((p) => p.rateLimit && p.auth.kind === "principal");
-  if (limited) {
+  const limitedPrincipal = (early: boolean) =>
+    plan.procedures.find((p) => p.auth.kind === "principal" && p.rateLimit && (p.rateLimit.by === "ip" || p.rateLimit.by === "global") === early);
+  const early = limitedPrincipal(true);
+  const late = limitedPrincipal(false);
+  if (early || late) {
     imp.from(`${pkg}.generated.rate_limit`, "InMemoryRateLimitStore", "RateLimiter");
     imp.from(secMod, "RATE_LIMITS");
+  }
+  if (early) {
     c.line().line();
-    c.line("def test_failed_authentications_use_up_the_client_ip_bucket() -> None:");
+    c.line("def test_a_limit_per_ip_or_for_everyone_refuses_a_flood_before_authentication() -> None:");
     c.indent(() => {
-      c.docstring("Guessing tokens is rate limited: each rejected token takes a token of the caller's IP bucket.");
-      c.line(`path = ${pyString(limited.path)}`);
+      c.docstring("The service plan's order, as in the TypeScript server: the authenticator never sees a refused request.");
+      c.line(`path = ${pyString(early.path)}`);
+      c.line("limit = RATE_LIMITS[PROCEDURES[path].service]");
+      c.line("limiter = RateLimiter(InMemoryRateLimitStore(), clock=lambda: 0.0)");
+      c.line("tokens: list[str | None] = []");
+      c.line("app = serving(authenticate=tokens.append, rate_limiter=limiter)");
+      c.line('statuses = [call(path, app=app, authorization="Bearer x").status for _ in range(limit.requests + 1)]');
+      c.line("assert statuses == [401] * limit.requests + [429]");
+      c.line("assert len(tokens) == limit.requests");
+    });
+  }
+  if (late) {
+    c.line().line();
+    c.line("def test_a_limit_per_principal_counts_only_authenticated_callers() -> None:");
+    c.indent(() => {
+      c.docstring("It applies after authentication, as in the TypeScript server: a rejected token takes no token.");
+      c.line(`path = ${pyString(late.path)}`);
       c.line("limit = RATE_LIMITS[PROCEDURES[path].service]");
       c.line("limiter = RateLimiter(InMemoryRateLimitStore(), clock=lambda: 0.0)");
       c.line("app = serving(authenticate=reject, rate_limiter=limiter)");
       c.line('statuses = [call(path, app=app, authorization="Bearer x").status for _ in range(limit.requests + 1)]');
-      c.line("assert statuses == [401] * limit.requests + [429]");
+      c.line("assert statuses == [401] * (limit.requests + 1)");
     });
   }
   if (sec.tenancy) {

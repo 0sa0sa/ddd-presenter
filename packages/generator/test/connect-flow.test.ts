@@ -137,6 +137,8 @@ function runPython(): unknown {
     const r = run([VENV, "flood.py", JSON.stringify(PROCEDURES)], dir, { PYTHONPATH: join(dir, "src") });
     expect(r.out).not.toContain("Traceback");
     expect(r.code).toBe(0);
+    const pytest = run([VENV, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/generated/test_connect.py", "-k", "limit"], dir, { PYTHONPATH: join(dir, "src") });
+    expect(pytest.out).toContain("2 passed");
     return JSON.parse(r.out.trim().split("\n").at(-1)!);
   } finally {
     rmSync(dir, { recursive: true, force: true });

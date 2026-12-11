@@ -574,7 +574,13 @@ class RateDecision(NamedTuple):
 
 
 class RateCheck(Protocol):
-    """Takes a token for the procedure and caller."""
+    """Takes a token of the procedure's rate limit, if it counts at this point of the request.
+
+    Called before authentication with no principal (limits per client IP or for everyone, and
+    every limit of a public rpc), then, for an rpc that needs one, with the authenticated principal
+    (limits per principal or tenant). A limit that does not count at that point allows the request
+    with no headers.
+    """
 
     def __call__(self, procedure: Procedure, principal: Any, client_ip: str) -> RateDecision: ...
 
@@ -708,12 +714,12 @@ def connect_app(
     with the authenticated principal; the result comes back in the request's codec. Errors answer
     Connect error codes (JSON), with the domain error code in the `ddd-error-code` header.
 
-    The flow is the TypeScript target's (the service plan, docs/13 §2.4): an rpc that needs a
-    principal authenticates the caller (no credentials or no active tenant where the rpc needs one:
-    `unauthenticated`), then the rate limit applies, all before the body is read; a missing or
-    rejected token takes a token of the client IP's bucket. A public rpc is neither authenticated
-    nor given the principal. Bodies above `max_body_bytes` (default 1 MiB) answer
-    `resource_exhausted`, bytes that are not the message `invalid_argument`.
+    The flow is the TypeScript target's (the service plan, docs/13 §2.4), all before the body is
+    read: rate limits per client IP or for everyone, then, for an rpc that needs a principal,
+    authentication (no credentials or no active tenant where the rpc needs one: `unauthenticated`)
+    and the rate limits per principal or tenant. A public rpc is neither authenticated nor given
+    the principal. Bodies above `max_body_bytes` (default 1 MiB) answer `resource_exhausted`,
+    bytes that are not the message `invalid_argument`.
     """
     report = on_error or (lambda error: _log.exception("Connect handler failed", exc_info=error))
 
@@ -730,36 +736,30 @@ def connect_app(
         headers: dict[str, str] = {}
         client_ip = str(environ.get("REMOTE_ADDR", ""))
         try:
+            if rate_check is not None:
+                allowed, limited = rate_check(procedure, None, client_ip)
+                headers.update(limited)
+                if not allowed:
+                    return _error(start, "resource_exhausted", "Too many requests", headers)
             principal: Any = None
             if procedure.principal:
                 authorization = environ.get("HTTP_AUTHORIZATION")
+                if authenticate is not None:
+                    principal = authenticate(str(authorization) if authorization else None)
                 refusal: tuple[str, str] | None = None
-                try:
-                    if authenticate is not None:
-                        principal = authenticate(str(authorization) if authorization else None)
-                except Exception as error:
-                    if rate_check is None or connect_code(error, procedure) != "unauthenticated":
-                        raise
-                    allowed, headers = rate_check(procedure, None, client_ip)
-                    if allowed:
-                        raise
-                    return _error(start, "resource_exhausted", "Too many requests", headers)
                 if principal is None:
                     refusal = ("Authentication required", "Bearer")
                 elif procedure.tenant and getattr(principal, "tenant_id", None) is None:
                     refusal = ("The token has no active tenant", _MISSING_TENANT)
                 if refusal is not None:
-                    if rate_check is not None:
-                        allowed, headers = rate_check(procedure, None, client_ip)
-                        if not allowed:
-                            return _error(start, "resource_exhausted", "Too many requests", headers)
                     headers["WWW-Authenticate"] = refusal[1]
                     headers["ddd-error-code"] = "unauthenticated"
                     return _error(start, "unauthenticated", refusal[0], headers)
-            if rate_check is not None:
-                allowed, headers = rate_check(procedure, principal, client_ip)
-                if not allowed:
-                    return _error(start, "resource_exhausted", "Too many requests", headers)
+                if rate_check is not None:
+                    allowed, limited = rate_check(procedure, principal, client_ip)
+                    headers.update(limited)
+                    if not allowed:
+                        return _error(start, "resource_exhausted", "Too many requests", headers)
             read = _read_message(messages, procedure, environ, max_body_bytes)
             if read == 415:
                 accept = "application/json, application/proto"
