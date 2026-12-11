@@ -171,8 +171,8 @@ def test_search_by_email() -> None:
 
 
 def test_limit_is_clamped_to_the_maximum_page_size() -> None:
-    """`limit` above the maximum page size (100) is clamped, not rejected; below 1 it is a
-    ConstraintViolation.
+    """`limit` above the maximum page size (100) is clamped, not rejected; below 1 or beyond the
+    Integer range it is a ConstraintViolation.
     """
     principal = Principal(
         id="test-principal",
@@ -183,6 +183,8 @@ def test_limit_is_clamped_to_the_maximum_page_size() -> None:
     assert len(page.items) <= 100
     with pytest.raises(ConstraintViolation):
         SearchInvitationsInput(limit=0)
+    with pytest.raises(ConstraintViolation):
+        SearchInvitationsInput(limit=2**53)
 
 
 def test_tenancy_another_tenants_rows_are_not_read() -> None:

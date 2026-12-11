@@ -1,7 +1,7 @@
 {
-  "version": "0.3.2",
+  "version": "0.3.3",
   "outputs": {
-    "examples/cleaning-platform": "4cd34368c851cbec575d372a4f9654c7d931f179e211936a634130704bf8546b",
+    "examples/cleaning-platform": "3e0563dd2f4b19035768e583b64a24d2a8aba15830341a321e5c1fdcc1328999",
     "examples/cleaning-platform-ts": "fc969087be9499871cf9fbaedb485cb4d1ad31265524c036f09ad3823d100b46",
     "fixtures/context-map.ddd.yaml": "5d8a1bc787d06a8de9ce6ecaf4b037c5bad3e035649ead5b4fa6e625376f1235",
     "fixtures/division.ddd.yaml": "2205f7f9d184c9f083f32820dfda162ec5948f74f314651ef8ae021b1a337e3f",
@@ -9,9 +9,9 @@
     "fixtures/kitchen-sink.ddd.yaml": "27cbb1e7669e25e60a2893f357d2ec848186c7d99e5a14a1d4fe13db5d25c575",
     "fixtures/long-rules.ddd.yaml": "1798fe2d68994ac6b445c5d536942b3f69a30a7bc7a928f1c7c5147768cf8401",
     "fixtures/ordering.ddd.yaml": "8b29e09c6a80f0f05bfa0c1e22eda0a2be27df3bf16c2b5ad7eec129354daebc",
-    "fixtures/queries.ddd.yaml": "aeba974b0116ed262689d9cc2b540fb7c2527f8c7fd1f05381e85a25d9e0d921",
-    "fixtures/secure-queries.ddd.yaml": "291004c353c6dac198a87180eb1bf01c3edb8836316ca144d57a50fb654bc75c",
+    "fixtures/queries.ddd.yaml": "62b4999cd3eadf43b6bb5ae868d7890ee44d49508e1205592b6e508249130144",
+    "fixtures/secure-queries.ddd.yaml": "a9a19e9142107f3ea380c902c3a3d9b9c842542dd675603c85c818f11337bcf6",
     "fixtures/security.ddd.yaml": "f560a65721da2a523c99e5b4affc027a15e83e9c873595a9e78ca6983e0355d0",
-    "fixtures/tenancy.ddd.yaml": "3498d081de98c75692be4005043884ddc5de4ab3f9c61417053e471d86316704"
+    "fixtures/tenancy.ddd.yaml": "4c3f934c024c91f8ef98a308e1e22cdf4c5c451740a573f978c77688a0fb906c"
   }
 }

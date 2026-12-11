@@ -106,7 +106,8 @@ export function pyQueriesFile(L: Layout): PyFile {
       imp.from("pydantic", "Field");
       if (plan.search) c.line(`${plan.search.ir.param}: str | None = Field(default=None, max_length=${SEARCH_MAX})`);
       c.line("cursor: str | None = Field(default=None, max_length=4096)");
-      c.line("limit: int | None = Field(default=None, ge=1)");
+      imp.from(L.runtime, "Integer");
+      c.line("limit: Integer | None = Field(default=None, ge=1)");
     });
     // Item.
     c.line().line();
@@ -694,12 +695,14 @@ export function pyQueryTestFile(L: Layout, plan: QueryPlan): PyFile {
   body.line().line();
   body.line("def test_limit_is_clamped_to_the_maximum_page_size() -> None:");
   body.indent(() => {
-    body.docstring(`\`limit\` above the maximum page size (${q.page.maxSize}) is clamped, not rejected; below 1 it is a ConstraintViolation.`);
+    body.docstring(`\`limit\` above the maximum page size (${q.page.maxSize}) is clamped, not rejected; below 1 or beyond the Integer range it is a ConstraintViolation.`);
     caller(clamp);
     body.line(`page = ${exec(`_setup(${clampData})`, inputCall(L, plan, clamp.params, imp, [`limit=${q.page.maxSize + 1}`]))}`);
     body.line(`assert len(page.items) <= ${q.page.maxSize}`);
     body.line("with pytest.raises(ConstraintViolation):");
     body.indent(() => body.line(`${inputCall(L, plan, clamp.params, imp, ["limit=0"])}`));
+    body.line("with pytest.raises(ConstraintViolation):");
+    body.indent(() => body.line(`${inputCall(L, plan, clamp.params, imp, ["limit=2**53"])}`));
   });
   const isolation = tp.tenantIsolation;
   if (isolation) {

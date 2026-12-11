@@ -307,11 +307,13 @@ describe.skipIf(!existsSync(VENV))("generated Python runtime", () => {
     const dir = writeGenerated(MODEL);
     try {
       const probe = [
-        "from hypothesis import given, settings, strategies as st",
-        "from cleaning_platform.generated._connect import ConnectInputError, decode_message",
-        "from cleaning_platform.generated.connect import MESSAGES",
+        "from hypothesis import example, given, settings, strategies as st",
+        "from cleaning_platform.generated._connect import BOOL, INT64, STRING, TIMESTAMP, ConnectInputError, decode_message, enum_of, f, lst, msg",
+        "from cleaning_platform.generated.connect import MESSAGES as GENERATED",
+        "MESSAGES = {**GENERATED, 'T': (f(1, 's', STRING), f(2, 'n', INT64), f(3, 'b', BOOL), f(4, 'e', enum_of('X', ['a'])), f(5, 't', TIMESTAMP), f(6, 'r', msg('T')), f(7, 'l', lst(INT64)), f(8, 'ls', lst(STRING)))}",
         "@settings(max_examples=3000, deadline=None, derandomize=True)",
         "@given(st.sampled_from(sorted(MESSAGES)), st.binary(max_size=64))",
+        "@example('cleaning_staff.v1.EmailAddress', b'\\x08\\x02\\x00\\x80')",
         "def check(name, data):",
         "    try:",
         "        decode_message(MESSAGES, MESSAGES[name], data)",
@@ -326,6 +328,59 @@ describe.skipIf(!existsSync(VENV))("generated Python runtime", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("the Connect protobuf decoder refuses malformed wire bytes with ConnectInputError and keeps the protobuf ranges", () => {
+    const dir = writeGenerated(MODEL);
+    try {
+      const probe = String.raw`
+from cleaning_platform.generated._connect import BOOL, INT64, STRING, TIMESTAMP, ConnectInputError, decode_message, enum_of, f, lst, msg
+M = {'T': (f(1, 's', STRING), f(2, 'n', INT64), f(3, 'b', BOOL), f(4, 'e', enum_of('X', ['a'])), f(5, 't', TIMESTAMP), f(6, 'r', msg('T')), f(7, 'l', lst(INT64)), f(8, 'ls', lst(STRING)))}
+def v(n):
+    out = bytearray()
+    n &= (1 << 64) - 1
+    while n > 0x7F:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    return bytes(out + bytes([n]))
+def ts(seconds, nanos):
+    body = b'\x08' + v(seconds) + b'\x10' + v(nanos)
+    return b'\x2a' + v(len(body)) + body
+nested = b''
+for _ in range(5000):
+    nested = b'\x32' + v(len(nested)) + nested
+cases = {
+    'invalid UTF-8': b'\x0a\x01\x80',
+    'invalid UTF-8 in a list': b'\x42\x01\x80',
+    'string sent as a varint': b'\x08\x00',
+    'int64 sent length-delimited': b'\x12\x00',
+    'message sent as a varint': b'\x30\x00',
+    'truncated fixed64': b'\x79\x00',
+    'truncated fixed32': b'\x7d\x00',
+    'varint over 64 bits': b'\x10' + b'\xff' * 9 + b'\x7f',
+    'timestamp after year 9999': ts(253402300800, 0),
+    'timestamp before year 1': ts(-62135596801, 0),
+    'negative nanos': ts(0, -1),
+    'nanos of a whole second': ts(0, 1_000_000_000),
+    'nesting 5000 deep': nested,
+}
+for name, data in cases.items():
+    try:
+        print(name, decode_message(M, M['T'], data))
+    except ConnectInputError:
+        pass
+    except BaseException as e:
+        print(name, type(e).__name__)
+print(decode_message(M, M['T'], ts(253402300799, 999_999_999) + b'\x10' + v(-1)))
+print(decode_message(M, M['T'], ts(-62135596800, 0)))
+`;
+      const r = Bun.spawnSync([VENV, "-c", probe], { cwd: join(dir, "src") });
+      expect(r.stdout.toString() + r.stderr.toString()).toBe(
+        "{'t': '9999-12-31T23:59:59.999999999Z', 'n': '-1'}\n{'t': '0001-01-01T00:00:00Z'}\n",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("an idempotency key reused with another command is refused, and keys of different parts never collide", () => {
     const dir = writeGenerated(KITCHEN_SINK);
