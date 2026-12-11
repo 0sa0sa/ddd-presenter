@@ -46,7 +46,7 @@ TypeScript のとき、生成物は `src/<package>/generated/` に、初回だ�
 
 | モデル | TypeScript | 備考 |
 |---|---|---|
-| `String` / `Integer` / `Boolean` | `string` / `number`（`z.number().int()`）/ `boolean` | |
+| `String` / `Integer` / `Boolean` | `string` / `number`（`z.number().int()`）/ `boolean` | Integer は ±(2^53 − 1) の安全な整数。外の値は `ConstraintViolation`（[ADR 0039](adr/0039-safe-integers.md)） |
 | `Decimal` | `Decimal`（decimal.js。28桁・偶数丸め） | 入力は文字列・数値・Decimal。JSON では文字列 |
 | `UUID` | `UUID`（ブランド付き文字列、小文字に正規化） | Aggregate / Entity の UUID の識別子は `Id<"Order">` |
 | `Ref[Order]` | `Id<"Order">` | 別の Aggregate の ID と混ぜると型エラー |
@@ -125,12 +125,12 @@ generation:
   - Use case とクエリを rpc として出す WSGI アプリで、`wsgiref`・gunicorn・Flask・Django に載せられる。
   - `services` は Use case 名・クエリ名から、そのサービス（`execute` を持つもの）への対応。渡さない rpc は `unimplemented` になる。
   - `authenticate` は Authorization ヘッダーの値から principal を作る関数（`BearerJwtAuthenticator(...).authenticate` をそのまま渡せる）。
-  - principal の rpc では、まず認証と現在のテナントを確かめ、次にレート制限（`RATE_LIMITS`）を当てる。どちらも本文を読む前（生成器 0.3.1 から。[ADR 0033](adr/0033-service-plan.md)）。IP や全体で数える制限も認証のあとに数える点が TypeScript の HTTP API と違う。
+  - 手続きの順は TypeScript の HTTP API と同じ（生成器 0.3.3 から。[ADR 0040](adr/0040-python-connect-service-plan-order.md)）。まず IP か全体で数えるレート制限（`RATE_LIMITS`。`public` の rpc ならすべての制限）を当てる。principal の rpc なら、次に認証と現在のテナントを確かめ、そのあと principal かテナントで数える制限を当てる。どれも本文を読む前。
   - `public` の rpc は認証しない（トークンがあっても見ない）。principal の rpc に資格情報がなければ、本文を読む前に `unauthenticated`（401）。テナントの rpc で principal に現在のテナントがなければ `unauthenticated`。
-  - 拒否したトークンと、資格情報のない要求は、呼び出し元 IP のバケットからトークンを 1 つ取る（トークンの総当たりを制限する）。
+  - 拒否したトークンと、資格情報のない要求は、呼び出し元 IP のバケットを減らさない。トークンの総当たりは、IP か全体で数える制限が認証の前に止める。
   - 401 の `WWW-Authenticate` は、拒否したトークンなら `Bearer error="invalid_token"`、テナントがなければ `error_description="no active tenant"` も付ける（TypeScript と同じ）。
   - Python に REST の層は生成しない（Connect だけ。docs/13 §4.6 の既定）。
-  - `max_body_bytes`（既定 1 MiB）を超える本文は読まずに `resource_exhausted`（429）。JSON・UTF-8・base64・`Content-Length` が壊れた要求は `invalid_argument`（400）で、500 にしない。
+  - `max_body_bytes`（既定 1 MiB）を超える本文は読まずに `resource_exhausted`（429）。JSON・UTF-8・base64・`Content-Length` が壊れた要求と、壊れた protobuf のメッセージ（型の合わないワイヤ型、途中で切れたフィールド、64 ビットを超える varint、範囲外の Timestamp、100 段を超える入れ子）は `invalid_argument`（400）で、500 にしない。
   - `tenant_mismatch`（リポジトリが他テナントのデータを拒んだ）はプログラムの誤りなので `internal`（500）にして `on_error` に渡す。
   - 要求は rpc のコマンド（クエリは入力）のモデルで検証する。エラーの対応は TypeScript と同じ。
 - テスト `tests/generated/test_connect.py`。
@@ -139,7 +139,7 @@ generation:
 
 | 型 | Python | 備考 |
 |---|---|---|
-| `String` / `Integer` / `Decimal` / `Boolean` | `str` / `int` / `Decimal` / `bool` | |
+| `String` / `Integer` / `Decimal` / `Boolean` | `str` / `Integer` / `Decimal` / `bool` | `Integer` はランタイムの `Annotated[int, AfterValidator]` で、±(2^53 − 1) の外の値を断る（TypeScript と同じ範囲。[ADR 0039](adr/0039-safe-integers.md)） |
 | `UUID` | `uuid.UUID` | |
 | `DateTime` | `pydantic.AwareDatetime` | タイムゾーン必須 |
 | `Date` | `datetime.date` | |
@@ -1090,8 +1090,8 @@ use_cases:
 - `ddd migrate model.ddd.yaml --split [--out dir]`: YAML を複数ファイル形式に書き出す（YAML は残す。設定とシナリオの YAML コメントは残り、ほかのコメントは説明と区別された `//` コメントになる。`queries:` のような見出しのキーや入れ子のキー、行末のコメントは、いちばん近い宣言の上に置く）。書いた結果を読み戻して検証してから終わる。
 - `ddd validate|diff|generate|rules <dir>`（または `<dir>/ddd.yaml`）: `ddd.yaml` があればそのディレクトリを複数ファイル形式として読む。引数がなく `./model.ddd.yaml` もなければ `./ddd.yaml` を読む。診断はファイル名と行で出る（`ordering.flow:12:7: error [...]`）。
 - 生成されたマニフェストの `model_sha256` は、すべてのソースをパスの順につないだものの値。YAML から移ると、生成コードは同じでもマニフェストだけ1回更新される。
-- VS Code 拡張機能: `.domain` / `.flow` の色付け、プロジェクト全体の診断（開いていない `.proto` の誤りも、そのファイルに出る）、名前の補完・ホバー・定義へ移動（別のファイルにも飛ぶ）、名前の一括変更（F2。エラー・enum・値オブジェクト・集約・エンティティ・イベント・ガード・ファクトリ・操作・Extension point）、参照の一覧。
-  - 名前の変更は宣言への参照をたどって書き換える（[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。別のコンテキストや別の集約に同じ名前の宣言があっても、選んだ宣言とその参照だけを変える。enum はその enum の値の接頭辞も変える。YAML のファイルは名前の部分だけを書き換える。YAML と複数ファイル形式で同じ規則。
+- VS Code 拡張機能: `.domain` / `.flow` の色付け、プロジェクト全体の診断（開いていない `.proto` の誤りも、そのファイルに出る）、名前の補完・ホバー・定義へ移動（別のファイルにも飛ぶ）、名前の一括変更（F2。エラー・enum・enum の値・値オブジェクト・集約・エンティティ・イベント・フィールド・ガード・ファクトリ・操作・Extension point・Use case とその Command）、参照の一覧。
+  - 名前の変更は宣言への参照をたどって書き換える（[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。別のコンテキストや別の集約に同じ名前の宣言があっても、選んだ宣言とその参照だけを変える。enum はその enum の値の接頭辞も変える。enum の値の変更は `.proto` の値のトークンも変える（`STATUS_OPEN` は `open`、または `(ddd.v1.value)` の文字列）。フィールドの変更は、ルール、Factory と操作のキー、identity と normalize、シナリオのデータ、クエリのフィールドと where、ポリシーの引数まで変える。Use case と Command は、Command が Use case の名前の PascalCase なら（複数ファイル形式の既定）一緒に変わる。`.proto` の rpc、Request と Response の名前、`use_case` のオプションも変わる。`new { id }` や `fields: [status]` のような省略した書き方は、変えたあとも省略のまま残る。YAML のファイルは名前の部分だけを書き換える。YAML と複数ファイル形式で同じ規則。
   - 変更しないのは次のとき。新しい名前がそのコンテキストですでに使われている。参照の位置がわからないか、どの宣言を指すか決められない参照がある。変更で新しいエラーが出る。モデルを読めない。
   - 定義へ移動・ホバー・参照も、名前ではなく宣言で引く。
 - 構文エラーがあっても読み続ける。各ファイルの構文エラーをすべて出し（1 行に 1 つ、ファイルごとに 100 件まで）、読めた宣言は残す。ほかのファイルの意味の診断（未定義の型など）も出る。構文エラーのあるファイルと、そのファイルを読む節の意味の診断だけは、失われた部分から出たかもしれないので出さない。`ddd validate` と VS Code で同じ。構文エラーのあるファイルも、読めた名前は補完・ホバーに出る。
