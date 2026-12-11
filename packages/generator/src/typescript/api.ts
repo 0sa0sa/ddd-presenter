@@ -3,7 +3,7 @@
  * server handler, a typed client and TanStack Query (v5) query factories (keys + queryOptions) and mutationOptions. Design notes and the
  * TkDodo rules the client follows: docs/09 §18; contract: docs/05 §8.
  */
-import { aggregateScope, effectiveRateLimit, rateLimitKey, type AccessScope, formatPath, requiresPrincipal, servedOverHttp, windowSeconds, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
+import { aggregateScope, effectiveRateLimit, rateLimitKey, type AccessScope, requiresPrincipal, servedOverHttp, windowSeconds, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
 import { useCaseClass } from "./application.ts";
 import { assemble, Code, header, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
@@ -240,7 +240,7 @@ export function invalidations(L: TsLayout, uc: UseCaseIR): Invalidation[] {
   });
   walk(uc.steps, (s) => {
     if (s.kind === "load") {
-      const by = L.ca.exprs.get(formatPath([...s.path, "by"]));
+      const by = s.typed?.by;
       const byInput = by?.t === "local" && inputs.has(by.name) ? by.name : undefined;
       bound.set(s.as, { aggregate: s.aggregate, created: false, ...(byInput ? { byInput } : {}) });
     }

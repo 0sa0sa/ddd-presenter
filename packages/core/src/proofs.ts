@@ -8,6 +8,7 @@
 import { exprChildren, type TExpr } from "./checker.ts";
 import { formatPath, type Diagnostic, type Path } from "./diagnostics.ts";
 import type { AggregateIR, ContextIR, FactoryIR, OperationIR } from "./ir.ts";
+import { aggregateExprs } from "./typed.ts";
 import type { Analysis, ContextAnalysis } from "./validate.ts";
 
 /** What can reject a factory or an operation. */
@@ -145,18 +146,8 @@ export function declaredErrors(ca: ContextAnalysis, ag: AggregateIR, x: FactoryI
     }
     exprChildren(e).forEach(walk);
   };
-  const body = kind === "factory" ? (x as FactoryIR).fields : (x as OperationIR).changes;
-  for (const f of Object.keys(body)) {
-    const e = ca.exprs.get(formatPath([...x.path, kind === "factory" ? "fields" : "changes", f]));
-    if (e) walk(e);
-  }
-  for (const em of x.emits) {
-    for (const fd of em.fields) {
-      if (fd.value === undefined) continue;
-      const e = ca.exprs.get(formatPath([...fd.path, "value"]));
-      if (e) walk(e);
-    }
-  }
+  Object.values((kind === "factory" ? (x as FactoryIR).typed?.fields : (x as OperationIR).typed?.changes) ?? {}).forEach(walk);
+  for (const em of x.emits) for (const fd of em.fields) if (fd.typed?.value) walk(fd.typed.value);
   for (const name of built) {
     const owner = ca.ir.valueObjects.find((v) => v.name === name) ?? ag.entities.find((v) => v.name === name);
     for (const inv of owner ? enforcedInvariants(owner, false) : []) out.add(inv.error);
@@ -166,7 +157,6 @@ export function declaredErrors(ca: ContextAnalysis, ag: AggregateIR, x: FactoryI
 
 /** Integer and string literals of the aggregate's rules: property tests try values near them to find boundaries sooner. */
 export function aggregateLiterals(ca: ContextAnalysis, ag: AggregateIR): { ints: number[]; strings: string[] } {
-  const prefix = formatPath(ag.path);
   const ints = new Set<number>();
   const strings = new Set<string>();
   const walk = (e: TExpr) => {
@@ -174,7 +164,7 @@ export function aggregateLiterals(ca: ContextAnalysis, ag: AggregateIR): { ints:
     if (e.t === "lit" && e.kind === "string" && typeof e.value === "string" && e.value.length <= 40) strings.add(e.value);
     exprChildren(e).forEach(walk);
   };
-  for (const [path, e] of ca.exprs) if (path.startsWith(prefix)) walk(e);
+  for (const [, e] of aggregateExprs(ag)) walk(e);
   for (const f of [...ag.fields, ...ag.entities.flatMap((x) => x.fields)]) {
     for (const n of [f.constraints.min, f.constraints.max, f.constraints.min_length, f.constraints.max_length]) if (typeof n === "number" && Number.isInteger(n)) [n - 1, n, n + 1].forEach((x) => ints.add(x));
   }

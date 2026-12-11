@@ -1,4 +1,4 @@
-import { formatPath, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { expectTyped, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 
 import { Code, relativeSpecifier, TsImports, tsString, unparen } from "./code.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
@@ -365,20 +365,15 @@ function emitSteps(
   tenant?: string,
 ): void {
   const aggregateOf = (v: string) => L.aggregate(vars.get(v) ?? "");
-  const T_ = (p: (string | number)[]): TExpr => {
-    const e = L.ca.exprs.get(formatPath(p));
-    if (!e) throw new Error(`missing typed expression at ${formatPath(p)}`);
-    return e;
-  };
   /** `{ name: value, … }` for the aggregate parameters the step sets (coerced to the parameter types). */
-  const argsObject = (owner: string, params: { name: string; type: string; required: boolean }[], args: Record<string, string>, path: (string | number)[]) => {
+  const argsObject = (owner: string, params: { name: string; type: string; required: boolean }[], args: Record<string, string>, typed: Record<string, TExpr> | undefined, path: (string | number)[]) => {
     const ag = L.aggregate(owner)!;
     const types = L.paramTypes(ag, params as never);
     const set = params.filter((p) => args[p.name] !== undefined);
     // A tenant-scoped aggregate is created in the use case's tenant (never one from the input).
     const tenantArg = tenant && ag.factories.some((f) => f.parameters === params) && L.tenantScoped(ag) ? [`tenantId: ${tenant}`] : [];
     if (!set.length && !tenantArg.length) return "";
-    return `{ ${[...tenantArg, ...set.map((p) => entry(prop(p.name), emitAs(T_([...path, "args", p.name]), types.get(p.name), ctx)))].join(", ")} }`;
+    return `{ ${[...tenantArg, ...set.map((p) => entry(prop(p.name), emitAs(expectTyped(typed?.[p.name], [...path, "args", p.name]), types.get(p.name), ctx)))].join(", ")} }`;
   };
   /** `tenant, ` before the arguments of a repository call of a tenant-scoped aggregate. */
   const bound = (agName: string) => (tenant && L.tenantScoped(L.aggregate(agName)!) ? `${tenant}, ` : "");
@@ -387,7 +382,7 @@ function emitSteps(
     switch (s.kind) {
       case "load": {
         const ag = L.aggregate(s.aggregate)!;
-        const by = T_([...s.path, "by"]);
+        const by = expectTyped(s.typed?.by, [...s.path, "by"]);
         const key = emitAs(by, L.tsFieldType(ag.name, ag.identity), ctx);
         const plainKey = emitExpr(by, ctx);
         const v = ident(s.as);
@@ -417,7 +412,7 @@ function emitSteps(
         const ag = L.aggregate(s.aggregate)!;
         const f = ag.factories.find((x) => x.name === s.factory)!;
         c.line(`// ${n}. create ${s.aggregate} via ${s.factory}`);
-        c.line(`const transition${n} = ${s.aggregate}.${prop(s.factory)}(${argsObject(ag.name, f.parameters, s.args, s.path)});`);
+        c.line(`const transition${n} = ${s.aggregate}.${prop(s.factory)}(${argsObject(ag.name, f.parameters, s.args, s.typed?.args, s.path)});`);
         c.line(`${invoked.has(s.as) ? "let" : "const"} ${ident(s.as)} = transition${n}.aggregate;`);
         c.line(`emitted.push(...transition${n}.events);`);
         break;
@@ -426,7 +421,7 @@ function emitSteps(
         const ag = aggregateOf(s.target);
         const op = ag?.operations.find((o) => o.name === s.operation);
         c.line(`// ${n}. ${s.target}.${s.operation}`);
-        c.line(`const transition${n} = ${ident(s.target)}.${prop(s.operation)}(${argsObject(ag!.name, op?.parameters ?? [], s.args, s.path)});`);
+        c.line(`const transition${n} = ${ident(s.target)}.${prop(s.operation)}(${argsObject(ag!.name, op?.parameters ?? [], s.args, s.typed?.args, s.path)});`);
         c.line(`${ident(s.target)} = transition${n}.aggregate;`);
         c.line(`emitted.push(...transition${n}.events);`);
         break;
@@ -446,7 +441,7 @@ function emitSteps(
       }
       case "if": {
         c.line(`// ${n}. if ${s.condition}`);
-        c.line(`if (${unparen(emitExpr(T_([...s.path, "condition"]), ctx))}) {`);
+        c.line(`if (${unparen(emitExpr(expectTyped(s.typed?.condition, [...s.path, "condition"]), ctx))}) {`);
         c.indent(() => emitSteps(L, c, s.then, ctx, counter, vars, invoked, returnType, undefined, tenant));
         if (s.else.length) {
           c.line("} else {");
@@ -462,10 +457,10 @@ function emitSteps(
         break;
       case "return":
         c.line(`// ${n}. return`);
-        c.line(`return ${emitAs(T_(s.path), returnType, ctx)};`);
+        c.line(`return ${emitAs(expectTyped(s.typed?.value, s.path), returnType, ctx)};`);
         break;
       case "let": {
-        const e = T_([...s.path, "value"]);
+        const e = expectTyped(s.typed?.value, [...s.path, "value"]);
         c.line(`// ${n}. let ${s.name}`);
         c.line(`const ${ident(s.name)}: ${tsType(e.type, ctx.imports, L)} = ${emitAs(e, e.type, ctx)};`);
         break;

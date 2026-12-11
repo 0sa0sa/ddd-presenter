@@ -292,7 +292,7 @@ function accessQuestions(model: ModelIR, ca: ContextAnalysis, add: Add): void {
       continue;
     }
     const scope = useCaseScope(security, ctx, uc);
-    const allowIf = ca.exprs.get(formatPath([...a.path, "allow_if"]));
+    const allowIf = a.typed?.allowIf;
     // Inputs and the leading loads are the variables allow_if reads.
     const locals = Object.fromEntries([
       ...uc.input.map((f) => [f.name, `入力の ${f.name}`]),
@@ -318,7 +318,7 @@ function accessQuestions(model: ModelIR, ca: ContextAnalysis, add: Add): void {
       });
       continue;
     }
-    const allowIf = ca.exprs.get(formatPath([...a.path, "allow_if"]));
+    const allowIf = a.typed?.allowIf;
     principalQuestions(security, a, aggregateScope(security, ag), allowIf, { id: `${ctx.name}.${ag.name}:read`, subject: called(ag), verb: "を（ID を指定して）見られる", base, names: { self: plainName(ag) } }, add);
   }
   for (const q of ctx.queries) queryQuestions(security, ca, q, add);
@@ -492,7 +492,7 @@ function lifecycleQuestions(ca: ContextAnalysis, sm: StateMachine, add: Add): vo
     // In a statement, a guard without a description reads as its condition.
     // Guards that read only the state are already met in that state; the condition is what is left.
     const onlyState = (g: (typeof guards)[number]) => {
-      const body = ca.exprs.get(formatPath([...g!.path, "expression"]));
+      const body = g!.typed?.expression;
       return !g!.parameters.length && !!body && [...referencedFields(body)].every((f) => f === sm.field);
     };
     const guardWords = guards.filter((g) => !onlyState(g)).map((g) => (g!.description ? `「${g!.description}」（${g!.name}）` : `「${g!.expression}」`)).join("かつ");
@@ -701,7 +701,7 @@ function countBounds(ca: ContextAnalysis, ag: AggregateIR, field: string): { min
     if (n < (out.max ?? Infinity)) Object.assign(out, { max: n, maxRule: rule });
   };
   for (const inv of ag.invariants.filter((i) => i.checkOn.includes("construct"))) {
-    const e = ca.exprs.get(formatPath([...inv.path, "expression"]));
+    const e = inv.typed?.expression;
     if (!e) continue;
     for (const c of conj(e)) {
       if (c.t === "not" && c.operand.t === "builtin" && c.operand.fn === "is_empty" && isField(c.operand.args[0]!)) atLeast(1, inv.name);
@@ -789,7 +789,7 @@ function ruleQuestions(ca: ContextAnalysis, machines: StateMachine[], add: Add):
         const g = ag.stateGuards.find((x) => x.name === req.replace(/\(.*$/, ""));
         if (!g) continue;
         // A guard that reads only the state is already asked state by state (lifecycle).
-        const body = ca.exprs.get(formatPath([...g.path, "expression"]));
+        const body = g.typed?.expression;
         const read = body ? [...referencedFields(body)] : [];
         const stateField = machines.find((m) => m.aggregate === ag.name && read.length === 1 && read[0] === m.field);
         if (stateField && !g.parameters.length) continue;

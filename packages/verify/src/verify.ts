@@ -25,6 +25,7 @@ import {
   type Analysis,
   type ContextAnalysis,
   type FactoryIR,
+  type InvariantIR,
   type OperationIR,
   type ProofExample,
   type ProofReport,
@@ -134,15 +135,12 @@ function listThresholds(ca: ContextAnalysis, ag: AggregateIR): Map<string, numbe
     for (const c of exprChildren(e)) walk(c, owner);
   };
   const owners = [ag, ...ag.entities, ...ca.ir.valueObjects];
-  const paths: [string, (string | number)[]][] = [
-    ...owners.flatMap((o) => o.invariants.map((i): [string, (string | number)[]] => [o.name, [...i.path, "expression"]])),
-    ...ag.stateGuards.map((g): [string, (string | number)[]] => [ag.name, [...g.path, "expression"]]),
-    ...ag.operations.flatMap((o) => [...o.require.map((_, i) => [...o.path, "require", i]), ...Object.keys(o.changes).map((f) => [...o.path, "changes", f])].map((p): [string, (string | number)[]] => [ag.name, p])),
+  const exprs: [string, TExpr | undefined][] = [
+    ...owners.flatMap((o) => o.invariants.map((i): [string, TExpr | undefined] => [o.name, i.typed?.expression])),
+    ...ag.stateGuards.map((g): [string, TExpr | undefined] => [ag.name, g.typed?.expression]),
+    ...ag.operations.flatMap((o) => [...o.require.map((_, i) => o.typed?.require[i]), ...Object.keys(o.changes).map((f) => o.typed?.changes[f])].map((e): [string, TExpr | undefined] => [ag.name, e])),
   ];
-  for (const [owner, p] of paths) {
-    const e = ca.exprs.get(formatPath(p));
-    if (e) walk(e, owner);
-  }
+  for (const [owner, e] of exprs) if (e) walk(e, owner);
   for (const o of owners) {
     for (const f of o.fields) {
       if (f.constraints.max_items !== undefined) note(`${o.name}.${f.name}`, f.constraints.max_items);
@@ -189,8 +187,7 @@ class AggregateVerifier {
     return required ? r.type : { k: "optional", inner: r.type };
   }
 
-  private expr(path: (string | number)[]): TExpr {
-    const e = this.ca.exprs.get(formatPath(path));
+  private expr(e: TExpr | undefined, path: (string | number)[]): TExpr {
     if (!e) throw new Unsupported(`${formatPath(path)} did not type-check`);
     return e;
   }
@@ -242,9 +239,9 @@ class AggregateVerifier {
   private stateChecks(enc: Encoder, post: Rec, fields: Set<string> | "all", timing: "factory" | "operation"): Check[] {
     const z = enc.z;
     const out: Check[] = [];
-    const touched = (inv: { path: (string | number)[] }) => {
+    const touched = (inv: InvariantIR) => {
       if (fields === "all") return true;
-      const e = this.ca.exprs.get(formatPath([...inv.path, "expression"]));
+      const e = inv.typed?.expression;
       return !e || [...referencedFields(e)].some((f) => fields.has(f));
     };
     for (const f of this.ag.fields) {
@@ -267,12 +264,12 @@ class AggregateVerifier {
     const out: Check[] = [];
     for (const em of x.emits) {
       enc.checks = [];
-      const when = em.when !== undefined ? enc.bool(enc.evalIn(this.expr([...em.path, "when"]), post, params)) : enc.z.Bool.val(true);
+      const when = em.when !== undefined ? enc.bool(enc.evalIn(this.expr(em.typed?.when, [...em.path, "when"]), post, params)) : enc.z.Bool.val(true);
       out.push(...enc.checks);
       for (const fd of em.fields) {
         if (fd.value === undefined) continue;
         enc.checks = [];
-        enc.evalIn(this.expr([...fd.path, "value"]), post, params, when);
+        enc.evalIn(this.expr(fd.typed?.value, [...fd.path, "value"]), post, params, when);
         out.push(...enc.checks);
       }
     }
@@ -283,7 +280,7 @@ class AggregateVerifier {
   /** The require guards, and the checks evaluating them runs (a division by zero in a guard). */
   private guards(enc: Encoder, x: FactoryIR | OperationIR, pre: Rec | undefined, params: Map<string, V>): { requires: ZBool; checks: Check[] } {
     enc.checks = [];
-    const requires = x.require.map((_, i) => enc.bool(enc.evalIn(this.expr([...x.path, "require", i]), pre, params)));
+    const requires = x.require.map((_, i) => enc.bool(enc.evalIn(this.expr(x.typed && "require" in x.typed ? x.typed.require[i] : undefined, [...x.path, "require", i]), pre, params)));
     const checks = enc.checks;
     enc.checks = [];
     return { requires: requires.length ? enc.z.And(...requires) : enc.z.Bool.val(true), checks };
@@ -296,7 +293,7 @@ class AggregateVerifier {
     const types = enc.fieldTypes(this.ag.name);
     for (const f of this.ag.fields) {
       if (op.changes[f.name] === undefined) continue;
-      fields.set(f.name, enc.coerce(enc.evalIn(this.expr([...op.path, "changes", f.name]), pre, params), types.get(f.name)!));
+      fields.set(f.name, enc.coerce(enc.evalIn(this.expr(op.typed?.changes[f.name], [...op.path, "changes", f.name]), pre, params), types.get(f.name)!));
     }
     const built = enc.checks;
     enc.checks = [];
@@ -312,7 +309,7 @@ class AggregateVerifier {
     const fields = new Map<string, V>();
     for (const fd of this.ag.fields) {
       const src = f.fields[fd.name];
-      fields.set(fd.name, src === undefined ? { k: "null" } : enc.coerce(enc.evalIn(this.expr([...f.path, "fields", fd.name]), undefined, params), types.get(fd.name)!));
+      fields.set(fd.name, src === undefined ? { k: "null" } : enc.coerce(enc.evalIn(this.expr(f.typed?.fields[fd.name], [...f.path, "fields", fd.name]), undefined, params), types.get(fd.name)!));
     }
     const built = enc.checks;
     enc.checks = [];
@@ -332,30 +329,32 @@ class AggregateVerifier {
   /** State fields that matter to a result: read by the failing check, the guards and the changes, or changed. */
   private focus(x: FactoryIR | OperationIR, kind: "factory" | "operation", source: ProofSource): string[] {
     const out = new Set<string>();
-    const read = (p: (string | number)[]) => {
-      const e = this.ca.exprs.get(formatPath(p));
+    const read = (e: TExpr | undefined) => {
       if (!e) return;
       referencedFields(e, out);
       const guards = (n: TExpr) => {
         if (n.t === "guard" && !n.receiver) {
           const g = this.ag.stateGuards.find((y) => y.name === n.guard);
-          if (g) read([...g.path, "expression"]);
+          read(g?.typed?.expression);
         }
         exprChildren(n).forEach(guards);
       };
       guards(e);
     };
-    x.require.forEach((_, i) => read([...x.path, "require", i]));
-    if (kind === "operation") for (const f of Object.keys((x as OperationIR).changes)) {
-      out.add(f);
-      read([...x.path, "changes", f]);
+    if (kind === "operation") {
+      const op = x as OperationIR;
+      op.require.forEach((_, i) => read(op.typed?.require[i]));
+      for (const f of Object.keys(op.changes)) {
+        out.add(f);
+        read(op.typed?.changes[f]);
+      }
     }
     if (source.owner === this.ag.name) {
       if (source.kind === "constraint") out.add(source.name);
-      else read([...source.path, "expression"]);
+      else if (source.kind !== "division") read(this.ag.invariants.find((i) => i.name === source.name)?.typed?.expression);
     }
     // A value object built for an event (or a division in one): the fields its payload reads.
-    if (source.owner !== this.ag.name || source.kind === "division") for (const em of x.emits) for (const fd of em.fields) if (fd.value !== undefined) read([...fd.path, "value"]);
+    if (source.owner !== this.ag.name || source.kind === "division") for (const em of x.emits) for (const fd of em.fields) read(fd.typed?.value);
     return this.ag.fields.map((f) => f.name).filter((f) => out.has(f));
   }
 

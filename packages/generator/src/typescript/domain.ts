@@ -1,4 +1,4 @@
-import { formatPath, typeToString, type AggregateIR, type EntityIR, type EventEmissionIR, type InvariantIR, type ParameterIR, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
+import { expectTyped, typeToString, type AggregateIR, type EntityIR, type EventEmissionIR, type InvariantIR, type ParameterIR, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, Code, header, TsImports, tsString, unparen } from "./code.ts";
 import { emitExpr, emitNegated, paramRefs, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
@@ -19,12 +19,6 @@ export function file(L: TsLayout, module: string, doc: string, imp: TsImports, b
 export function entry(key: string, value: string): string {
   return key === value ? key : `${key}: ${value}`;
 }
-
-const expr = (L: TsLayout, path: (string | number)[]): TExpr => {
-  const e = L.ca.exprs.get(formatPath(path));
-  if (!e) throw new Error(`missing typed expression at ${formatPath(path)}`);
-  return e;
-};
 
 // ---------------------------------------------------------------------------
 // errors / enums
@@ -131,7 +125,7 @@ function invariantDoc(inv: InvariantIR): string {
 /** `if (!(<rule>)) { throw new <Error>({ rule, … }); }` */
 function invariantCheck(L: TsLayout, c: Code, inv: InvariantIR, ctx: ExprContext, details: string): void {
   ctx.imports.value(L.mod("errors"), inv.error);
-  c.block(`if (${emitNegated(expr(L, [...inv.path, "expression"]), ctx)})`, () => {
+  c.block(`if (${emitNegated(expectTyped(inv.typed?.expression, [...inv.path, "expression"]), ctx)})`, () => {
     c.line(`throw new ${inv.error}({ rule: ${tsString(inv.name)}${details} });`);
   });
 }
@@ -346,7 +340,7 @@ function pascalName(snake: string): string {
 function requiredBy(L: TsLayout, ag: AggregateIR, guard: string): string[] {
   return ag.operations
     .filter((op) => op.require.some((_, i) => {
-      const r = L.ca.exprs.get(formatPath([...op.path, "require", i]));
+      const r = op.typed?.require[i];
       return r?.t === "guard" && r.guard === guard;
     }))
     .map((o) => o.name);
@@ -369,7 +363,7 @@ function guards(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports, base: Exp
     d.push("", `Violation raises ${g.error}.${usedBy.length ? ` Required by: ${usedBy.join(", ")}.` : ""}`);
     c.doc(d.join("\n"));
     c.block(`${prop(g.name)}(${sig.join(", ")}): StateGuard`, () => {
-      const holds = emitExpr(expr(L, [...g.path, "expression"]), ctx);
+      const holds = emitExpr(expectTyped(g.typed?.expression, [...g.path, "expression"]), ctx);
       c.line(`return new StateGuard(${tsString(g.name)}, ${holds}, () => new ${g.error}({ guard: ${tsString(g.name)}${details} }));`);
     });
   }
@@ -382,10 +376,10 @@ function usedParams(L: TsLayout, member: { path: (string | number)[]; parameters
   const params = new Set(member.parameters.map((p) => p.name));
   for (const em of member.emits) {
     for (const f of em.fields) {
-      if (f.value !== undefined) paramRefs(expr(L, [...f.path, "value"]), used);
+      if (f.value !== undefined) paramRefs(expectTyped(f.typed?.value, [...f.path, "value"]), used);
       else if (params.has(f.name)) used.add(f.name);
     }
-    if (em.when !== undefined) paramRefs(expr(L, [...em.path, "when"]), used);
+    if (em.when !== undefined) paramRefs(expectTyped(em.typed?.when, [...em.path, "when"]), used);
   }
   return used;
 }
@@ -396,7 +390,7 @@ function factories(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void 
     imp.type(L.runtime, "Transition");
     const types = L.paramTypes(ag, f.parameters);
     const ctx: ExprContext = { L, imports: imp, self: ag.name, selfOwner: ag.name, params: types };
-    const values = ag.fields.filter((fd) => f.fields[fd.name] !== undefined).map((fd) => ({ fd, e: expr(L, [...f.path, "fields", fd.name]) }));
+    const values = ag.fields.filter((fd) => f.fields[fd.name] !== undefined).map((fd) => ({ fd, e: expectTyped(f.typed?.fields[fd.name], [...f.path, "fields", fd.name]) }));
     const used = usedParams(L, f, values.map((v) => v.e));
     c.line();
     const d = [f.description ?? `Create a new ${ag.name}.`, "", "Factory: construct-time invariants are checked on the new instance."];
@@ -420,8 +414,8 @@ function operations(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports, trans
     imp.type(L.runtime, "Transition");
     const types = L.paramTypes(ag, op.parameters);
     const ctx: ExprContext = { L, imports: imp, self: "this", selfOwner: ag.name, params: types };
-    const requires = op.require.map((_, i) => expr(L, [...op.path, "require", i]));
-    const changes = ag.fields.filter((fd) => op.changes[fd.name] !== undefined).map((fd) => ({ fd, e: expr(L, [...op.path, "changes", fd.name]) }));
+    const requires = op.require.map((_, i) => expectTyped(op.typed?.require[i], [...op.path, "require", i]));
+    const changes = ag.fields.filter((fd) => op.changes[fd.name] !== undefined).map((fd) => ({ fd, e: expectTyped(op.typed?.changes[fd.name], [...op.path, "changes", fd.name]) }));
     const used = usedParams(L, op, [...requires, ...changes.map((x) => x.e)]);
     c.line();
     const d = [op.description ?? `Operation ${op.name}.`, ""];
@@ -454,13 +448,13 @@ function emitEvents(L: TsLayout, c: Code, ag: AggregateIR, emits: EventEmissionI
   for (const em of emits) {
     imp.value(L.mod("events"), em.name);
     const fields = em.fields.map((fd) => {
-      if (fd.value !== undefined) return `${prop(fd.name)}: ${emitExpr(expr(L, [...fd.path, "value"]), ctx)}`;
+      if (fd.value !== undefined) return `${prop(fd.name)}: ${emitExpr(expectTyped(fd.typed?.value, [...fd.path, "value"]), ctx)}`;
       return entry(prop(fd.name), params.has(fd.name) ? ident(fd.name) : `aggregate.${prop(fd.name)}`);
     });
     // Events of tenant-scoped aggregates carry the tenant, so their consumers (policies) act in it.
     if (L.eventHasTenant(em.name)) fields.unshift("tenantId: aggregate.tenantId");
     const push = `events.push(${em.name}.create({ ${fields.join(", ")} }));`;
-    if (em.when !== undefined) c.block(`if (${unparen(emitExpr(expr(L, [...em.path, "when"]), ctx))})`, () => c.line(push));
+    if (em.when !== undefined) c.block(`if (${unparen(emitExpr(expectTyped(em.typed?.when, [...em.path, "when"]), ctx))})`, () => c.line(push));
     else c.line(push);
   }
   c.line("return transition(aggregate, events);");

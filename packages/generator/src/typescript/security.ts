@@ -3,7 +3,7 @@
  * `generated/security.ts` module (roles, the Principal schema, NotAuthorized / Unauthenticated, the authorization
  * helpers every protected use case calls first) and each context's read access (`application/read-access.ts`).
  */
-import { aggregateScope, allPermissions, claimType, formatPath, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
+import { aggregateScope, allPermissions, claimType, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
 import { requirementLiteral } from "./application.ts";
 
 
@@ -533,7 +533,7 @@ export function readAccessFile(L: TsLayout): TsFile | undefined {
       }
       if (a.allowIf !== undefined) {
         imp.value(L.security, "allowIf");
-        const e = L.ca.exprs.get(formatPath([...a.path, "allow_if"]))!;
+        const e = a.typed!.allowIf!;
         const scope = aggregateScope(L.model.security, ag);
         const ctx: ExprContext = { L, imports: imp, self: "aggregate", selfOwner: ag.name, ...(scope !== "none" ? { scope } : {}) };
         c.block("if (aggregate !== null)", () => c.line(`allowIf(${emitExpr(e, ctx)}, ${tsString(action)});`));

@@ -4,7 +4,7 @@
  * match them, the validated data, the error mapping (status and domain error class) and that each mutation
  * invalidates exactly what it changes. They use the factories like an app does: `queries.<context>.<aggregate>`.
  */
-import { aggregateScope, effectiveRateLimit, evaluateOnValues, formatPath, makePrincipal, otherRoles, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
+import { aggregateScope, effectiveRateLimit, evaluateOnValues, makePrincipal, otherRoles, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
 import { aggregateKey, contextKey, idKind, idLiteral, invalidationLabel, invalidations, readPath, servedUseCases, useCaseErrors, useCasePath, type IdKind } from "./api.ts";
 import { repoName } from "./application.ts";
 import { Code, TsImports, tsString } from "./code.ts";
@@ -582,7 +582,7 @@ function mutationTest(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR
 /** Whether the aggregate's allow_if holds for `everyone` on the sample (undefined: cannot tell, or no rule). */
 function readAllowed(L: TsLayout, ag: AggregateIR, sample: Record<string, unknown>): boolean | undefined {
   const sec = L.model.security;
-  const rule = ag.authorize?.allowIf !== undefined ? L.ca.exprs.get(formatPath([...ag.authorize.path, "allow_if"])) : undefined;
+  const rule = ag.authorize?.allowIf !== undefined ? ag.authorize.typed?.allowIf : undefined;
   if (!sec || !rule) return undefined;
   const v = evaluateOnValues(rule, sample, makePrincipal(sec, { roles: sec.roles, claims: {} }));
   return typeof v === "boolean" ? v : undefined;

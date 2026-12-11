@@ -3,9 +3,7 @@
  * (flows.ts). Null checks before a comparison of the same value are left out; what is not put into words is shown
  * as written.
  */
-import { formatPath, type Path } from "./diagnostics.ts";
 import type { TExpr } from "./checker.ts";
-import type { Analysis } from "./validate.ts";
 
 /** What a reviewer calls an element: its short description, else its name. */
 export const plainName = (x: { name: string; description?: string }) => {
@@ -97,11 +95,10 @@ function value(e: TExpr, names: Names = {}): string {
 class Unsupported extends Error {}
 
 /**
- * A condition of the model in words (the flow diagrams' branches, docs/11 §12): the typed expression the validator
- * stored at `path`, or `source` as written when there is none or it uses something not put into words.
+ * A condition of the model in words (the flow diagrams' branches, docs/11 §12): the checked expression `e`, or
+ * `source` as written when there is none or it uses something not put into words.
  */
-export function conditionWords(analysis: Analysis | undefined, context: string, path: Path, source: string, locals?: Record<string, string>): string {
-  const e = analysis?.contexts.get(context)?.exprs.get(formatPath(path));
+export function conditionWords(e: TExpr | undefined, source: string, locals?: Record<string, string>): string {
   if (!e) return source;
   try {
     return describeCondition(e, locals ? { locals } : {});

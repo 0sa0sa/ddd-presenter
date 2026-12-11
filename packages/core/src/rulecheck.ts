@@ -1,5 +1,4 @@
 import { exprChildren, referencedFields, type TExpr } from "./checker.ts";
-import { formatPath } from "./diagnostics.ts";
 import type { FieldIR, InvariantIR } from "./ir.ts";
 import { resolveType, type Type } from "./types.ts";
 import type { ContextAnalysis } from "./validate.ts";
@@ -59,7 +58,7 @@ export function deriveViolations(ca: ContextAnalysis): DerivedViolation[] {
   const out: DerivedViolation[] = [];
   for (const owner of owners) {
     const construct = owner.invariants.filter((i) => i.checkOn.includes("construct"));
-    const exprs = construct.map((i) => ca.exprs.get(formatPath([...i.path, "expression"])));
+    const exprs = construct.map((i) => i.typed?.expression);
     if (!construct.length || exprs.some((e) => !e)) continue;
     const types = ca.fieldTypes.get(owner.name) ?? new Map<string, Type>();
     construct.forEach((inv, idx) => {

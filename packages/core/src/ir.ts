@@ -195,7 +195,7 @@ interface Located {
 }
 
 // An element with expressions has `typed`: the checked form of each expression, under the key that holds its source.
-// `analyzeModel` sets it; an expression that does not check has none.
+// `analyzeModel` sets it (not enumerable, so the IR stays plain data); an expression that does not check has none.
 
 export const SUBDOMAIN_KINDS = ["core", "supporting", "generic"] as const;
 export type SubdomainKind = (typeof SUBDOMAIN_KINDS)[number];

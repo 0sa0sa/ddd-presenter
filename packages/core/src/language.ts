@@ -8,7 +8,7 @@ import { parseModel, type ParseResult } from "./parse.ts";
 import type { QueryIR } from "./ir.ts";
 import { nonOptional, PRIMITIVES, resolveType, typeToString, type Type } from "./types.ts";
 import { addedErrors, analyzeModel, parseEventRef, validateModelText, type Analysis } from "./validate.ts";
-import { formatPath, type Path } from "./diagnostics.ts";
+import type { Path } from "./diagnostics.ts";
 import { allPermissions } from "./security.ts";
 import { wordAt } from "./split/language.ts";
 
@@ -816,7 +816,7 @@ function letsBefore(steps: StepIR[], s: Snapshot, ctx: ContextIR, out = new Map<
     const r = s.parsed.rangeOf(st.path);
     if (r && r[0] > s.offset) break;
     if (st.kind === "let" && !(r && r[1] >= s.offset)) {
-      const t = s.analysis?.contexts.get(ctx.name)?.exprs.get(formatPath([...st.path, "value"]))?.type;
+      const t = s.analysis && st.typed?.value?.type;
       if (t) out.set(st.name, t);
     }
     if (st.kind === "if") {

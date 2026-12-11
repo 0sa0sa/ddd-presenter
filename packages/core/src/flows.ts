@@ -4,6 +4,7 @@
  * chain use cases across contexts. Derived from the model only, as data the Web editor draws (SVG) and the CLI writes
  * (Mermaid). Pure, no Node APIs.
  */
+import type { TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, ContextIR, ModelIR, StepIR, UseCaseIR } from "./ir.ts";
 import type { QueryIR } from "./ir.ts";
@@ -183,7 +184,7 @@ function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis:
 
   const vars = new Map<string, AggregateIR>();
   const locals: Record<string, string> = Object.fromEntries(u.input.map((f) => [f.name, `入力の ${f.name}`]));
-  const cond = (path: Path, source: string) => conditionWords(analysis, ctx.name, path, source, locals);
+  const cond = (e: TExpr | undefined, source: string) => conditionWords(analysis && e, source, locals);
   const tenantNoted = new Set<string>();
   const db = () => b.add({ id: DB, label: "PostgreSQL", kind: "db", sub: "リポジトリ" });
   const aggId = (v: string, ag: AggregateIR) => b.add({ id: `agg:${v}`, label: ag.name, kind: "aggregate", sub: `集約 ${v}` });
@@ -196,7 +197,7 @@ function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis:
     for (const call of require) {
       const g = ag.stateGuards.find((x) => x.name === guardName(call));
       if (!g) continue;
-      out.push({ kind: "block", type: "opt", branches: [{ label: `「${g.description ?? conditionWords(analysis, ctx.name, [...g.path, "expression"], g.expression)}」でない`, items: [{ kind: "msg", from, to: caller, text: errorText(ctx, g.error), style: "fail", path: g.path }] }], path: g.path });
+      out.push({ kind: "block", type: "opt", branches: [{ label: `「${g.description ?? conditionWords(analysis && g.typed?.expression, g.expression)}」でない`, items: [{ kind: "msg", from, to: caller, text: errorText(ctx, g.error), style: "fail", path: g.path }] }], path: g.path });
     }
   };
   const emits = (emitted: AggregateIR["operations"][number]["emits"], from: string, out: SeqItem[]) => {
@@ -215,7 +216,7 @@ function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis:
   };
   const allow = (out: SeqItem[]) => {
     const path = [...u.authorize!.path, "allow_if"];
-    out.push({ kind: "block", type: "opt", branches: [{ label: `「${cond(path, allowIf!)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path });
+    out.push({ kind: "block", type: "opt", branches: [{ label: `「${cond(u.authorize!.typed?.allowIf, allowIf!)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path });
   };
   const step = (s: StepIR, out: SeqItem[]) => {
     switch (s.kind) {
@@ -280,7 +281,7 @@ function useCaseSequence(model: ModelIR, ctx: ContextIR, u: UseCaseIR, analysis:
         for (;;) {
           const then: SeqItem[] = [];
           walk(cur.then, then, false);
-          branches.push({ label: cond([...cur.path, "condition"], cur.condition), items: then });
+          branches.push({ label: cond(cur.typed?.condition, cur.condition), items: then });
           const nested = cur.else[0];
           if (cur.else.length === 1 && nested?.kind === "if") {
             cur = nested;
@@ -351,7 +352,7 @@ function querySequence(model: ModelIR, ctx: ContextIR, q: QueryIR, analysis: Ana
   const { caller, entry, actor } = opening(model, ctx, b, items, { actor: "利用者", request, authorize: q.authorize, app, path: q.path, viaEvents: false });
   b.add({ id: app, label: `${ctx.name} アプリケーション`, kind: "app", sub: "クエリ" });
   if (q.authorize?.allowIf) {
-    items.push({ kind: "block", type: "opt", branches: [{ label: `「${conditionWords(analysis, ctx.name, [...q.authorize.path, "allow_if"], q.authorize.allowIf)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path: [...q.path, "authorize", "allow_if"] });
+    items.push({ kind: "block", type: "opt", branches: [{ label: `「${conditionWords(analysis && q.authorize.typed?.allowIf, q.authorize.allowIf)}」でない`, items: [{ kind: "msg", from: app, to: caller, text: "失敗: 権限がない（403）", style: "fail" }] }], path: [...q.path, "authorize", "allow_if"] });
   }
   const d = b.add({ id: DB, label: "PostgreSQL", kind: "db", sub: "テーブル" });
   const conds = q.where.map((w) => {

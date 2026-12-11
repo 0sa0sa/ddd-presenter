@@ -1,4 +1,4 @@
-import { formatPath, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
+import { resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
 import { namedDeps, topoSort } from "../shared.ts";
@@ -69,7 +69,7 @@ function errorDetails(identity: string | undefined, self: string, extra: Record<
 
 function invariantMethods(L: Layout, c: Code, owner: string, identity: string | undefined, invariants: InvariantIR[], imp: Imports): void {
   for (const inv of invariants) {
-    const e = L.ca.exprs.get(formatPath([...inv.path, "expression"]))!;
+    const e = inv.typed!.expression!;
     imp.from(L.mod("errors"), inv.error);
     c.line();
     c.line(`def _invariant_${inv.name}(self) -> None:`);
@@ -338,7 +338,6 @@ function resolve(L: Layout, src: string, aggregate?: string): Type {
 }
 
 function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
-  const X = (p: (string | number)[]) => L.ca.exprs.get(formatPath(p));
   c.line().line();
   c.line(`class ${ag.name}(AggregateRoot):`);
   c.indent(() => {
@@ -373,9 +372,9 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
       imp.from(L.runtime, "StateGuard");
       imp.from(L.mod("errors"), g.error);
       const sig = paramSig(L, g.parameters, ag, imp);
-      const e = X([...g.path, "expression"])!;
+      const e = g.typed!.expression!;
       const usedBy = ag.operations.filter((op) => op.require.some((_, i) => {
-        const r = X([...op.path, "require", i]);
+        const r = op.typed?.require[i];
         return r?.t === "guard" && r.guard === g.name;
       }));
       c.line();
@@ -411,7 +410,7 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
           ...(tenant ? ["tenant_id=tenant_id"] : []),
           ...ag.fields
             .filter((fd) => f.fields[fd.name] !== undefined)
-            .map((fd) => `${fd.name}=${emitAs(X([...f.path, "fields", fd.name])!, L.fieldTypes(ag.name).get(fd.name), L.exprCtx(imp, "cls"))}`),
+            .map((fd) => `${fd.name}=${emitAs(f.typed!.fields[fd.name]!, L.fieldTypes(ag.name).get(fd.name), L.exprCtx(imp, "cls"))}`),
         ];
         c.line(`aggregate = cls(${args.join(", ")})`);
         emitEvents(L, c, ag, f.emits, new Set(f.parameters.map((p) => p.name)), imp);
@@ -433,12 +432,12 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
         d.push("Invariants are checked on the candidate state before it is returned.");
         c.docstring(d.join("\n"));
         op.require.forEach((_, i) => {
-          const r = X([...op.path, "require", i])!;
+          const r = op.typed!.require[i]!;
           c.line(emitExpr(r, L.exprCtx(imp, "self", { guardMode: "assert_holds" })));
         });
         const changes = ag.fields
           .filter((fd) => op.changes[fd.name] !== undefined)
-          .map((fd) => `${fd.name}=${emitExpr(X([...op.path, "changes", fd.name])!, L.exprCtx(imp, "self"))}`);
+          .map((fd) => `${fd.name}=${emitExpr(op.typed!.changes[fd.name]!, L.exprCtx(imp, "self"))}`);
         c.line(`aggregate = self._replace(${changes.join(", ")})`);
         c.line("aggregate._check_transition_invariants()");
         emitEvents(L, c, ag, op.emits, new Set(op.parameters.map((p) => p.name)), imp);
@@ -457,14 +456,14 @@ function emitEvents(L: Layout, c: Code, ag: AggregateIR, emits: EventEmissionIR[
   for (const em of emits) {
     imp.from(L.mod("events"), em.name);
     const args = em.fields.map((fd) => {
-      if (fd.value !== undefined) return `${fd.name}=${emitExpr(L.ca.exprs.get(formatPath([...fd.path, "value"]))!, L.exprCtx(imp, "aggregate"))}`;
+      if (fd.value !== undefined) return `${fd.name}=${emitExpr(fd.typed!.value!, L.exprCtx(imp, "aggregate"))}`;
       return `${fd.name}=${params.has(fd.name) ? fd.name : `aggregate.${fd.name}`}`;
     });
     // Events of tenant-scoped aggregates carry the tenant, so their consumers (policies) act in it.
     if (L.tenantScopedEvent(em.name)) args.unshift("tenant_id=aggregate.tenant_id");
     const create = `events.append(${em.name}(${args.join(", ")}))`;
     if (em.when !== undefined) {
-      const w = L.ca.exprs.get(formatPath([...em.path, "when"]))!;
+      const w = em.typed!.when!;
       c.line(`if ${emitExpr(w, L.exprCtx(imp, "aggregate"))}:`);
       c.indent(() => c.line(create));
     } else {
@@ -510,7 +509,7 @@ export function rulesFile(L: Layout): PyFile {
     for (const ag of L.ca.ir.aggregates) {
       for (const g of ag.stateGuards) {
         const applied = ag.operations.filter((op) => op.require.some((_, i) => {
-          const r = L.ca.exprs.get(formatPath([...op.path, "require", i]));
+          const r = op.typed?.require[i];
           return r?.t === "guard" && r.guard === g.name;
         }));
         c.line(`Rule(${pyString(g.name)}, "state_guard", ${pyString(ag.name)}, ${pyString(g.expression)}, ${pyString(g.error)}, (), ${tuple(applied.map((a) => a.name))}),`);

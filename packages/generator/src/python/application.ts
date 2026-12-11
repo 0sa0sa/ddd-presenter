@@ -1,4 +1,4 @@
-import { formatPath, resolveType, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { expectTyped, resolveType, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 import { paramTypes, type PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, EXIT_PARAMS, comment, emitAs, emitExpr, MAX_LINE, pascal, pyString, pyType, toSnake, type ExprContext, type Imports } from "./support.ts";
@@ -425,23 +425,18 @@ function emitSteps(
   const aggregateOf = (v: string) => L.ca.ir.aggregates.find((a) => a.name === vars.get(v));
   /** `tenant, ` before the arguments of a repository call of a tenant-scoped aggregate. */
   const bound = (agName: string) => (tenant && L.tenantScoped(L.aggregate(agName)!) ? `${tenant}, ` : "");
-  const T_ = (p: (string | number)[]) => {
-    const e = L.ca.exprs.get(formatPath(p));
-    if (!e) throw new Error(`missing typed expression at ${formatPath(p)}`);
-    return e;
-  };
-  const X = (p: (string | number)[], target?: Type) => emitAs(T_(p), target, ectx());
+  const X = (e: TExpr | undefined, p: (string | number)[], target?: Type) => emitAs(expectTyped(e, p), target, ectx());
   /** Argument for an aggregate parameter (Integer → Decimal is made explicit for mypy). */
-  const arg = (owner: string, p: { name: string; type: string; required: boolean }, path: (string | number)[]) => {
+  const arg = (owner: string, p: { name: string; type: string; required: boolean }, e: TExpr | undefined, path: (string | number)[]) => {
     const r = resolveType(p.type, { context: L.ca.ir, aggregate: owner });
-    return `${p.name}=${X(path, r.ok ? r.type : undefined)}`;
+    return `${p.name}=${X(e, path, r.ok ? r.type : undefined)}`;
   };
   for (const s of steps) {
     const n = ++counter.n;
     switch (s.kind) {
       case "load": {
         const ag = L.ca.ir.aggregates.find((a) => a.name === s.aggregate)!;
-        const key = X([...s.path, "by"]);
+        const key = X(s.typed?.by, [...s.path, "by"]);
         c.line(`# ${n}. load ${s.aggregate}`);
         c.line(`${s.as} = uow.${repoAttr(ag.name)}.get(${bound(ag.name)}${key})`);
         c.line(`if ${s.as} is None:`);
@@ -464,7 +459,7 @@ function emitSteps(
         // A tenant-scoped aggregate is created in the use case's tenant (never one from the input).
         const args = [
           ...(tenant && L.tenantScoped(ag) ? [`tenant_id=${tenant}`] : []),
-          ...f.parameters.filter((p) => s.args[p.name] !== undefined).map((p) => arg(ag.name, p, [...s.path, "args", p.name])),
+          ...f.parameters.filter((p) => s.args[p.name] !== undefined).map((p) => arg(ag.name, p, s.typed?.args[p.name], [...s.path, "args", p.name])),
         ];
         c.line(`# ${n}. create ${s.aggregate} via ${s.factory}`);
         c.line(`transition_${n} = ${s.aggregate}.${s.factory}(${args.join(", ")})`);
@@ -475,7 +470,7 @@ function emitSteps(
       case "invoke": {
         const lookup = aggregateOf(s.target);
         const op = lookup?.operations.find((o) => o.name === s.operation);
-        const args = (op?.parameters ?? []).filter((p) => s.args[p.name] !== undefined).map((p) => arg(lookup!.name, p, [...s.path, "args", p.name]));
+        const args = (op?.parameters ?? []).filter((p) => s.args[p.name] !== undefined).map((p) => arg(lookup!.name, p, s.typed?.args[p.name], [...s.path, "args", p.name]));
         c.line(`# ${n}. ${s.target}.${s.operation}`);
         c.line(`transition_${n} = ${s.target}.${s.operation}(${args.join(", ")})`);
         c.line(`${s.target} = transition_${n}.aggregate`);
@@ -500,7 +495,7 @@ function emitSteps(
       }
       case "if": {
         c.line(comment(`${n}. if ${s.condition}`));
-        c.line(`if ${X([...s.path, "condition"])}:`);
+        c.line(`if ${X(s.typed?.condition, [...s.path, "condition"])}:`);
         c.indent(() => {
           if (!s.then.length) c.line("pass");
           emitSteps(L, c, s.then, ectx, imp, counter, vars, returnType, undefined, tenant, commitEachSave);
@@ -521,10 +516,10 @@ function emitSteps(
         break;
       case "return":
         c.line(`# ${n}. return`);
-        c.line(`return ${X(s.path, returnType)}`);
+        c.line(`return ${X(s.typed?.value, s.path, returnType)}`);
         break;
       case "let": {
-        const e = T_([...s.path, "value"]);
+        const e = expectTyped(s.typed?.value, [...s.path, "value"]);
         c.line(`# ${n}. let ${s.name}`);
         c.line(`${s.name}: ${pyType(e.type, imp, L.typeModule, { field: false })} = ${emitAs(e, e.type, ectx())}`);
         break;

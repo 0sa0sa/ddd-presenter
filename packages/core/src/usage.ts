@@ -1,6 +1,6 @@
 import type { TExpr } from "./checker.ts";
 import type { Diagnostic } from "./diagnostics.ts";
-import { formatPath, type Path } from "./diagnostics.ts";
+import type { Path } from "./diagnostics.ts";
 import type { AggregateIR, AggregateScenarioIR, ContextIR, StepIR, UseCaseScenarioIR } from "./ir.ts";
 import { deriveViolations } from "./rulecheck.ts";
 import { resolveType, type Type } from "./types.ts";
@@ -91,20 +91,19 @@ export function ruleUsage(analysis: Analysis): RuleUsage[] {
         const appliedBy: RuleUsage["appliedBy"] = [];
         for (const op of ag.operations) {
           op.require.forEach((_, i) => {
-            const e = ca.exprs.get(formatPath([...op.path, "require", i]));
+            const e = op.typed?.require[i];
             if (e?.t === "guard" && e.guard === g.name) appliedBy.push({ kind: "operation", name: op.name, how: "require (automatic assert_holds)", path: [...op.path, "require", i] });
           });
         }
         for (const uc of ctx.useCases) {
           visitSteps(uc.steps, (s) => {
-            const paths: Path[] = [];
-            if (s.kind === "if") paths.push([...s.path, "condition"]);
-            if (s.kind === "return") paths.push(s.path);
-            if (s.kind === "let") paths.push([...s.path, "value"]);
-            if (s.kind === "load") paths.push([...s.path, "by"]);
-            if (s.kind === "invoke" || s.kind === "create") for (const k of Object.keys(s.args)) paths.push([...s.path, "args", k]);
-            for (const p of paths) {
-              const e = ca.exprs.get(formatPath(p));
+            const exprs: [Path, TExpr | undefined][] = [];
+            if (s.kind === "if") exprs.push([[...s.path, "condition"], s.typed?.condition]);
+            if (s.kind === "return") exprs.push([s.path, s.typed?.value]);
+            if (s.kind === "let") exprs.push([[...s.path, "value"], s.typed?.value]);
+            if (s.kind === "load") exprs.push([[...s.path, "by"], s.typed?.by]);
+            if (s.kind === "invoke" || s.kind === "create") for (const k of Object.keys(s.args)) exprs.push([[...s.path, "args", k], s.typed?.args[k]]);
+            for (const [p, e] of exprs) {
               if (e && usesGuard(e, ag.name, g.name)) appliedBy.push({ kind: "use_case", name: uc.name, how: "condition (checks)", path: p });
             }
           });

@@ -5,7 +5,6 @@
  */
 import {
   claimType,
-  formatPath,
   leadingLoads,
   planQuery,
   queryScope,
@@ -103,7 +102,7 @@ export function useCaseAuthorization(L: ContextView, uc: UseCaseIR): UseCaseAuth
   const a = uc.authorize!;
   const permissions = a.permissions ?? [];
   if (a.allowIf === undefined) return { roles: a.roles, permissions };
-  const rule = L.ca.exprs.get(formatPath([...a.path, "allow_if"]));
+  const rule = a.typed?.allowIf;
   if (!rule) throw new Error(`missing typed allow_if of ${uc.name}`);
   const used = new Set<string>();
   walkExpr(rule, (n) => {
@@ -131,7 +130,7 @@ export function resolvedPolicies(L: ContextView): ResolvedPolicy[] {
 
 /** The typed expression of a policy's argument for the use case input `input`. */
 export function policyArgExpr(L: ContextView, p: PolicyIR, input: string): TExpr {
-  const e = L.ca.exprs.get(formatPath([...p.path, "args", input]));
+  const e = p.typed?.args[input];
   if (!e) throw new Error(`missing typed policy argument ${p.name}.${input}`);
   return e;
 }

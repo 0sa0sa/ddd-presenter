@@ -10,7 +10,7 @@
  * constraints and invariants), each with the condition under which it runs.
  */
 import { rationalOf, type Smt, type T } from "./smt.ts";
-import { enforcedInvariants, formatPath, type Path, type AggregateIR, type Constraints, type ContextAnalysis, type EntityIR, type FieldIR, type InvariantIR, type ProofSource, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
+import { enforcedInvariants, type Path, type AggregateIR, type Constraints, type ContextAnalysis, type EntityIR, type FieldIR, type InvariantIR, type ProofSource, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
 
 export type Z3 = Smt;
 export type ZBool = T;
@@ -228,7 +228,7 @@ export class Encoder {
    * passing: the invariant holds only when its divisions are defined.
    */
   invariant(owner: { name: string; fields: FieldIR[] }, inv: InvariantIR, rec: Extract<V, { k: "rec" }>): ZBool {
-    const e = this.ca.exprs.get(formatPath([...inv.path, "expression"]));
+    const e = inv.typed?.expression;
     if (!e) throw new Unsupported(`invariant ${owner.name}.${inv.name} did not type-check`);
     const saved = this.checks;
     this.checks = [];
@@ -332,7 +332,7 @@ export class Encoder {
         const ag = env.self && this.ca.ir.aggregates.find((a) => a.name === e.aggregate);
         if (e.receiver || !ag || env.self!.name !== ag.name) throw new Unsupported(`guard ${e.guard} on another value`);
         const g = ag.stateGuards.find((x) => x.name === e.guard);
-        const body = g && this.ca.exprs.get(formatPath([...g.path, "expression"]));
+        const body = g?.typed?.expression;
         if (!g || !body) throw new Unsupported(`guard ${e.guard} did not type-check`);
         const params = new Map<string, V>();
         g.parameters.forEach((p, i) => {

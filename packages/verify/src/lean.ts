@@ -374,7 +374,7 @@ function contextFile(ca: ContextAnalysis, results: ProofResult[], module: string
     }
     for (const r of records) {
       const c: Ctx = { ca, self: r.name, items: [] };
-      for (const inv of r.invariants) lines.push(`def ${leanName(r.name)}.${leanName(`inv_${inv.name}`)} (self : ${leanName(r.name)}) : Prop :=`, `  ${term(expr(ca, inv), c, "prop")}`, "");
+      for (const inv of r.invariants) lines.push(`def ${leanName(r.name)}.${leanName(`inv_${inv.name}`)} (self : ${leanName(r.name)}) : Prop :=`, `  ${term(expr(inv), c, "prop")}`, "");
       const parts = [
         ...r.fields.flatMap((f) => {
           const t = fieldT(r.name, f);
@@ -406,9 +406,9 @@ function contextFile(ca: ContextAnalysis, results: ProofResult[], module: string
   return lines.join("\n");
 }
 
-function expr(ca: ContextAnalysis, inv: InvariantIR | { path: (string | number)[] }, key = "expression"): TExpr {
-  const e = ca.exprs.get(formatPath([...inv.path, key]));
-  if (!e) throw new LeanUnsupported(`${formatPath(inv.path)} did not type-check`);
+function expr(x: { path: (string | number)[]; typed?: { expression?: TExpr } }): TExpr {
+  const e = x.typed?.expression;
+  if (!e) throw new LeanUnsupported(`${formatPath(x.path)} did not type-check`);
   return e;
 }
 
@@ -423,12 +423,12 @@ function aggregateDefs(ca: ContextAnalysis, ag: AggregateIR, lines: string[]): v
   const c: Ctx = { ca, self: ag.name, items: [] };
   for (const g of ag.stateGuards) {
     const params = g.parameters.map((p) => `(${leanName(p.name)} : ${leanType(ca, paramType(ca, ag, p))})`).join(" ");
-    lines.push(`def ${A}.${leanName(`guard_${g.name}`)} (self : ${A})${params ? ` ${params}` : ""} : Prop :=`, `  ${term(expr(ca, g), c, "prop")}`, "");
+    lines.push(`def ${A}.${leanName(`guard_${g.name}`)} (self : ${A})${params ? ` ${params}` : ""} : Prop :=`, `  ${term(expr(g), c, "prop")}`, "");
   }
   for (const op of ag.operations) {
     const params = op.parameters.map((p) => `(${leanName(p.name)} : ${leanType(ca, paramType(ca, ag, p))})`).join(" ");
     const changes = ag.fields.filter((f) => op.changes[f.name] !== undefined).map((f) => {
-      const e = ca.exprs.get(formatPath([...op.path, "changes", f.name]));
+      const e = op.typed?.changes[f.name];
       if (!e) throw new LeanUnsupported(`${op.name}.${f.name} did not type-check`);
       const declared = ca.fieldTypes.get(ag.name)!.get(f.name)!;
       const v = term(e, c);
@@ -455,7 +455,7 @@ function statement(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, r: Pro
     const v = validProp(ca, p.name, p.type);
     if (v) hyps.push(`(harg${i} : ${v})`);
   });
-  op.require.forEach((_, i) => hyps.push(`(hreq${i} : ${term(requireExpr(ca, op, i), c, "prop")})`));
+  op.require.forEach((_, i) => hyps.push(`(hreq${i} : ${term(requireExpr(op, i), c, "prop")})`));
   // The values the change builds pass their own checks (they run before the aggregate's, as in the generated code).
   builtChecks(ca, ag, op, c).forEach((b, i) => hyps.push(`(hbuilt${i} : ${b})`));
   // The aggregate's own checks that run before this one on the new state (invariants in order, constraints first).
@@ -503,14 +503,14 @@ function builtChecks(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, c: C
   };
   for (const f of ag.fields) {
     if (op.changes[f.name] === undefined) continue;
-    const e = ca.exprs.get(formatPath([...op.path, "changes", f.name]));
+    const e = op.typed?.changes[f.name];
     if (e) walk(e, c);
   }
   return out;
 }
 
-function requireExpr(ca: ContextAnalysis, op: OperationIR, i: number): TExpr {
-  const e = ca.exprs.get(formatPath([...op.path, "require", i]));
+function requireExpr(op: OperationIR, i: number): TExpr {
+  const e = op.typed?.require[i];
   if (!e) throw new LeanUnsupported(`${op.name}.require[${i}] did not type-check`);
   return e;
 }

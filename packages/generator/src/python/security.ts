@@ -9,7 +9,6 @@ import {
   allPermissions,
   claimType,
   effectiveRateLimit,
-  formatPath,
   generationFeatures,
   rateLimitKey,
   roleIncludes,
@@ -696,7 +695,7 @@ export function readAccessFile(L: Layout): PyFile | undefined {
       }
       c.line(`aggregate = ${get}`);
       imp.from(sec, "allow_if");
-      const e = L.ca.exprs.get(formatPath([...a.path, "allow_if"]))!;
+      const e = a.typed!.allowIf!;
       c.line("if aggregate is not None:");
       c.indent(() => c.line(`allow_if(${emitExpr(e, L.exprCtx(imp, "aggregate", rbac ? { access: accessCtx(L, aggregateScope(L.model.security, ag)) } : {}))}, ${pyString(action)})`));
       c.line("return aggregate");

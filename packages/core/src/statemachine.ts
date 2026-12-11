@@ -9,7 +9,6 @@
  */
 import type { TExpr } from "./checker.ts";
 import type { Diagnostic } from "./diagnostics.ts";
-import { formatPath } from "./diagnostics.ts";
 import type { AggregateIR, ContextIR, EnumIR } from "./ir.ts";
 import type { Analysis, ContextAnalysis } from "./validate.ts";
 
@@ -67,16 +66,16 @@ export function aggregateStateMachines(ca: ContextAnalysis, ag: AggregateIR): St
     const states = en.values;
     const initial = new Set<string>();
     for (const f of ag.factories) {
-      const e = ca.exprs.get(formatPath([...f.path, "fields", field.name]));
+      const e = f.typed?.fields[field.name];
       for (const v of targets(e, states)) initial.add(v);
     }
     // `to` undefined: the operation keeps the state it runs in.
     const raw = ag.operations.map((op) => {
-      const guards = op.require.map((_, i) => ca.exprs.get(formatPath([...op.path, "require", i]))).filter((e): e is TExpr => !!e);
-      const verdicts = states.map((s) => ({ s, v: guards.map((g) => evalInState(g, field.name, s, ca, ag, 0)) }));
+      const guards = (op.typed?.require ?? []).filter((e): e is TExpr => !!e);
+      const verdicts = states.map((s) => ({ s, v: guards.map((g) => evalInState(g, field.name, s, ag, 0)) }));
       const from = verdicts.filter((x) => !x.v.includes(false)).map((x) => x.s);
       const conditional = verdicts.filter((x) => !x.v.includes(false) && x.v.includes(undefined)).map((x) => x.s);
-      const to = field.name in op.changes ? targets(ca.exprs.get(formatPath([...op.path, "changes", field.name])), states) : undefined;
+      const to = field.name in op.changes ? targets(op.typed?.changes[field.name], states) : undefined;
       return { operation: op.name, from, conditional, to };
     });
     const hasFactory = ag.factories.length > 0;
@@ -136,24 +135,24 @@ function targets(e: TExpr | undefined, states: string[]): string[] {
  * A boolean expression with the state field set to `state` and nothing else known: true, false, or undefined
  * (depends on other fields, parameters, the clock, …). Guards called by name are evaluated through their body.
  */
-function evalInState(e: TExpr, field: string, state: string, ca: ContextAnalysis, ag: AggregateIR, depth: number): boolean | undefined {
+function evalInState(e: TExpr, field: string, state: string, ag: AggregateIR, depth: number): boolean | undefined {
   switch (e.t) {
     case "lit":
       return typeof e.value === "boolean" ? e.value : undefined;
     case "not": {
-      const v = evalInState(e.operand, field, state, ca, ag, depth);
+      const v = evalInState(e.operand, field, state, ag, depth);
       return v === undefined ? undefined : !v;
     }
     case "guard": {
       if (e.receiver || e.aggregate !== ag.name || depth > 8) return undefined;
       const g = ag.stateGuards.find((x) => x.name === e.guard);
-      const body = g && ca.exprs.get(formatPath([...g.path, "expression"]));
-      return body ? evalInState(body, field, state, ca, ag, depth + 1) : undefined;
+      const body = g?.typed?.expression;
+      return body ? evalInState(body, field, state, ag, depth + 1) : undefined;
     }
     case "binary": {
       if (e.op === "and" || e.op === "or") {
-        const l = evalInState(e.left, field, state, ca, ag, depth);
-        const r = evalInState(e.right, field, state, ca, ag, depth);
+        const l = evalInState(e.left, field, state, ag, depth);
+        const r = evalInState(e.right, field, state, ag, depth);
         if (e.op === "and") return l === false || r === false ? false : l === true && r === true ? true : undefined;
         return l === true || r === true ? true : l === false && r === false ? false : undefined;
       }

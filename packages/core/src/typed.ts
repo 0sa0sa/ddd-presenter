@@ -66,6 +66,21 @@ export function* contextExprs(ctx: ContextIR): Generator<Entry> {
   for (const p of ctx.policies) yield* record([...p.path, "args"], p.typed?.args);
 }
 
+/**
+ * Puts the checked expressions on an IR element. Not enumerable: the IR still serializes, clones and compares as the
+ * plain data that was written, and only code that asks for `typed` sees it.
+ */
+export function setTyped<N extends { typed?: object }>(node: N, typed: NonNullable<N["typed"]>): NonNullable<N["typed"]> {
+  Object.defineProperty(node, "typed", { value: typed, enumerable: false, writable: true, configurable: true });
+  return typed;
+}
+
+/** The checked expression of an element of a model without errors (generation and proofs run only on those). */
+export function expectTyped(e: TExpr | undefined, path: Path): TExpr {
+  if (!e) throw new Error(`missing typed expression at ${formatPath(path)}`);
+  return e;
+}
+
 /** `formatPath(path)` → checked expression: the side table the analysis used to return, derived from the IR. */
 export function typedExprs(ctx: ContextIR): Map<string, TExpr> {
   return new Map([...contextExprs(ctx)].map(([p, e]) => [formatPath(p), e]));
