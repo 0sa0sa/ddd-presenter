@@ -4,7 +4,7 @@
  * strings, so the rules mean the same in both formats.
  */
 import { parse as parseYaml } from "yaml";
-import { Cursor, describe, lex, SplitSyntaxError, type Tok } from "./lexer.ts";
+import { Cursor, describe, SplitSyntaxError, type Parsed, type Tok } from "./lexer.ts";
 
 export interface Expr {
   text: string;
@@ -157,25 +157,32 @@ export interface FlowFile {
 const OPEN = new Set(["(", "["]);
 const CLOSE = new Set([")", "]"]);
 
-/** Reads an expression up to (not including) a stop: end of line, `,` `{` `}` or an unmatched `)` / `]` at depth 0, or a stop keyword. */
+/**
+ * Reads an expression up to (not including) a stop: end of line, `,` `{` `}` or an unmatched `)` / `]` at depth 0,
+ * or a stop keyword. A `(` or `[` still open at a `{`, a `}` or the end of the file is an error: expressions hold no
+ * braces, so the rest belongs to the statements after it.
+ */
 function expr(c: Cursor, stops: readonly string[] = [], what = "an expression"): Expr {
   const first = c.peek();
   let last: Tok | undefined;
-  let depth = 0;
+  const open: Tok[] = [];
   for (;;) {
     const t = c.toks[c.p]!;
+    if (open.length && (t.k === "eof" || (t.k === "punct" && (t.v === "{" || t.v === "}")))) {
+      throw new SplitSyntaxError(`Unclosed "${open.at(-1)!.v}" in ${what}`, open.at(-1)!);
+    }
     if (t.k === "eof") break;
     if (t.k === "nl") {
-      if (depth === 0) break;
+      if (!open.length) break;
       c.p++;
       continue;
     }
-    if (depth === 0) {
+    if (!open.length) {
       if (t.k === "punct" && (t.v === "," || t.v === "{" || t.v === "}" || CLOSE.has(t.v))) break;
       if (t.k === "id" && stops.includes(t.v)) break;
     }
-    if (t.k === "punct" && OPEN.has(t.v)) depth++;
-    if (t.k === "punct" && CLOSE.has(t.v)) depth--;
+    if (t.k === "punct" && OPEN.has(t.v)) open.push(t);
+    if (t.k === "punct" && CLOSE.has(t.v)) open.pop();
     last = t;
     c.p++;
   }
@@ -183,14 +190,14 @@ function expr(c: Cursor, stops: readonly string[] = [], what = "an expression"):
   return { text: c.text(first, last), tok: first };
 }
 
-/** End of a statement: a newline, or a `}` / end of file that the caller consumes. */
+/** End of a statement: a newline, or a `}` / end of file / top-level declaration that the caller reads next. */
 function endStatement(c: Cursor, what: string): void {
   const t = c.toks[c.p]!;
   if (t.k === "nl") {
     c.newlines();
     return;
   }
-  if (t.k === "eof" || (t.k === "punct" && t.v === "}")) return;
+  if (t.k === "eof" || (t.k === "punct" && t.v === "}") || c.atDeclaration()) return;
   throw new SplitSyntaxError(`Unexpected ${describe(t)} after ${what}`, t, "Write one statement per line");
 }
 
@@ -279,24 +286,42 @@ function entries(c: Cursor, shorthandValue: boolean): { key: string; value?: Exp
   return out;
 }
 
-function header(c: Cursor): { context: string; tok: Tok } {
+/** `context <Name>` on the first line; undefined (and reported) when it is not there. */
+function header(c: Cursor): { context: string; tok: Tok } | undefined {
   c.newlines();
-  const kw = c.peek();
-  if (!c.is("context")) throw new SplitSyntaxError(`Expected "context <Name>" at the top of the file but found ${describe(kw)}`, kw);
-  c.next();
-  const name = c.ident("the context name");
-  endStatement(c, "the context name");
-  return { context: name.v, tok: name };
+  let out: { context: string; tok: Tok } | undefined;
+  c.attempt(false, () => {
+    const kw = c.peek();
+    if (!c.is("context")) throw new SplitSyntaxError(`Expected "context <Name>" at the top of the file but found ${describe(kw)}`, kw);
+    c.next();
+    const name = c.ident("the context name");
+    out = { context: name.v, tok: name };
+    endStatement(c, "the context name");
+  });
+  return out;
 }
 
+/** The top-level declarations, each read with `declaration`; one that does not parse is reported and skipped. */
+function topLevel(c: Cursor, declaration: () => void): void {
+  for (;;) {
+    c.newlines();
+    if (c.peek().k === "eof") return;
+    c.attempt(false, declaration);
+  }
+}
+
+/** A `{ ... }` block of statements, each read with `body`; one that does not parse is reported and skipped. */
 function block(c: Cursor, what: string, body: () => void): void {
   const open = c.expect("{", `to open ${what}`);
   for (;;) {
     c.newlines();
     const t = c.peek();
-    if (t.k === "eof") throw new SplitSyntaxError(`Expected "}" to close ${what}`, open);
-    if (c.accept("}")) break;
-    body();
+    if (t.k === "eof" || c.atDeclaration()) {
+      c.report(new SplitSyntaxError(`Expected "}" to close ${what}`, open));
+      return;
+    }
+    if (c.accept("}")) return;
+    c.attempt(true, body);
   }
 }
 
@@ -362,14 +387,15 @@ function memberBody(c: Cursor, what: string, mapKeyword: "new" | "change"): { en
   return { entries: out ?? [], emits };
 }
 
-export function parseDomain(src: string): DomainFile {
-  const c = new Cursor(lex(src), src, false);
+const DOMAIN_DECLARATIONS = new Set(["glossary", "extension", "value", "aggregate"]);
+
+/** Reads a .domain source as far as it goes; `ast` is undefined when the `context` line is missing. */
+export function parseDomain(src: string): Parsed<DomainFile | undefined> {
+  const c = new Cursor(src, false, DOMAIN_DECLARATIONS);
   const h = header(c);
-  const file: DomainFile = { context: h.context, contextTok: h.tok, glossary: [], extensions: [], values: [], aggregates: [] };
-  for (;;) {
-    c.newlines();
+  const file: DomainFile = { context: h?.context ?? "", contextTok: h?.tok ?? c.peek(), glossary: [], extensions: [], values: [], aggregates: [] };
+  topLevel(c, () => {
     const t = c.peek();
-    if (t.k === "eof") break;
     if (c.is("glossary")) {
       c.next();
       block(c, "the glossary", () => {
@@ -382,7 +408,7 @@ export function parseDomain(src: string): DomainFile {
         c.accept(",");
         endStatement(c, "the glossary entry");
       });
-      continue;
+      return;
     }
     if (c.is("extension")) {
       c.next();
@@ -405,7 +431,7 @@ export function parseDomain(src: string): DomainFile {
       }
       endStatement(c, `extension ${name.v}`);
       file.extensions.push({ name: name.v, params: ps, returns: ret.text, ...(def ? { default: def } : {}), doc: t.doc, comments: t.comments, tok: t });
-      continue;
+      return;
     }
     if (c.is("value")) {
       c.next();
@@ -416,7 +442,7 @@ export function parseDomain(src: string): DomainFile {
         invariants.push(invariant(c));
       });
       file.values.push({ name: name.v, invariants, tok: name });
-      continue;
+      return;
     }
     if (c.is("aggregate")) {
       c.next();
@@ -461,11 +487,11 @@ export function parseDomain(src: string): DomainFile {
         } else throw new SplitSyntaxError(`Unexpected ${describe(k)} in aggregate ${name.v}`, k, "Expected authorize, invariant, guard, factory, operation or entity");
       });
       file.aggregates.push(agg);
-      continue;
+      return;
     }
     throw new SplitSyntaxError(`Unexpected ${describe(t)} in a .domain file`, t, "Expected glossary, extension, value or aggregate");
-  }
-  return file;
+  });
+  return { ast: h ? file : undefined, errors: c.errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -626,14 +652,15 @@ function filters(c: Cursor): Filter[] {
   return out;
 }
 
-export function parseFlow(src: string): FlowFile {
-  const c = new Cursor(lex(src), src, false);
+const FLOW_DECLARATIONS = new Set(["flow", "query", "policy"]);
+
+/** Reads a .flow source as far as it goes; `ast` is undefined when the `context` line is missing. */
+export function parseFlow(src: string): Parsed<FlowFile | undefined> {
+  const c = new Cursor(src, false, FLOW_DECLARATIONS);
   const h = header(c);
-  const file: FlowFile = { context: h.context, contextTok: h.tok, flows: [], queries: [], policies: [] };
-  for (;;) {
-    c.newlines();
+  const file: FlowFile = { context: h?.context ?? "", contextTok: h?.tok ?? c.peek(), flows: [], queries: [], policies: [] };
+  topLevel(c, () => {
     const t = c.peek();
-    if (t.k === "eof") break;
     if (c.is("flow")) {
       c.next();
       const name = c.ident("the flow name");
@@ -641,7 +668,7 @@ export function parseFlow(src: string): FlowFile {
       const steps = statements(c, `flow ${name.v}`);
       endStatement(c, `flow ${name.v}`);
       file.flows.push({ name: name.v, params: ps, steps, doc: t.doc, comments: t.comments, tok: name });
-      continue;
+      return;
     }
     if (c.is("query")) {
       c.next();
@@ -701,7 +728,7 @@ export function parseFlow(src: string): FlowFile {
       });
       endStatement(c, `query ${name.v}`);
       file.queries.push(q);
-      continue;
+      return;
     }
     if (c.is("policy")) {
       c.next();
@@ -720,9 +747,9 @@ export function parseFlow(src: string): FlowFile {
       if (!run) throw new SplitSyntaxError(`policy ${name.v} does not run a use case`, name, "Write run <use_case>(input: value, ...)");
       endStatement(c, `policy ${name.v}`);
       file.policies.push({ name: name.v, event: ev.v, run: run.v, args, doc: t.doc, comments: t.comments, tok: t });
-      continue;
+      return;
     }
     throw new SplitSyntaxError(`Unexpected ${describe(t)} in a .flow file`, t, "Expected flow, query or policy");
-  }
-  return file;
+  });
+  return { ast: h ? file : undefined, errors: c.errors };
 }

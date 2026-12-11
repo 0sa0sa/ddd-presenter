@@ -164,7 +164,7 @@ function enumValueOffsets(text: string, name: string): Set<number> {
     m.enums.forEach(add);
     m.messages.forEach(inMessage);
   };
-  for (const d of parseProto(text).decls) {
+  for (const d of parseProto(text).ast.decls) {
     if (d.kind === "enum") add(d.enum);
     if (d.kind === "message") inMessage(d.message);
   }

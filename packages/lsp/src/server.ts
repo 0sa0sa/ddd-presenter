@@ -160,15 +160,17 @@ function readSources(root: string): Record<string, string> {
 }
 
 /**
- * The declarations to offer: a file that does not read keeps the ones it had before, so completion, hover and
- * definition still know its names while it is being typed.
+ * The declarations to offer. The parser keeps what it read around a syntax error; a declaration it lost (the one
+ * being typed) keeps its previous entry, so completion, hover and definition still know its name.
  */
 function currentSymbols(result: ReturnType<typeof validateModelFiles>, prev: SplitSymbol[]): SplitSymbol[] {
   if (!result.model) return prev;
   const broken = new Set(result.diagnostics.filter((d) => d.code === "syntax" || d.code === "yaml-syntax").map((d) => d.file));
   const fresh = splitSymbols(result.model, result.parsed.locate);
   if (!broken.size) return fresh;
-  return [...fresh.filter((s) => !broken.has(s.loc?.file)), ...prev.filter((s) => broken.has(s.loc?.file))];
+  const id = (s: SplitSymbol) => `${s.context}\u0000${s.kind}\u0000${s.name}`;
+  const known = new Set(fresh.map(id));
+  return [...fresh, ...prev.filter((s) => broken.has(s.loc?.file) && !known.has(id(s)))];
 }
 
 function publishProject(root: string): void {

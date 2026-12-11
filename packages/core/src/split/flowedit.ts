@@ -13,7 +13,6 @@ import { validateModelText } from "../validate.ts";
 import { parseFlow } from "./behavior.ts";
 import { validateModelFiles } from "./assemble.ts";
 import { contextFlowBlocks, flowFileText, splitModelText, type FlowBlock } from "./emit.ts";
-import { SplitSyntaxError } from "./lexer.ts";
 
 export type { FlowBlock };
 
@@ -78,16 +77,18 @@ export function applyFlowBlock(text: string, ref: FlowEditRef, source: string): 
 
   // The block alone must read as one block of the same kind and name.
   const header = `context ${ref.context}\n\n`;
-  try {
-    const one = parseFlow(header + source);
-    const all = [...one.flows.map((x) => ({ kind: "use_case", name: x.name })), ...one.queries.map((x) => ({ kind: "query", name: x.name })), ...one.policies.map((x) => ({ kind: "policy", name: x.name }))];
-    if (all.length !== 1) return fail(`ここには ${KEYWORD[ref.kind]} ${ref.name} を 1 つだけ書いてください（${all.length} 個あります）`);
-    if (all[0]!.kind !== ref.kind || all[0]!.name !== ref.name) {
-      return fail(`名前と種類は変えられません: ${KEYWORD[ref.kind]} ${ref.name} のまま書いてください`);
-    }
-  } catch (e) {
-    if (e instanceof SplitSyntaxError) return fail("書き方に誤りがあります", [{ message: e.message, ...(e.hint ? { hint: e.hint } : {}), line: e.tok.line - 2, column: e.tok.col, code: "syntax" }]);
-    throw e;
+  const one = parseFlow(header + source);
+  if (one.errors.length) {
+    return fail(
+      "書き方に誤りがあります",
+      one.errors.map((e) => ({ message: e.message, ...(e.hint ? { hint: e.hint } : {}), line: e.tok.line - 2, column: e.tok.col, code: "syntax" })),
+    );
+  }
+  const read = one.ast!;
+  const all = [...read.flows.map((x) => ({ kind: "use_case", name: x.name })), ...read.queries.map((x) => ({ kind: "query", name: x.name })), ...read.policies.map((x) => ({ kind: "policy", name: x.name }))];
+  if (all.length !== 1) return fail(`ここには ${KEYWORD[ref.kind]} ${ref.name} を 1 つだけ書いてください（${all.length} 個あります）`);
+  if (all[0]!.kind !== ref.kind || all[0]!.name !== ref.name) {
+    return fail(`名前と種類は変えられません: ${KEYWORD[ref.kind]} ${ref.name} のまま書いてください`);
   }
 
   // Read it back through the assembler, in the context's .flow file.

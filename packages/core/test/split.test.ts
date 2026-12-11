@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { join } from "node:path";
-import { applySplitToYaml, collectModelSources, protoFiles, DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, MAX_SOURCES, type SourceTree, formatDiagnostic, isModelSource, splitRename, modelSourceText, parseExpr, parseFlow, parseModel, parseModelFiles, splitModelText, splitToYaml, validateModelFiles, validateModelText, type Diagnostic } from "../src/index.ts";
+import { applySplitToYaml, collectModelSources, protoFiles, sortDiagnostics, DEFAULT_MAX_PAGE_SIZE, DEFAULT_MIN_SIMILARITY, DEFAULT_PAGE_SIZE, MAX_SOURCES, type SourceTree, formatDiagnostic, isModelSource, splitRename, modelSourceText, parseExpr, parseFlow, parseModel, parseModelFiles, splitModelText, splitToYaml, validateModelFiles, validateModelText, type Diagnostic } from "../src/index.ts";
 
 const ROOT = join(import.meta.dir, "../../..");
 const FIXTURES = join(ROOT, "packages/generator/test/fixtures");
@@ -436,7 +436,7 @@ message Thing {
     const order = r.model!.contexts[0]!.aggregates[0]!;
     expect(order.operations[0]!.require).toEqual(["is_open", "is_open"]);
     expect(order.invariants[0]!.expression).toBe("(status != placed\n    or placed_at != null)");
-    const q = parseFlow("context X\nquery q(a) from Order {\n  where a == :a and\n    b == :a\n  search s on x,\n    y trigram\n  order by a,\n    b desc\n  returns a,\n    b\n}\n").queries[0]!;
+    const q = parseFlow("context X\nquery q(a) from Order {\n  where a == :a and\n    b == :a\n  search s on x,\n    y trigram\n  order by a,\n    b desc\n  returns a,\n    b\n}\n").ast!.queries[0]!;
     expect(q.where.map((w) => w.field)).toEqual(["a", "b"]);
     expect(q.search!.fields).toEqual(["x", "y"]);
     expect(q.orderBy.map((o) => o.field)).toEqual(["a", "b"]);
@@ -619,7 +619,8 @@ describe("multi-file format: something written twice", () => {
 
   test("a query clause written twice is a syntax error", () => {
     for (const clause of ["page 5", "returns id", "search q on id exact", "authorize true"]) {
-      expect(() => parseFlow(`context X\nquery q() from Order {\n  ${clause}\n  ${clause}\n}\n`)).toThrow(/has more than one/);
+      const r = parseFlow(`context X\nquery q() from Order {\n  ${clause}\n  ${clause}\n}\n`);
+      expect(r.errors.map((e) => [e.message, e.tok.line])).toEqual([[expect.stringContaining("has more than one"), 4]]);
     }
   });
 
@@ -799,5 +800,94 @@ describe("multi-file format: lines and comments inside statements", () => {
     const back = validateModelFiles(out.files);
     expect(errors(back.diagnostics)).toEqual([]);
     expect(JSON.stringify(parseExpr(back.model!.contexts[0]!.aggregates[0]!.invariants[0]!.expression))).toContain(JSON.stringify("a\nb"));
+  });
+});
+
+describe("multi-file format: a syntax error does not hide the rest of the model", () => {
+  const codes = (ds: Diagnostic[]) => errors(ds).map((d) => [d.file, d.line, d.code]);
+
+  test("a syntax error in the .flow leaves the semantic errors of the .domain and the .proto in place", () => {
+    const domain = DOMAIN.replace("guard is_open: status == open else OrderClosed", "guard is_open: status == open else NoSuchError");
+    const proto = PROTO.replace("OrderStatus status = 2;", "OrderStatus status = 2;\n  NoSuchType thing = 7;");
+    const clean = validateModelFiles(files({ "ordering.domain": domain, "ordering.proto": proto }));
+    const semantic = codes(clean.diagnostics);
+    expect([...new Set(semantic.map((d) => d[0]))].sort()).toEqual(["ordering.domain", "ordering.proto"]);
+    const r = validateModelFiles(files({ "ordering.domain": domain, "ordering.proto": proto, "ordering.flow": FLOW.replace("save order\n  return", "save order extra\n  return") }));
+    expect(codes(r.diagnostics)).toEqual(codes(sortDiagnostics([...clean.diagnostics, { severity: "error", code: "syntax", message: "", path: [], file: "ordering.flow", line: 5 }])));
+  });
+
+  test("writing the files back into the YAML (the Web's split dialog) refuses, and still names the semantic errors", () => {
+    const domain = DOMAIN.replace("guard is_open: status == open else OrderClosed", "guard is_open: status == open else NoSuchError");
+    const back = applySplitToYaml("", files({ "ordering.domain": domain, "ordering.flow": FLOW.replace("save order\n  return", "save order extra\n  return") }));
+    expect(back.yaml).toBeUndefined();
+    expect(codes(back.diagnostics)).toEqual([
+      ["ordering.domain", 7, "unknown-error"],
+      ["ordering.flow", 5, "syntax"],
+    ]);
+  });
+
+  test("every syntax error of a file is reported, and the declarations around them are kept", () => {
+    const flow = FLOW.replace("let order = Order.open(id: ids.new)", "let order = Order.open(id: ids.new").replace("publish OrderPlaced after commit", "publish OrderPlaced after");
+    const r = parseModelFiles(files({ "ordering.flow": flow }));
+    expect(codes(r.diagnostics)).toEqual([
+      ["ordering.flow", 4, "syntax"],
+      ["ordering.flow", 19, "syntax"],
+    ]);
+    const [open, place] = r.model!.contexts[0]!.useCases;
+    expect(open!.steps.map((s) => s.kind)).toEqual(["save", "return"]);
+    expect(place!.steps.map((s) => s.kind)).toEqual(["load", "if", "save", "return"]);
+  });
+
+  test("each kind of source reads on after a broken statement", () => {
+    const proto = parseModelFiles(files({ "ordering.proto": PROTO.replace("OrderStatus status = 2;", "OrderStatus status = ;") }));
+    expect(codes(proto.diagnostics)).toEqual([["ordering.proto", 28, "syntax"]]);
+    expect(proto.model!.contexts[0]!.aggregates[0]!.fields.map((f) => f.name)).toEqual(["id", "placed_at", "tags", "customer_id", "total"]);
+    expect(proto.model!.contexts[0]!.useCases.map((u) => u.name)).toEqual(["open_order", "place_order"]);
+
+    const domain = parseModelFiles(files({ "ordering.domain": DOMAIN.replace("guard is_open: status == open else OrderClosed", "guard is_open status == open else OrderClosed") }));
+    expect(codes(domain.diagnostics)).toEqual([["ordering.domain", 7, "syntax"]]);
+    const order = domain.model!.contexts[0]!.aggregates[0]!;
+    expect([order.invariants.length, order.factories.length, order.operations.length]).toEqual([1, 1, 1]);
+  });
+
+  test("a block left open ends at the next declaration that starts a line", () => {
+    const flow = FLOW.replace("  save order\n  return order.id\n}", "  save order\n  return order.id\n");
+    const r = parseModelFiles(files({ "ordering.flow": flow }));
+    expect(codes(r.diagnostics)).toEqual([["ordering.flow", 3, "syntax"]]);
+    expect(errors(r.diagnostics)[0]!.message).toBe('Expected "}" to close flow open_order');
+    expect(r.model!.contexts[0]!.useCases.map((u) => u.steps.length)).toEqual([3, 5]);
+  });
+
+  test("a string or comment that does not end is reported and the rest of the file still reads", () => {
+    const r = parseModelFiles(files({ "ordering.domain": DOMAIN.replace("guard is_open: status == open else OrderClosed", 'guard is_open: status == "open else OrderClosed') }));
+    expect(codes(r.diagnostics)).toEqual([["ordering.domain", 7, "syntax"]]);
+    expect(r.model!.contexts[0]!.aggregates[0]!.operations.map((o) => o.name)).toEqual(["place"]);
+    const c = parseModelFiles(files({ "ordering.flow": FLOW + "\n/* not closed\n" }));
+    expect(codes(c.diagnostics)).toEqual([["ordering.flow", 23, "syntax"]]);
+    expect(c.model!.contexts[0]!.useCases[1]!.steps).toHaveLength(5);
+  });
+
+  test("hostile input stops at a bounded number of errors", () => {
+    const r = parseModelFiles(files({ "ordering.flow": "context Ordering\n" + "flow ( {\n".repeat(5000) }));
+    expect(errors(r.diagnostics).length).toBeLessThanOrEqual(100);
+  });
+
+  test("breaking any line of the sample's .flow or .domain adds no diagnostic to another file", () => {
+    const sample = splitModelText(readFileSync(CORPUS[0]![1], "utf8")).files;
+    const key = (d: Diagnostic) => `${d.file}|${d.code}|${d.message}`;
+    const base = new Set(validateModelFiles(sample).diagnostics.map(key));
+    const added: string[] = [];
+    for (const [file, text] of Object.entries(sample)) {
+      if (!/\.(flow|domain)$/.test(file)) continue;
+      const lines = text.split("\n");
+      lines.forEach((line, i) => {
+        if (!line.trim() || line.trim().startsWith("//")) return;
+        const broken = [...lines.slice(0, i), `${line} §`, ...lines.slice(i + 1)].join("\n");
+        const r = validateModelFiles({ ...sample, [file]: broken });
+        if (!r.diagnostics.some((d) => d.file === file && d.code === "syntax")) return; // the junk became part of an expression
+        for (const d of r.diagnostics) if (d.file !== file && !base.has(key(d))) added.push(`${file}:${i + 1} → ${key(d)}`);
+      });
+    }
+    expect(added).toEqual([]);
   });
 });
