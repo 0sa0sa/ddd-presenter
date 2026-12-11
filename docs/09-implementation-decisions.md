@@ -47,3 +47,4 @@
 |  | [ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md) | 名前の変更は記号の索引で、複数ファイル形式の構文解析は回復する | 2026-12-11 | 採用 |
 |  | [ADR 0038](adr/0038-proof-constraints-from-semantics.md) | 証明のフィールドの制約は `SEMANTICS` から作り、制約の種類ごとに漏れなく書く | 2026-12-11 | 採用 |
 |  | [ADR 0039](adr/0039-safe-integers.md) | Integer は両方のターゲットと証明で ±(2^53 − 1) の安全な整数 | 2026-12-11 | 採用 |
+|  | [ADR 0040](adr/0040-python-connect-service-plan-order.md) | Python の Connect は `ServicePlan` の順に動く（rate limit は認証の前から） | 2026-12-11 | 採用 |

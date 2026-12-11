@@ -26,6 +26,6 @@ TypeScript の生成コードは Zod の `int()` を使い、±(2^53 − 1) を�
 ## 結果
 
 - 生成器は 0.3.2、`@ddd/verify` は 0.1.3 になった。Python のモデルの Integer のフィールドは `Integer`（ランタイムから import）で注釈される。TypeScript のランタイムに `fitsMaxDigits` が入った（[ADR 0038](0038-proof-constraints-from-semantics.md)）。
-- 利用者に見える違い: Python の生成コードは ±(2^53 − 1) の外の Integer を検証エラーにする。前は受け付けた。
+- 利用者に見える違いとして、Python の生成コードは ±(2^53 − 1) の外の Integer を検証エラーにする。前は受け付けた。
 - 証明の報告では、Integer のフィールドに制約の義務ができ、引数と状態に Integer の範囲が仮定される。テスト用のモデル `integers` が増えた。
 - Python のクエリのページングの `limit` も `Integer` になった（生成器 0.3.3）。生成するページの大きさのテストは `limit=2**53` を断ることを確かめる。
