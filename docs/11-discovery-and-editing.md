@@ -61,11 +61,16 @@
 | 補完 | 入力中に自動、Ctrl+Space | 入力中に自動、Ctrl+Space |
 | 説明の表示 | マウスを乗せる | マウスを乗せる |
 | 定義へ移動 | ⌘/Ctrl+クリック、F12 | ⌘/Ctrl+クリック、F12 |
-| 名前の一括変更 | F2（型・State guard・Factory・Operation・Extension point） | F2（同じ） |
+| 名前の一括変更 | F2（型・フィールド・Enum の値・State guard・Factory・Operation・Extension point・Use case と Command） | F2（同じ） |
 | 参照の一覧 | なし | Shift+F12 |
 | 診断 | 下の一覧と行の印 | 問題パネルと波線 |
 
 名前の一括変更・定義へ移動・ホバー・参照は、名前ではなく宣言をたどる（`packages/core/src/symbol-service.ts`。複数ファイル形式でも同じ。[ADR 0037](adr/0037-symbol-index-and-recovering-parsers.md)）。別のコンテキストに同じ名前の型があっても、選んだ方とその参照だけを変える。新しい名前がそのコンテキストで使われているときや、変えると新しいエラーが出るときは変えず、理由を出す。
+
+- フィールドと Enum の値は、使っている所をすべて変える。ルール、Factory のフィールドと操作の変更のキー、identity と normalize、シナリオのデータ（given・when・then・イベントの値・拡張の結果・戻り値）、クエリのフィールドの道筋と where の値、search・order・returns、ポリシーの引数（`event.email.value` や Enum のリテラル）。`.proto` では、クエリの Item のフィールドと Enum の値のトークンも変える（`STATUS_OPEN` は `open`、または `(ddd.v1.value)` の文字列）。
+- Use case と Command は、Command が Use case の名前の PascalCase のとき（複数ファイル形式の既定）、1 つの名前の 2 つの書き方として扱う。どちらを変えても両方が変わる（`revoke_invitation` を `cancel_invitation` にすると Command は `CancelInvitation`）。`.proto` では rpc、Request と Response の名前、`use_case` の名前のオプションも変わる。Command はコンテキストの型と同じ名前空間にある。
+- 省略した書き方は変更のあとも省略したまま残る。`new { id }` は `ident: id` になり、戻せば元に戻る。名前で写したイベントのフィールド（`fields: [status]`、`emit E { status }`）も同じ。YAML のエイリアスから届くデータは、アンカーの側で変わる。
+- Inspector でも名前を変えられる。Use case はそのページから変える。Aggregate・Entity・値オブジェクトのフィールドと Enum の値には名前の欄があり、Enter で参照ごと変わる。断られたときは理由を出し、元の名前に戻す。
 
 補完が出る場所の例:
 
@@ -92,7 +97,7 @@ code --install-extension packages/vscode/ddd-presenter-0.1.0.vsix
 
 GitHub Copilot のように、次に書きそうな内容を半透明で先に表示し、Tab で確定できる。予測には2種類ある。
 
-- **ローカルの予測**（常に使える・送信なし）: モデルの構造から決まる続き。`packages/core/src/assist.ts`。
+- **ローカルの予測**（常に使える・送信なし）: モデルの構造から決まる続き。`packages/board/src/assist.ts`。
 - **AI の予測**（ワークスペースで有効にしたときだけ）: AI がモデル全体を読んで続きを書く。ワークスペースのオーナーが「設定」タブで、使う AI を選んで有効にする。オンのあいだ、予測・提案のたびにモデル（YAML）やボードの内容が選んだ AI に送られる。切り替えは監査ログに残る。
 
 ### 使える AI
@@ -154,7 +159,7 @@ AI が有効なら、自由な指示（「招待の再送を追加して。再�
 
 ### ディスカバリーボード
 
-付箋を置くと、その並びから次に置きそうな付箋が半透明（点線の枠）で表示される。クリックまたは Tab で本物の付箋と矢印になり、× か Esc で消える。ツールバーの「予測を表示」で表示を止められる。予測の付箋は、AI の案と同じ規則（core の `freeSpot`）で、付箋とも他の予測とも重ならない場所に置く。
+付箋を置くと、その並びから次に置きそうな付箋が半透明（点線の枠）で表示される。クリックまたは Tab で本物の付箋と矢印になり、× か Esc で消える。ツールバーの「予測を表示」で表示を止められる。予測の付箋は、AI の案と同じ規則（`@ddd/board` の `freeSpot`）で、付箋とも他の予測とも重ならない場所に置く。
 
 - コマンドの右に、それが成功したときのイベント（「招待を受諾する」→「招待が受諾された」）
 - イベントの左に、それを起こすコマンド（「招待が取り消された」→「招待を取り消す」）
