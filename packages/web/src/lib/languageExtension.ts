@@ -2,7 +2,7 @@
 import { acceptCompletion, autocompletion, completionKeymap, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { Prec, type Extension } from "@codemirror/state";
 import { EditorView, hoverTooltip, keymap } from "@codemirror/view";
-import { complete, definition, hover, prepareRename, rename, type CompletionKind } from "@ddd/core";
+import { complete, definition, hover, indexSource, prepareRenameAt, renameSymbol, symbolParts, YAML_FILE, type CompletionKind } from "@ddd/core";
 
 const CM_TYPE: Record<CompletionKind, string> = {
   key: "property",
@@ -114,26 +114,29 @@ function gotoDefinition(view: EditorView, pos: number): boolean {
 
 export interface LanguageOptions {
   /** Called with the new document after a rename; the editor applies it through its normal change path. */
-  onRename: (text: string, change: { from: string; to: string }) => void;
+  onRename: (text: string, change: { from: string; to: string; context: string }) => void;
   /** Asks the user for a new name; returns undefined when cancelled. */
-  askName: (current: string) => string | undefined;
+  askName: (current: string) => Promise<string | undefined>;
   onMessage: (message: string) => void;
 }
 
 export function dddLanguage(opts: LanguageOptions): Extension {
   const doRename = (view: EditorView): boolean => {
     const text = view.state.doc.toString();
-    const pos = view.state.selection.main.head;
-    const check = prepareRename(text, pos);
+    const ix = indexSource({ format: "yaml", text });
+    const check = prepareRenameAt(ix, YAML_FILE, view.state.selection.main.head);
     if (!check.ok) {
       opts.onMessage(check.error);
       return true;
     }
-    const next = opts.askName(check.name);
-    if (!next || next === check.name) return true;
-    const r = rename(text, pos, next);
-    if (!r.ok) opts.onMessage(r.error);
-    else opts.onRename(r.text, { from: check.name, to: next });
+    void opts.askName(check.name).then((next) => {
+      if (!next || next === check.name) return;
+      // The document may have changed while the dialog was open (a poll, another panel): rename the symbol in what is there now.
+      const now = view.state.doc.toString();
+      const r = renameSymbol({ format: "yaml", text: now }, check.id, next, now === text ? ix : undefined);
+      if (!r.ok) opts.onMessage(r.error);
+      else opts.onRename(r.files[YAML_FILE]!, { from: check.name, to: next, context: symbolParts(check.id).context });
+    });
     return true;
   };
 

@@ -34,8 +34,10 @@ __all__ = [
     "Field",
     "Procedure",
     "RateDecision",
+    "RequestTooLarge",
     "Response",
     "Type",
+    "WsgiApp",
     "connect_app",
     "decode_message",
     "encode_message",
@@ -135,7 +137,10 @@ class Procedure:
     request: tuple[Field, ...]
     response: Response
     principal: bool
-    """Whether `execute` takes the principal."""
+    """Whether the rpc needs a principal: the caller is authenticated before the request is read,
+    and `execute` takes the principal. A public rpc never reads the Authorization header."""
+    tenant: bool = False
+    """Whether the rpc runs in the principal's active tenant (a token without one is refused)."""
     query: bool = False
     not_found: frozenset[str] = frozenset()
     """Domain error codes that mean "not found" for this rpc (its load steps)."""
@@ -146,6 +151,10 @@ Messages = Mapping[str, tuple[Field, ...]]
 
 class ConnectInputError(Exception):
     """A request that is not valid protobuf JSON / wire format for its message."""
+
+
+class RequestTooLarge(Exception):
+    """A request message larger than the application accepts (`max_body_bytes`)."""
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +339,7 @@ def _timestamp_parts(value: str) -> _Instant:
 
 
 def _timestamp_text(seconds: int, nanos: int) -> str:
-    base = datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    base = datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None).isoformat()
     if nanos == 0:
         return f"{base}Z"
     digits = str(nanos).rjust(9, "0").rstrip("0")
@@ -380,10 +389,26 @@ def encode_message(
     return bytes(out)
 
 
+# google.protobuf.Timestamp: 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z.
+_MIN_SECONDS = -62135596800
+_MAX_SECONDS = 253402300799
+# The nesting limit of the protobuf runtimes.
+_MAX_DEPTH = 100
+_WIRE_TYPE: dict[str, int] = {
+    "int64": 0,
+    "bool": 0,
+    "enum": 0,
+    "string": 2,
+    "timestamp": 2,
+    "message": 2,
+}
+
+
 class _Reader:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, depth: int) -> None:
         self.data = data
         self.pos = 0
+        self.depth = depth
 
     @property
     def done(self) -> bool:
@@ -391,33 +416,37 @@ class _Reader:
 
     def varint(self) -> int:
         result = 0
-        for shift in range(0, 70, 7):
+        for shift in range(0, 64, 7):
             if self.pos >= len(self.data):
                 raise ConnectInputError("Truncated message")
             b = self.data[self.pos]
             self.pos += 1
+            if shift == 63 and b > 1:
+                break
             result |= (b & 0x7F) << shift
             if not b & 0x80:
                 return result
         raise ConnectInputError("Invalid varint")
 
-    def chunk(self) -> bytes:
-        length = self.varint()
+    def take(self, length: int) -> bytes:
         if self.pos + length > len(self.data):
             raise ConnectInputError("Truncated message")
         out = self.data[self.pos : self.pos + length]
         self.pos += length
         return out
 
+    def chunk(self) -> bytes:
+        return self.take(self.varint())
+
     def skip(self, wire_type: int) -> None:
         if wire_type == 0:
             self.varint()
         elif wire_type == 1:
-            self.pos += 8
+            self.take(8)
         elif wire_type == 2:
             self.chunk()
         elif wire_type == 5:
-            self.pos += 4
+            self.take(4)
         else:
             raise ConnectInputError(f"Unsupported wire type {wire_type}")
 
@@ -428,7 +457,10 @@ def _signed64(n: int) -> int:
 
 def _decode_scalar(messages: Messages, type_: Type, r: _Reader) -> object:
     if type_.t == "string":
-        return r.chunk().decode()
+        try:
+            return r.chunk().decode()
+        except UnicodeDecodeError as error:
+            raise ConnectInputError("Invalid UTF-8 in a string field") from error
     if type_.t == "int64":
         return str(_signed64(r.varint()))
     if type_.t == "bool":
@@ -437,17 +469,36 @@ def _decode_scalar(messages: Messages, type_: Type, r: _Reader) -> object:
         n = r.varint()
         return type_.values[n - 1][0] if 1 <= n <= len(type_.values) else n
     if type_.t == "timestamp":
-        t = decode_message(messages, _TIMESTAMP_FIELDS, r.chunk())
-        return _timestamp_text(int(str(t.get("seconds", "0"))), int(str(t.get("nanos", "0"))))
+        t = _decode(messages, _TIMESTAMP_FIELDS, r.chunk(), r.depth + 1)
+        seconds, nanos = int(str(t.get("seconds", "0"))), int(str(t.get("nanos", "0")))
+        if not (_MIN_SECONDS <= seconds <= _MAX_SECONDS and 0 <= nanos <= 999_999_999):
+            raise ConnectInputError("Timestamp out of range")
+        return _timestamp_text(seconds, nanos)
     if type_.t == "message":
-        return decode_message(messages, _fields(messages, type_.name), r.chunk())
+        return _decode(messages, _fields(messages, type_.name), r.chunk(), r.depth + 1)
     raise ConnectInputError("Nested repeated fields are not supported")
 
 
+def _expect_wire_type(type_: Type, wire_type: int) -> None:
+    if _WIRE_TYPE.get(type_.t) != wire_type:
+        raise ConnectInputError(f"Wire type {wire_type} does not match the field")
+
+
 def decode_message(messages: Messages, fields: Iterable[Field], data: bytes) -> dict[str, object]:
-    """A message in the protobuf wire format as protobuf JSON values (unknown fields skipped)."""
+    """A message in the protobuf wire format as protobuf JSON values (unknown fields skipped).
+
+    Raises ConnectInputError for any bytes that are not the message.
+    """
+    return _decode(messages, fields, data, 0)
+
+
+def _decode(
+    messages: Messages, fields: Iterable[Field], data: bytes, depth: int
+) -> dict[str, object]:
+    if depth > _MAX_DEPTH:
+        raise ConnectInputError("The message is nested too deeply")
     by_number = {field.no: field for field in fields}
-    r = _Reader(data)
+    r = _Reader(data, depth)
     out: dict[str, object] = {}
     while not r.done:
         key = r.varint()
@@ -461,13 +512,15 @@ def decode_message(messages: Messages, fields: Iterable[Field], data: bytes) -> 
             existing = out.get(field.json)
             items: list[object] = existing if isinstance(existing, list) else []
             if wire_type == 2 and item.t in _PACKABLE:
-                packed = _Reader(r.chunk())
+                packed = _Reader(r.chunk(), depth)
                 while not packed.done:
                     items.append(_decode_scalar(messages, item, packed))
             else:
+                _expect_wire_type(item, wire_type)
                 items.append(_decode_scalar(messages, item, r))
             out[field.json] = items
         else:
+            _expect_wire_type(field.type, wire_type)
             out[field.json] = _decode_scalar(messages, field.type, r)
     return out
 
@@ -529,7 +582,13 @@ class RateDecision(NamedTuple):
 
 
 class RateCheck(Protocol):
-    """Takes a token for the procedure and caller."""
+    """Takes a token of the procedure's rate limit, if it counts at this point of the request.
+
+    Called before authentication with no principal (limits per client IP or for everyone, and
+    every limit of a public rpc), then, for an rpc that needs one, with the authenticated principal
+    (limits per principal or tenant). A limit that does not count at that point allows the request
+    with no headers.
+    """
 
     def __call__(self, procedure: Procedure, principal: Any, client_ip: str) -> RateDecision: ...
 
@@ -538,13 +597,18 @@ def connect_code(error: Exception, procedure: Procedure) -> str:
     """The Connect code of an error a use case or query raised."""
     if isinstance(error, ValidationError | ConnectInputError):
         return "invalid_argument"
+    if isinstance(error, RequestTooLarge):
+        return "resource_exhausted"
     code = getattr(error, "code", None)
     if code in procedure.not_found or code == "aggregate_not_found":
         return "not_found"
     if code == "unauthenticated":
         return "unauthenticated"
-    if code in ("not_authorized", "tenant_mismatch"):
+    if code == "not_authorized":
         return "permission_denied"
+    # A repository refusing another tenant's data is a programming error, not the caller's.
+    if code == "tenant_mismatch":
+        return "internal"
     if code in ("constraint_violation", "invalid_cursor"):
         return "invalid_argument"
     if code == "concurrency_conflict":
@@ -552,6 +616,20 @@ def connect_code(error: Exception, procedure: Procedure) -> str:
     if isinstance(code, str):
         return "failed_precondition"
     return "internal"
+
+
+def _challenge(error: Exception) -> str:
+    """RFC 6750 §3: `Bearer`, plus `error="invalid_token"` when the token was rejected."""
+    details = getattr(error, "details", None)
+    reason = details.get("error") if isinstance(details, Mapping) else None
+    if reason == "invalid_token":
+        return 'Bearer error="invalid_token"'
+    if reason == "missing_tenant":
+        return _MISSING_TENANT
+    return "Bearer"
+
+
+_MISSING_TENANT = 'Bearer error="invalid_token", error_description="no active tenant"'
 
 
 def _error(start: StartResponse, code: str, message: str, headers: dict[str, str]) -> list[bytes]:
@@ -567,14 +645,34 @@ class _Read(NamedTuple):
     codec: Literal["json", "proto"]
 
 
+_CONTENT_LENGTH = re.compile(r"[0-9]+")
+
+
 def _read_message(
-    messages: Messages, procedure: Procedure, environ: Mapping[str, Any]
+    messages: Messages, procedure: Procedure, environ: Mapping[str, Any], max_body_bytes: int
 ) -> _Read | int:
-    """The request message as protobuf JSON values and its codec, or an HTTP status to answer."""
+    """The request message as protobuf JSON values and its codec, or an HTTP status to answer.
+
+    Raises ConnectInputError for bytes that are not the message, RequestTooLarge above the limit.
+    """
+    try:
+        return _decode_request(messages, procedure, environ, max_body_bytes)
+    except ValueError as error:  # JSON, UTF-8 and base64 errors of the caller's bytes
+        raise ConnectInputError(f"The request message could not be read: {error}") from error
+
+
+def _decode_request(
+    messages: Messages, procedure: Procedure, environ: Mapping[str, Any], max_body_bytes: int
+) -> _Read | int:
     method = str(environ.get("REQUEST_METHOD", "GET"))
     if method == "POST":
         content_type = str(environ.get("CONTENT_TYPE", "")).split(";")[0].strip().lower()
-        length = int(str(environ.get("CONTENT_LENGTH") or "0"))
+        declared = str(environ.get("CONTENT_LENGTH") or "0")
+        if not _CONTENT_LENGTH.fullmatch(declared):
+            raise ConnectInputError("Invalid Content-Length")
+        length = int(declared)
+        if length > max_body_bytes:
+            raise RequestTooLarge(f"The request body is larger than {max_body_bytes} bytes")
         body: bytes = environ["wsgi.input"].read(length) if length else b""
         if content_type == "application/proto":
             return _Read(decode_message(messages, procedure.request, body), "proto")
@@ -587,6 +685,8 @@ def _read_message(
     if method == "GET" and procedure.query:
         query = parse_qs(str(environ.get("QUERY_STRING", "")))
         raw = query.get("message", [""])[0]
+        if len(raw) > max_body_bytes:
+            raise RequestTooLarge(f"The request message is larger than {max_body_bytes} bytes")
         encoded = query.get("base64", [""])[0] == "1"
         encoding = query.get("encoding", [""])[0]
         raw_bytes = (
@@ -612,6 +712,7 @@ def connect_app(
     authenticate: Callable[[str | None], Any] | None = None,
     rate_check: RateCheck | None = None,
     on_error: Callable[[Exception], None] | None = None,
+    max_body_bytes: int = 1 << 20,
 ) -> WsgiApp:
     """Serves the Connect protocol (unary rpcs; JSON and binary codecs) as a WSGI application.
 
@@ -620,6 +721,13 @@ def connect_app(
     request message is validated into the rpc's command / input model; the use case or query runs
     with the authenticated principal; the result comes back in the request's codec. Errors answer
     Connect error codes (JSON), with the domain error code in the `ddd-error-code` header.
+
+    The flow is the TypeScript target's (the service plan, docs/13 §2.4), all before the body is
+    read: rate limits per client IP or for everyone, then, for an rpc that needs a principal,
+    authentication (no credentials or no active tenant where the rpc needs one: `unauthenticated`)
+    and the rate limits per principal or tenant. A public rpc is neither authenticated nor given
+    the principal. Bodies above `max_body_bytes` (default 1 MiB) answer `resource_exhausted`,
+    bytes that are not the message `invalid_argument`.
     """
     report = on_error or (lambda error: _log.exception("Connect handler failed", exc_info=error))
 
@@ -634,8 +742,33 @@ def connect_app(
         if service is None:
             return _error(start, "unimplemented", f"{path} is not served here", {})
         headers: dict[str, str] = {}
+        client_ip = str(environ.get("REMOTE_ADDR", ""))
         try:
-            read = _read_message(messages, procedure, environ)
+            if rate_check is not None:
+                allowed, limited = rate_check(procedure, None, client_ip)
+                headers.update(limited)
+                if not allowed:
+                    return _error(start, "resource_exhausted", "Too many requests", headers)
+            principal: Any = None
+            if procedure.principal:
+                authorization = environ.get("HTTP_AUTHORIZATION")
+                if authenticate is not None:
+                    principal = authenticate(str(authorization) if authorization else None)
+                refusal: tuple[str, str] | None = None
+                if principal is None:
+                    refusal = ("Authentication required", "Bearer")
+                elif procedure.tenant and getattr(principal, "tenant_id", None) is None:
+                    refusal = ("The token has no active tenant", _MISSING_TENANT)
+                if refusal is not None:
+                    headers["WWW-Authenticate"] = refusal[1]
+                    headers["ddd-error-code"] = "unauthenticated"
+                    return _error(start, "unauthenticated", refusal[0], headers)
+                if rate_check is not None:
+                    allowed, limited = rate_check(procedure, principal, client_ip)
+                    headers.update(limited)
+                    if not allowed:
+                        return _error(start, "resource_exhausted", "Too many requests", headers)
+            read = _read_message(messages, procedure, environ, max_body_bytes)
             if read == 415:
                 accept = "application/json, application/proto"
                 start("415 Unsupported Media Type", [("Accept-Post", accept)])
@@ -645,18 +778,6 @@ def connect_app(
                 return _error(start, "unimplemented", "Method not allowed", {"Allow": allow})
             message, codec = read
             data = message_to_python(messages, procedure.request, message)
-            authorization = environ.get("HTTP_AUTHORIZATION")
-            principal = (
-                authenticate(str(authorization) if authorization else None)
-                if authenticate
-                else None
-            )
-            if rate_check is not None:
-                allowed, headers = rate_check(
-                    procedure, principal, str(environ.get("REMOTE_ADDR", ""))
-                )
-                if not allowed:
-                    return _error(start, "resource_exhausted", "Too many requests", headers)
             command = procedure.input.model_validate(data)
             value = (
                 service.execute(command, principal)
@@ -672,7 +793,7 @@ def connect_app(
             if isinstance(domain_code, str):
                 headers["ddd-error-code"] = domain_code
             if code == "unauthenticated":
-                headers["WWW-Authenticate"] = "Bearer"
+                headers["WWW-Authenticate"] = _challenge(error)
             text = getattr(error, "message", None)
             return _error(start, code, text if isinstance(text, str) else str(error), headers)
         reply = _reply(messages, procedure.response, value)

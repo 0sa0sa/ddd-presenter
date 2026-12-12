@@ -4,7 +4,9 @@
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
-    "fflate": "^0.8.3",
+    "@ddd/board": "workspace:*",
+    "@ddd/review": "workspace:*",
     "yaml": "2"
-  }
+  },
+  "sideEffects": false
 }

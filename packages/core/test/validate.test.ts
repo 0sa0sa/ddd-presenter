@@ -120,6 +120,44 @@ describe("types and names", () => {
     expect(codes(text)).toContain("circular-dependency");
   });
 
+  test("VER-1: an entity's or value object's invariant checked only on transition is never checked", () => {
+    const text = (checkOn: string) =>
+      model(
+        `        entities:
+          - name: Line
+            identity: line_id
+            fields: [{ name: line_id, type: Integer }, { name: qty, type: Integer }]
+            invariants:
+              - { name: small_qty, expression: qty <= 5, error: Invalid${checkOn} }`,
+        `    value_objects:
+      - name: Money
+        fields: [{ name: amount, type: Integer }]
+        invariants:
+          - { name: positive, expression: amount > 0, error: Invalid${checkOn} }`,
+      ).replace("          - { name: note, type: String, required: false }", '          - { name: lines, type: "List[Line]" }\n          - { name: price, type: Money }');
+    const never = validateModelText(text(", check_on: [transition]")).diagnostics.filter((d) => d.code === "never-checked");
+    expect(never.map((d) => d.message)).toEqual([
+      "Invariant positive is never checked: the generated code runs a value object's invariants only when it is built",
+      "Invariant small_qty is never checked: the generated code runs an entity's invariants only when it is built",
+    ]);
+    expect(codes(text(""))).toEqual([]);
+    expect(codes(text(", check_on: [construct]"))).toEqual([]);
+  });
+
+  test("VER-19: check_on cannot be empty", () => {
+    const text = model("        invariants:\n          - { name: has_total, expression: total >= 0, error: Invalid, check_on: [] }");
+    expect(codes(text)).toEqual(["invalid-value"]);
+    // CORE-18: the IR never holds an empty check_on; the invariant keeps the default timings.
+    expect(validateModelText(text).model!.contexts[0]!.aggregates[0]!.invariants[0]!.checkOn).toEqual(["construct", "transition"]);
+  });
+
+  test("CORE-18: generation.typescript is there for the TypeScript target, or when a Python model writes it", () => {
+    const gen = (g: string) => validateModelText(model().replace("project: demo\n", `project: demo\ngeneration: ${g}\n`)).model!.generation;
+    expect(gen("{}").typescript).toBeUndefined();
+    expect(gen("{ target: typescript }").typescript).toEqual({ testRunner: "vitest" });
+    expect(gen("{ typescript: { test_runner: bun } }")).toMatchObject({ target: "python", typescript: { testRunner: "bun" } });
+  });
+
   test("constraints must fit the field type", () => {
     expect(codes(model().replace("type: Integer }", "type: Integer, constraints: { max_length: 3 } }"))).toContain("invalid-constraint");
     expect(codes(model().replace("type: Integer }", "type: Integer, constraints: { min: 5, max: 1 } }"))).toContain("invalid-constraint");
@@ -593,5 +631,204 @@ ${failStep}          - invoke: { target: order, operation: place }
     const ds = coverageDiagnostics(validateModelText(text).analysis!, parseModel(text).locate);
     expect(ds.map((d) => d.code).sort()).toEqual(["unused-error", "unused-extension-point"]);
     expect(ds.every((d) => d.severity === "warning" && (d.line ?? 0) > 0)).toBe(true);
+  });
+});
+
+describe("review fixes (core-model)", () => {
+  const withCustomer = (aggregateExtra: string) =>
+    model(aggregateExtra)
+      .replace("          - { name: note, type: String, required: false }", '          - { name: note, type: String, required: false }\n          - { name: customer, type: "Ref[Customer]" }')
+      .replace("    aggregates:\n", "    aggregates:\n      - name: Customer\n        identity: id\n        fields:\n          - { name: id, type: UUID }\n");
+  const errors = (text: string) => validateModelText(text).diagnostics.filter((d) => d.severity === "error").map((d) => `${d.code}: ${d.message}`);
+  const warnings = (text: string) => validateModelText(text).diagnostics.filter((d) => d.severity === "warning").map((d) => d.code);
+
+  test("CORE-1: a Ref to one aggregate is not accepted where a Ref to another is expected", () => {
+    const op = (param: string) => `        operations:
+          - name: reassign
+            parameters: [{ name: other, type: "${param}" }]
+            changes: { customer: other }`;
+    expect(errors(withCustomer(op("Ref[Order]")))).toEqual(["invalid-expression: Expected Ref[Customer], got Ref[Order]"]);
+    expect(errors(withCustomer(op("Ref[Customer]")))).toEqual([]);
+    // A plain UUID (an id field, ids.new()) still fits any Ref.
+    expect(errors(withCustomer(op("UUID")))).toEqual([]);
+  });
+
+  test("CORE-2: Ref[X] is rejected when X's identity is not a UUID, instead of failing at every use", () => {
+    const text = model()
+      .replace("    aggregates:\n", "    aggregates:\n      - name: Shelf\n        identity: number\n        fields:\n          - { name: number, type: Integer }\n")
+      .replace("          - { name: note, type: String, required: false }", '          - { name: note, type: String, required: false }\n          - { name: shelf, type: "Ref[Shelf]" }');
+    expect(errors(text)).toEqual(["unknown-type: Ref[Shelf] needs Shelf's identity to be a UUID, but Shelf.number is Integer"]);
+  });
+
+  const useCase = (steps: string, input = "[{ name: order_id, type: UUID }, { name: go, type: Boolean }]") =>
+    model(
+      `        operations:
+          - name: place
+            changes: { status: placed }
+          - name: annotate
+            parameters: [{ name: text, type: String }]
+            changes: { note: text }
+        state_guards:
+          - { name: accepts, parameters: [{ name: text, type: String }], expression: "note == null or text != note", error: Invalid }`,
+      `    use_cases:
+      - name: run
+        command: Run
+        input: ${input}
+        steps:
+          - load: { aggregate: Order, by: order_id, as: order }
+${steps}`,
+    );
+
+  test("CORE-3: changing and saving inside one branch of an if is not an unsaved change", () => {
+    const steps = `          - if:
+              condition: go
+              then:
+                - invoke: { target: order, operation: place }
+                - save: order`;
+    expect(warnings(useCase(steps))).toEqual([]);
+    // Saved in one branch, changed but not saved in the other: still reported.
+    const unsavedElse = `${steps}
+              else:
+                - invoke: { target: order, operation: place }`;
+    expect(warnings(useCase(unsavedElse))).toEqual(["unsaved-change"]);
+    // Changed again after the save.
+    const changedAgain = `          - invoke: { target: order, operation: place }
+          - save: order
+          - invoke: { target: order, operation: place }`;
+    expect(warnings(useCase(changedAgain))).toEqual(["unsaved-change"]);
+  });
+
+  const optionalText = "[{ name: order_id, type: UUID }, { name: text, type: String, required: false }]";
+
+  test("CORE-4: a null check in an if condition narrows the input inside the branch and after a guard clause", () => {
+    const inBranch = `          - if:
+              condition: text != null
+              then:
+                - invoke: { target: order, operation: annotate, args: { text: text } }
+                - save: order`;
+    expect(errors(useCase(inBranch, optionalText))).toEqual([]);
+    const guardClause = `          - if:
+              condition: text == null
+              then:
+                - fail: Invalid
+          - invoke: { target: order, operation: annotate, args: { text: text } }
+          - save: order`;
+    expect(errors(useCase(guardClause, optionalText))).toEqual([]);
+    const unchecked = `          - invoke: { target: order, operation: annotate, args: { text: text } }
+          - save: order`;
+    expect(errors(useCase(unchecked, optionalText))).toEqual(["invalid-expression: Expected String, got Optional[String]"]);
+    // The else-branch of a non-null check does not see a narrowed value.
+    const wrongBranch = `          - if:
+              condition: text != null
+              then:
+                - save: order
+              else:
+                - invoke: { target: order, operation: annotate, args: { text: text } }
+                - save: order`;
+    expect(errors(useCase(wrongBranch, optionalText))).toEqual(["invalid-expression: Expected String, got Optional[String]"]);
+  });
+
+  test("CORE-5: guard arguments see the null check before them", () => {
+    const steps = `          - if:
+              condition: text != null and order.accepts(text)
+              then:
+                - invoke: { target: order, operation: place }
+                - save: order`;
+    expect(errors(useCase(steps, optionalText))).toEqual([]);
+  });
+
+  test("CORE-10: an event field value may be a YAML list", () => {
+    const text = model(`        operations:
+          - name: place
+            changes: { status: placed }
+            emits:
+              - name: Placed
+                fields: [{ name: statuses, value: [status, Status.draft] }]`);
+    expect(errors(text)).toEqual([]);
+    expect(validateModelText(text).analysis!.contexts.get("Sales")!.events.get("Placed")!.fields.map((f) => f.type)).toEqual([{ k: "list", item: { k: "enum", name: "Status" } }]);
+  });
+
+  test("CORE-11: YAML numbers in expressions keep their decimal form; integers beyond 2^53 are rejected", () => {
+    const changes = (v: string) =>
+      model(`        operations:
+          - name: set_total
+            changes: { total: ${v} }`).replace("{ name: total, type: Integer }", "{ name: total, type: Decimal }");
+    expect(errors(changes("0.0000001"))).toEqual([]);
+    expect(parseModel(changes("0.0000001")).model!.contexts[0]!.aggregates[0]!.operations[0]!.changes).toEqual({ total: "0.0000001" });
+    expect(errors(changes("12345678901234567890"))[0]).toContain("is too large");
+    expect(() => parseExpr("x == 12345678901234567890")).toThrow("Integer 12345678901234567890 is too large");
+  });
+
+  test("CORE-12: an emptied authorize list is an error, not 'any authenticated caller'", () => {
+    const text = (auth: string) => `schema_version: 1
+project: demo
+security:
+  roles: [admin, staff]
+  authentication: { scheme: bearer_jwt, issuer: x, audience: y }
+contexts:
+  - name: Sales
+    aggregates:
+      - name: Order
+        identity: id
+        authorize: ${auth}
+        fields:
+          - { name: id, type: UUID }
+`;
+    expect(errors(text("{ roles: [] }"))).toEqual(["empty-authorize: authorize lists no roles or permissions"]);
+    expect(errors(text("{ roles: [], permissions: [] }"))).toEqual(["empty-authorize: authorize lists no roles or permissions"]);
+    expect(errors(text("{ roles: [admin] }"))).toEqual([]);
+    expect(errors(text("authenticated"))).toEqual([]);
+  });
+
+  test("CORE-13: scenario dates must exist on the calendar", () => {
+    const text = (at: string) =>
+      model(`        factories:
+          - name: open
+            parameters: [{ name: id, type: UUID }, { name: at, type: DateTime }, { name: on, type: Date }]
+            fields: { id: id, status: Status.draft, total: 0, placed_at: at, due: on }
+        scenarios:
+          - name: opens
+            when: { factory: open, args: { id: "6f1c2a8e-0000-4000-8000-000000000001", at: "${at}", on: "2028-02-29" } }
+            then: { state: { placed_at: "${at}" } }`).replace(
+        "          - { name: note, type: String, required: false }",
+        "          - { name: note, type: String, required: false }\n          - { name: placed_at, type: DateTime }\n          - { name: due, type: Date }",
+      );
+    expect(errors(text("2028-02-29T10:00Z"))).toEqual([]);
+    expect(errors(text("2026-01-01T10:00:00+09:00"))).toEqual([]);
+    for (const bad of ["2026-02-29T10:00Z", "2026-02-30T10:00Z", "2026-13-01T10:00Z", "2026-01-01T24:00Z", "2026-01-01T10:60Z", "2026-01-01T10:00+15:00"]) {
+      expect(errors(text(bad))).toEqual([
+        `invalid-scenario-value: Expected a valid ISO-8601 date-time with UTC offset, got "${bad}"`,
+        `invalid-scenario-value: Expected a valid ISO-8601 date-time with UTC offset, got "${bad}"`,
+      ]);
+    }
+  });
+
+  test("GP-1: the project name has no control characters or line breaks", () => {
+    for (const bad of ["demo\\nx", "demo\\rx", "demo\\tx", "demo\\u0085x", "demo\\u2028x", "demo\\u2029x"]) {
+      expect(codes(model().replace("project: demo", `project: "${bad}"`))).toEqual(["invalid-name"]);
+    }
+    expect(codes(model().replace("project: demo", 'project: "Demo Shop — 2"'))).toEqual([]);
+  });
+
+  test("validateModelText locates paths in the text it validated", () => {
+    const r = validateModelText(model());
+    expect(r.locate(["contexts", 0, "aggregates", 0, "name"])).toEqual({ line: 11, column: 15 });
+  });
+
+  test("CORE-15: a typo'd key does not hide the model's other errors", () => {
+    const text = model().replace("    errors:\n", "    descripton: typo\n    errors:\n").replace("{ name: total, type: Integer }", "{ name: total, type: Integr }");
+    expect(codes(text)).toEqual(["unknown-key", "unknown-type"]);
+  });
+
+  test("CORE-20: rule usage counts guard calls in let values and load keys", () => {
+    const text = useCase(`          - let: { name: ok, value: 'order.accepts("x")' }
+          - if:
+              condition: ok
+              then:
+                - invoke: { target: order, operation: place }
+                - save: order`);
+    expect(errors(text)).toEqual([]);
+    const usage = ruleUsage(validateModelText(text).analysis!).find((u) => u.rule === "accepts")!;
+    expect(usage.appliedBy.map((a) => a.path.join("."))).toEqual(["contexts.0.use_cases.0.steps.1.let.value"]);
   });
 });

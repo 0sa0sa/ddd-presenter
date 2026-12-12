@@ -6,6 +6,8 @@
  */
 import { dirname, join } from "node:path";
 import { mkdirSync } from "node:fs";
+import { USERNAME } from "./accounts.ts";
+import { configFromEnv } from "./config.ts";
 import { newId, now, openDatabase } from "./db.ts";
 
 export async function runAdmin(args: string[], input: () => Promise<string>, dbPath: string): Promise<{ code: number; message: string }> {
@@ -13,7 +15,7 @@ export async function runAdmin(args: string[], input: () => Promise<string>, dbP
   if (!command || !username || !["set-password", "logout-all"].includes(command)) {
     return { code: 2, message: "usage: bun run admin set-password <username> | logout-all <username>" };
   }
-  if (!/^[A-Za-z0-9_.@+-]{1,100}$/.test(username)) return { code: 2, message: "invalid username" };
+  if (!USERNAME.test(username)) return { code: 2, message: "invalid username" };
   if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
   const db = openDatabase(dbPath);
   try {
@@ -46,7 +48,7 @@ export async function runAdmin(args: string[], input: () => Promise<string>, dbP
 }
 
 if (import.meta.main) {
-  const dbPath = process.env.DDD_DB ?? join(import.meta.dir, "../data/ddd.sqlite");
+  const dbPath = configFromEnv().dbPath ?? join(import.meta.dir, "../data/ddd.sqlite");
   if (process.argv[2] === "set-password" && process.stdin.isTTY) process.stderr.write("New password (input is visible; pipe it in to avoid that): ");
   const r = await runAdmin(process.argv.slice(2), () => Bun.stdin.text(), dbPath);
   (r.code === 0 ? console.log : console.error)(r.message);

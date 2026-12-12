@@ -25,14 +25,14 @@ export function isLoopback(host: string): boolean {
 
 /**
  * Content Security Policy for the built SPA: scripts only from this origin (Vite emits external module
- * scripts, no inline ones); styles from this origin plus Google Fonts, and inline `<style>` elements because
- * CodeMirror injects its theme at runtime; images from data:/blob: for board and diagram exports.
+ * scripts, no inline ones); styles and fonts from this origin only (the fonts are bundled), plus inline `<style>`
+ * elements because CodeMirror injects its theme at runtime; images from data:/blob: for board and diagram exports.
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
   "img-src 'self' data: blob:",
   "connect-src 'self'",
   "worker-src 'self' blob:",

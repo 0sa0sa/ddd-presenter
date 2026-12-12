@@ -1,9 +1,12 @@
-import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, ITEM_NAME, makeEnv, referencedFields, type ExprEnv, type TExpr } from "./checker.ts";
-import { DiagnosticBag, formatPath, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
+import { BUILTIN_FUNCTIONS, checkExpression, exprChildren, makeEnv, referencedFields, type ExprEnv, type TExpr } from "./checker.ts";
+import { DiagnosticBag, hasErrors, sortDiagnostics, type Diagnostic, type Path } from "./diagnostics.ts";
 import { stateMachineDiagnostics } from "./statemachine.ts";
+import { checkAggregateScenario, checkUseCaseScenario, checkValue } from "./scenarios.ts";
+import { checkAggregateAccess, checkAggregateTenancy } from "./access.ts";
+import { checkUseCase } from "./steps.ts";
+import { setTyped, typedExprs } from "./typed.ts";
 import type {
   AggregateIR,
-  AggregateScenarioIR,
   ContextIR,
   EntityIR,
   EventEmissionIR,
@@ -13,39 +16,25 @@ import type {
   ParameterIR,
   PolicyIR,
   RelationshipIR,
-  ScenarioPrincipalIR,
-  ScenarioThenIR,
   SecurityIR,
-  StepIR,
   UseCaseIR,
-  UseCaseScenarioIR,
   ValueObjectIR,
 } from "./ir.ts";
-import { TENANT_FIELD } from "./ir.ts";
+import { fieldNumbers, MAX_FIELD_NUMBER, RESERVED_FIELD_NUMBERS } from "./ir.ts";
 import { parseModel, type ParseResult } from "./parse.ts";
-import { parseExpr, type Expr } from "./expr.ts";
 import {
-  checkAggregateAuthorize,
-  checkRateLimitUse,
-  checkRoles,
   checkSecurityBlock,
-  claimType,
-  leadingLoads,
-  principalEnv,
-  requiresPrincipal,
   SECURITY_TYPE_NAMES,
   RBAC_TYPE_NAMES,
-  aggregateScope,
-  checkTenantRateLimit,
   isTenantScoped,
-  touchedAggregates,
   useCaseScope,
   eventIsTenantScoped,
 
 
 } from "./security.ts";
 import { checkQueries } from "./queries.ts";
-import { assignable, closest, resolveType, sameType, T, typeToString, type Type } from "./types.ts";
+import { PASCAL, pascal, SNAKE, toSnake } from "./names.ts";
+import { assignable, closest, hasDuration, resolveType, sameType, T, typeToString, unwrap, type Type } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // Analysis result
@@ -81,11 +70,14 @@ export interface ContextAnalysis {
   ir: ContextIR;
   /** owner name → field name → resolved type (optional wrapped). Owners: VOs, entities, aggregates, commands, errors. */
   fieldTypes: Map<string, Map<string, Type>>;
-  /** formatPath(path) → typed expression. */
-  exprs: Map<string, TExpr>;
+  /**
+   * formatPath(path) → typed expression, derived from the `typed` of the IR elements.
+   * @deprecated Read `typed` on the element instead; this view goes in the next release.
+   */
+  readonly exprs: Map<string, TExpr>;
   events: Map<string, EventInfo>;
   useCases: Map<string, UseCaseInfo>;
-  /** Policies whose event and use case resolved. Typed args are in `exprs` (path `…policies[i].args.<input>`). */
+  /** Policies whose event and use case resolved. Typed args are on the policy (`typed.args`). */
   policies: Map<string, PolicyInfo>;
 }
 
@@ -217,15 +209,12 @@ const TS_RESERVED_TYPES = new Set([
   "Subscriptions",
 ]);
 
-const PASCAL = /^[A-Z][A-Za-z0-9]*$/;
-
 /** A relative directory inside the project: plain segments only (no absolute, drive-letter, `~`, empty or `..` parts). */
 export function isSafeRelativeDir(dir: string): boolean {
   if (dir === ".") return true;
   const parts = dir.replace(/\/+$/, "").split("/");
   return parts.every((p) => /^[A-Za-z0-9_.-]+$/.test(p) && p !== "." && p !== "..");
 }
-const SNAKE = /^[a-z][a-z0-9_]*$/;
 
 // ---------------------------------------------------------------------------
 // Validator
@@ -240,6 +229,10 @@ class Validator {
   run(): void {
     const m = this.model;
     if (!m.project.trim()) this.bag.error("missing-key", "project must not be empty", ["project"]);
+    // The project name is written into generated file headers and string literals; a line break there would end them.
+    else if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(m.project)) {
+      this.bag.error("invalid-name", "project must not contain control characters or line breaks", ["project"]);
+    }
     if (!/^[a-z_][a-z0-9_]*$/.test(m.generation.package) || PY_KEYWORDS.has(m.generation.package)) {
       this.bag.error("invalid-name", `generation.package "${m.generation.package}" is not a valid lowercase Python package name`, ["generation", "package"], {
         hint: "Use lowercase letters, digits and underscores, e.g. cleaning_platform",
@@ -269,7 +262,7 @@ class Validator {
     this.checkEventTenancy();
     // Claims become attributes of the generated Principal: the same naming rules as fields (keywords, Pydantic members).
     for (const c of m.security?.principal.claims ?? []) {
-      if (/^[a-z][a-z0-9_]*$/.test(c.name) && !["id", "roles"].includes(c.name)) checkSnakeName(this.bag, c.name, "Claim name", [...c.path, "name"], "Security");
+      if (SNAKE.test(c.name) && !["id", "roles"].includes(c.name)) checkSnakeName(this.bag, c.name, "Claim name", [...c.path, "name"], "Security");
     }
     if (m.generation.target === "typescript") this.checkTypeScriptNames();
   }
@@ -433,6 +426,8 @@ class Validator {
   checkPolicyArgs(ctx: ContextIR, ca: ContextAnalysis, p: PolicyIR, uc: UseCaseIR, event: EventInfo, evCtx: ContextAnalysis, info: PolicyInfo, el: string): void {
     const inputs = ca.fieldTypes.get(uc.command) ?? new Map<string, Type>();
     const eventFields = event.fields.map((f) => f.name);
+    const args: Record<string, TExpr> = {};
+    setTyped(p, { args });
     for (const k of Object.keys(p.args)) {
       if (!uc.input.some((f) => f.name === k)) {
         const s = closest(k, uc.input.map((f) => f.name));
@@ -476,7 +471,7 @@ class Validator {
           });
           continue;
         }
-        ca.exprs.set(formatPath(apath), e);
+        args[f.name] = e;
         continue;
       }
       const r = checkExpression(src, makeEnv(ctx, { allowPorts: true }), t);
@@ -491,7 +486,7 @@ class Validator {
         if (n.t === "port" && n.port === "clock") info.usesClock = true;
         if (n.t === "port" && n.port === "ids") info.usesIds = true;
       });
-      ca.exprs.set(formatPath(apath), r.expr);
+      args[f.name] = r.expr;
     }
   }
 
@@ -682,7 +677,6 @@ function crossesAsModelType(t: Type): boolean {
 /** Python built-ins (and the loop variable) that generated expressions refer to by bare name. */
 const PY_EXPR_NAMES = new Set(["len", "sum", "min", "max", "any", "all", "tuple", "item_"]);
 /** Bare names inside a generated use case method. */
-const USE_CASE_RESERVED = new Set(["command", "emitted", "after_commit", "self"]);
 
 function checkSnakeName(bag: DiagnosticBag, name: string, what: string, path: Path, element?: string): void {
   if (!SNAKE.test(name)) {
@@ -696,7 +690,6 @@ function checkSnakeName(bag: DiagnosticBag, name: string, what: string, path: Pa
 
 class ContextValidator {
   readonly fieldTypes = new Map<string, Map<string, Type>>();
-  readonly exprs = new Map<string, TExpr>();
   readonly events = new Map<string, EventInfo>();
   readonly useCases = new Map<string, UseCaseInfo>();
   readonly policies = new Map<string, PolicyInfo>();
@@ -738,21 +731,36 @@ class ContextValidator {
     this.checkValueObjectCycles();
     for (const ag of this.ctx.aggregates) this.checkAggregate(ag);
     this.checkExtensionPoints();
-    for (const uc of this.ctx.useCases) this.checkUseCase(uc);
+    for (const uc of this.ctx.useCases) checkUseCase(this, uc);
     this.checkDuplicateSnake(
       this.ctx.useCases.map((u) => ({ name: u.name, path: [...u.path, "name"] })),
       "use case",
     );
     for (const ag of this.ctx.aggregates) {
       this.checkDuplicateSnake(ag.scenarios.map((s) => ({ name: s.name, path: [...s.path, "name"] })), "scenario", this.el(ag.name));
-      for (const sc of ag.scenarios) this.checkAggregateScenario(ag, sc);
+      for (const sc of ag.scenarios) checkAggregateScenario(this, ag, sc);
     }
     for (const uc of this.ctx.useCases) {
       this.checkDuplicateSnake(uc.scenarios.map((s) => ({ name: s.name, path: [...s.path, "name"] })), "scenario", this.el(uc.name));
-      for (const sc of uc.scenarios) this.checkUseCaseScenario(uc, sc);
+      for (const sc of uc.scenarios) checkUseCaseScenario(this, uc, sc);
     }
     checkQueries(this);
-    return { ir: this.ctx, fieldTypes: this.fieldTypes, exprs: this.exprs, events: this.events, useCases: this.useCases, policies: this.policies };
+    const ir = this.ctx;
+    return {
+      ir,
+      fieldTypes: this.fieldTypes,
+      get exprs() {
+        return typedExprs(ir);
+      },
+      events: this.events,
+      useCases: this.useCases,
+      policies: this.policies,
+    };
+  }
+
+  unknownAggregate(name: string, path: Path, el: string): void {
+    const s = closest(name, this.ctx.aggregates.map((a) => a.name));
+    this.bag.error("unknown-aggregate", `Unknown aggregate "${name}"`, path, { element: el, hint: s ? `Did you mean "${s}"?` : undefined });
   }
 
   // -- registration & naming ------------------------------------------------
@@ -765,7 +773,7 @@ class ContextValidator {
       if (this.security && (SECURITY_TYPE_NAMES as readonly string[]).includes(name)) {
         this.bag.error("reserved-name", `"${name}" is defined by the generated security code`, path, { element: this.el(name), hint: `Rename the ${kind}` });
       }
-      if ((this.security?.tenancy || this.security?.roleDefs) && (RBAC_TYPE_NAMES as readonly string[]).includes(name)) {
+      if ((this.security?.tenancy || this.security?.rolesForm === "map") && (RBAC_TYPE_NAMES as readonly string[]).includes(name)) {
         this.bag.error("reserved-name", `"${name}" is defined by the generated security code (permissions / tenancy)`, path, { element: this.el(name), hint: `Rename the ${kind}` });
       }
       if (RESERVED_TYPES.has(name)) {
@@ -835,9 +843,14 @@ class ContextValidator {
 
   // -- fields ---------------------------------------------------------------
 
-  checkFields(ownerName: string, fields: FieldIR[], opts: { aggregate?: string; element: string; allowAggregateTypes?: boolean; allowEntity?: boolean }): Map<string, Type> {
+  checkFields(
+    ownerName: string,
+    fields: FieldIR[],
+    opts: { aggregate?: string; element: string; allowAggregateTypes?: boolean; allowEntity?: boolean; firstNumber?: number },
+  ): Map<string, Type> {
     const types = new Map<string, Type>();
     this.checkDuplicateSnake(fields.map((f) => ({ name: f.name, path: [...f.path, "name"] })), "field", opts.element);
+    this.checkFieldNumbers(ownerName, fields, opts.firstNumber ?? 1, opts.element);
     for (const f of fields) {
       this.checkSnake(f.name, "Field name", [...f.path, "name"], opts.element);
       const t = this.resolve(f.type, [...f.path, "type"], opts.aggregate, opts.element);
@@ -971,7 +984,7 @@ class ContextValidator {
         this.bag.warning("invalid-normalize", `normalize for "${field}" has both lower and upper; the last one wins`, np, { element: el });
       }
     }
-    this.checkInvariants(vo.invariants, makeEnv(this.ctx, { self: { name: vo.name, fields: types } }), el, types, true);
+    this.checkInvariants(vo.invariants, makeEnv(this.ctx, { self: { name: vo.name, fields: types } }), el, types, "value object");
   }
 
   checkValueObjectCycles(): void {
@@ -997,14 +1010,19 @@ class ContextValidator {
 
   // -- invariants / guards --------------------------------------------------
 
-  checkInvariants(invariants: InvariantIR[], env: ExprEnv, el: string, fields: Map<string, Type>, valueObject: boolean): void {
+  checkInvariants(invariants: InvariantIR[], env: ExprEnv, el: string, fields: Map<string, Type>, owner: "aggregate" | "entity" | "value object"): void {
     for (const inv of invariants) {
       const iel = `${el} › ${inv.name}`;
       this.checkSnake(inv.name, "Invariant name", [...inv.path, "name"], iel);
       if (fields.has(inv.name)) this.bag.error("duplicate-name", `Invariant "${inv.name}" has the same name as a field`, [...inv.path, "name"], { element: iel });
       this.checkErrorRef(inv.error, [...inv.path, "error"], iel);
-      if (inv.checkOn.length === 0) this.bag.error("invalid-value", "check_on must list at least one timing", [...inv.path, "check_on"], { element: iel });
-      if (!valueObject && inv.checkOn.length === 1 && inv.checkOn[0] === "construct") {
+      if (owner !== "aggregate" && !inv.checkOn.includes("construct")) {
+        this.bag.error("never-checked", `Invariant ${inv.name} is never checked: the generated code runs ${owner === "entity" ? "an entity's" : "a value object's"} invariants only when it is built`, [...inv.path, "check_on"], {
+          element: iel,
+          hint: "Add construct to check_on, or leave check_on out",
+        });
+      }
+      if (owner === "aggregate" && inv.checkOn.length === 1 && inv.checkOn[0] === "construct") {
         this.bag.info(
           "construct-implies-transition",
           "With immutable replacement every transition constructs a new instance, so this invariant is also checked after transitions",
@@ -1013,6 +1031,7 @@ class ContextValidator {
         );
       }
       const e = this.expr(inv.expression, [...inv.path, "expression"], env, T.Boolean, iel);
+      setTyped(inv, { expression: e });
       if (e && referencedFields(e).size === 0) {
         this.bag.warning("constant-rule", `Invariant ${inv.name} does not reference any field`, [...inv.path, "expression"], { element: iel });
       }
@@ -1022,9 +1041,9 @@ class ContextValidator {
   expr(src: string, path: Path, env: ExprEnv, expected: Type | undefined, element: string): TExpr | undefined {
     const r = checkExpression(src, env, expected);
     for (const err of r.errors) {
-      const unknown = /^Unknown name "(\w+)"$/.exec(err.message)?.[1];
+      const unknown = err.kind?.code === "unknown-name" ? err.kind.name : undefined;
       if (unknown && (this.brokenFields.get(env.self?.name ?? "")?.has(unknown) || this.brokenNames.get(element)?.has(unknown))) continue;
-      const shadow = /^(Cannot compare|Expected |"\S+" is not defined for)/.test(err.message) ? shadowedEnumValue(src, env) : undefined;
+      const shadow = err.kind?.code === "type-mismatch" ? shadowedEnumValue(src, env) : undefined;
       if (shadow) {
         this.bag.error("invalid-expression", `${err.message}: "${shadow.name}" is the ${shadow.kind} ${shadow.name} (${typeToString(shadow.type)}), not the enum value ${shadow.enumName}.${shadow.name}`, path, {
           element,
@@ -1043,7 +1062,6 @@ class ContextValidator {
         hint: "Split it into several named rules so each one can be reviewed and tested separately",
       });
     }
-    if (r.expr) this.exprs.set(formatPath(path), r.expr);
     return r.expr;
   }
 
@@ -1092,7 +1110,7 @@ class ContextValidator {
     const types = this.checkEntityBase(ag, ag.name);
     for (const en of ag.entities) {
       const et = this.checkEntityBase(en, ag.name);
-      this.checkInvariants(en.invariants, makeEnv(this.ctx, { self: { name: en.name, fields: et }, scopeAggregate: ag.name }), this.el(`${ag.name} › ${en.name}`), et, false);
+      this.checkInvariants(en.invariants, makeEnv(this.ctx, { self: { name: en.name, fields: et }, scopeAggregate: ag.name }), this.el(`${ag.name} › ${en.name}`), et, "entity");
     }
     // Entity cycles within the aggregate
     const deps = new Map<string, string[]>();
@@ -1135,9 +1153,9 @@ class ContextValidator {
     }
 
     const selfEnv = () => makeEnv(this.ctx, { self: { name: ag.name, fields: types, aggregate: ag } });
-    this.checkInvariants(ag.invariants, selfEnv(), el, types, false);
-    this.checkAggregateAccess(ag, types, el);
-    this.checkAggregateTenancy(ag, el);
+    this.checkInvariants(ag.invariants, selfEnv(), el, types, "aggregate");
+    checkAggregateAccess(this, ag, types, el);
+    checkAggregateTenancy(this, ag, el);
 
     for (const g of ag.stateGuards) {
       const gel = `${el} › ${g.name}`;
@@ -1146,7 +1164,7 @@ class ContextValidator {
       const params = this.params(g.parameters, gel, ag.name);
       const env = selfEnv();
       env.params = params;
-      this.expr(g.expression, [...g.path, "expression"], env, T.Boolean, gel);
+      setTyped(g, { expression: this.expr(g.expression, [...g.path, "expression"], env, T.Boolean, gel) });
     }
 
     for (const f of ag.factories) {
@@ -1161,13 +1179,15 @@ class ContextValidator {
         });
       }
       const env = makeEnv(this.ctx, { params, scopeAggregate: ag.name });
+      const typedFields = setTyped(f, { fields: {} }).fields;
       for (const [field, src] of Object.entries(f.fields)) {
         const t = types.get(field);
         if (!t) {
           if (!this.isBroken(ag.name, field)) this.bag.error("unknown-field", `${ag.name} has no field "${field}"`, [...f.path, "fields", field], { element: fel });
           continue;
         }
-        this.expr(src, [...f.path, "fields", field], env, t, fel);
+        const e = this.expr(src, [...f.path, "fields", field], env, t, fel);
+        if (e) typedFields[field] = e;
       }
       for (const fd of ag.fields) {
         if (fd.required && !(fd.name in f.fields)) {
@@ -1190,6 +1210,7 @@ class ContextValidator {
           });
         }
       }
+      const typed = setTyped(op, { require: [], changes: {} });
       op.require.forEach((src, i) => {
         const env = selfEnv();
         env.params = params;
@@ -1200,8 +1221,7 @@ class ContextValidator {
             element: oel,
             hint: "Write general conditions as a named state guard so the rule has a name and an error",
           });
-          this.exprs.delete(formatPath([...op.path, "require", i]));
-        }
+        } else typed.require[i] = e;
       });
       const env = selfEnv();
       env.params = params;
@@ -1219,7 +1239,8 @@ class ContextValidator {
           this.bag.error("identity-change", `Operation ${op.name} must not change the identity field "${field}"`, [...op.path, "changes", field], { element: oel });
           continue;
         }
-        this.expr(src, [...op.path, "changes", field], env, t, oel);
+        const e = this.expr(src, [...op.path, "changes", field], env, t, oel);
+        if (e) typed.changes[field] = e;
       }
       if (Object.keys(op.changes).length === 0 && op.emits.length === 0) {
         this.bag.warning("noop-operation", `Operation ${op.name} neither changes state nor emits events`, [...op.path, "name"], { element: oel });
@@ -1276,6 +1297,7 @@ class ContextValidator {
         }
         if (fd.value !== undefined) {
           const e = this.expr(fd.value, [...fd.path, "value"], env, undefined, el);
+          setTyped(fd, { value: e });
           if (e && hasDuration(e.type)) {
             this.bag.error("invalid-event-field", `Event field "${fd.name}" carries a Duration; events carry declarable values`, [...fd.path, "value"], {
               element: el,
@@ -1312,7 +1334,7 @@ class ContextValidator {
         }
         payload.push({ name: fd.name, type: t });
       }
-      if (em.when !== undefined) this.expr(em.when, [...em.path, "when"], env, T.Boolean, el);
+      if (em.when !== undefined) setTyped(em, { when: this.expr(em.when, [...em.path, "when"], env, T.Boolean, el) });
 
       const existing = this.events.get(em.name);
       if (!existing) {
@@ -1334,212 +1356,6 @@ class ContextValidator {
 
   // -- authorization (docs/09 §20) ---------------------------------------------
 
-  /** `authorize` / `rate_limit` of an aggregate (its read access); `allow_if` reads the aggregate's fields bare. */
-  checkAggregateAccess(ag: AggregateIR, types: Map<string, Type>, el: string): void {
-    const sec = this.security;
-    if (!sec) return;
-    if (!ag.authorize) {
-      this.bag.error("missing-authorize", `Aggregate ${ag.name} declares no authorize; with security declared, reading it is denied until you decide who may`, [...ag.path, "name"], {
-        element: el,
-        hint: "Add authorize: public, authenticated, or { roles: [...], allow_if: <rule over its fields> }",
-      });
-      return;
-    }
-    checkAggregateAuthorize(this.bag, ag, el);
-    const scope = aggregateScope(sec, ag);
-    checkRoles(this.bag, sec, ag.authorize, el, { kind: "aggregate", scope });
-    checkRateLimitUse(this.bag, ag, el);
-    checkTenantRateLimit(this.bag, sec, ag, scope, el);
-    if (ag.authorize.allowIf !== undefined) {
-      const env = makeEnv(this.ctx, { self: { name: ag.name, fields: types }, principal: principalEnv(sec) });
-      this.expr(ag.authorize.allowIf, [...ag.authorize.path, "allow_if"], env, T.Boolean, el);
-    }
-  }
-
-  /**
-   * `authorize` / `rate_limit` of a use case. Deny by default: with security declared every use case states who may
-   * run it. `allow_if` may read the inputs and the variables of the leading load steps (the only steps that run before
-   * it), so no generated path changes anything before authorization.
-   */
-  checkUseCaseAccess(uc: UseCaseIR, inputTypes: Map<string, Type>, el: string): void {
-    const sec = this.security;
-    if (!sec) return;
-    const a = uc.authorize;
-    if (!a) {
-      this.bag.error("missing-authorize", `Use case ${uc.name} declares no authorize; with security declared it is denied until you decide who may run it`, [...uc.path, "name"], {
-        element: el,
-        hint: "Add authorize: public, internal (policies and jobs only), authenticated, or { roles: [...], allow_if: <rule> }",
-      });
-      return;
-    }
-    const scope = useCaseScope(sec, this.ctx, uc);
-    const touched = touchedAggregates(uc);
-    const isShared = (n: string) => {
-      const ag = this.ctx.aggregates.find((x) => x.name === n);
-      return !!ag && !isTenantScoped(sec, ag);
-    };
-    const sharedSaves = [...touched.saved].filter(isShared);
-    checkRoles(this.bag, sec, a, el, { kind: "use case", scope, writesGlobal: sharedSaves.length > 0 });
-    checkRateLimitUse(this.bag, uc, el);
-    checkTenantRateLimit(this.bag, sec, uc, scope, el);
-    if (sec.tenancy) {
-      const touchesTenant = [...touched.all].some((n) => this.ctx.aggregates.some((x) => x.name === n) && !isShared(n));
-      if (a.crossTenant && !touchesTenant) {
-        this.bag.error("invalid-authorize", `Use case ${uc.name} touches no tenant-scoped aggregate, so there is no tenant to act in across tenants`, [...a.path, "cross_tenant"], { element: el, hint: "Remove cross_tenant" });
-      }
-      if ((scope === "tenant" || scope === "cross_tenant") && sharedSaves.length) {
-        this.bag.error("tenant-writes-global", `Use case ${uc.name} runs in a tenant but saves shared (tenancy: global) data: ${sharedSaves.join(", ")}`, [...uc.path, "name"], {
-          element: el,
-          hint: "Change shared data in a separate use case limited to platform roles (or internal)",
-        });
-      }
-    }
-    if (a.allowIf === undefined) return;
-    const leading = leadingLoads(uc.steps);
-    const locals = new Map(inputTypes);
-    for (const l of leading) {
-      if (this.ctx.aggregates.some((x) => x.name === l.aggregate)) locals.set(l.as, { k: "aggregate", name: l.aggregate });
-    }
-    const path = [...a.path, "allow_if"];
-    // A variable bound later (after a non-load step, by create / let, or inside a branch) is not available yet.
-    const later = new Set<string>();
-    const collect = (steps: StepIR[]) => {
-      for (const s of steps) {
-        if ((s.kind === "load" || s.kind === "create") && !locals.has(s.as)) later.add(s.as);
-        if (s.kind === "let" && !locals.has(s.name)) later.add(s.name);
-        if (s.kind === "if") {
-          collect(s.then);
-          collect(s.else);
-        }
-      }
-    };
-    collect(uc.steps);
-    let ast: Expr | undefined;
-    try {
-      ast = parseExpr(a.allowIf);
-    } catch {
-      ast = undefined;
-    }
-    const used = ast ? [...namesOf(ast)].filter((n) => later.has(n)) : [];
-    if (used.length) {
-      this.bag.error("authorize-too-late", `allow_if uses ${used.map((n) => `"${n}"`).join(", ")}, which a later step binds; authorization runs before every step that is not a leading load`, path, {
-        element: el,
-        hint: "Move the load steps it needs to the start of steps, or check the condition with an if + fail step instead",
-      });
-      return;
-    }
-    this.expr(a.allowIf, path, makeEnv(this.ctx, { locals, allowReceiverGuards: true, principal: principalEnv(sec) }), T.Boolean, el);
-  }
-
-  /**
-   * Multi-tenancy of an aggregate (docs/09 §22): `tenancy:` needs security.tenancy; tenant_id is the implicit tenant
-   * field; shared (global) data cannot point at one tenant's data.
-   */
-  checkAggregateTenancy(ag: AggregateIR, el: string): void {
-    const sec = this.security;
-    if (ag.tenancy !== undefined && !sec?.tenancy) {
-      this.bag.error("tenancy-not-declared", "tenancy needs security.tenancy", [...ag.path, "tenancy"], { element: el, hint: "Declare security.tenancy (claim, type) first" });
-    }
-    if (!sec?.tenancy) return;
-    for (const en of [ag, ...ag.entities]) {
-      for (const f of en.fields) {
-        if (f.name === TENANT_FIELD) {
-          this.bag.error("reserved-name", `"${TENANT_FIELD}" is the implicit tenant field once tenancy is declared`, [...f.path, "name"], {
-            element: el,
-            hint: "Tenant-scoped aggregates get tenant_id automatically (set from the caller's tenant); remove or rename the field",
-          });
-        }
-      }
-    }
-    for (const m of [...ag.factories, ...ag.operations]) {
-      for (const prm of m.parameters) {
-        if (prm.name === TENANT_FIELD) this.bag.error("reserved-name", `"${TENANT_FIELD}" is set from the caller's tenant, never passed in`, [...prm.path, "name"], { element: el });
-      }
-      for (const e of m.emits) {
-        for (const f of e.fields) {
-          if (f.name === TENANT_FIELD) this.bag.error("reserved-name", `"${TENANT_FIELD}" is added to the events of tenant-scoped aggregates automatically`, f.path, { element: el });
-        }
-      }
-    }
-    if (isTenantScoped(sec, ag)) return;
-    // Shared data must not reference one tenant's data: every tenant would see the reference.
-    for (const en of [ag, ...ag.entities]) {
-      for (const f of en.fields) {
-        const refs: string[] = [];
-        const collect = (x: Type | undefined) => {
-          if (!x) return;
-          if (x.k === "ref") refs.push(x.target);
-          else if (x.k === "optional") collect(x.inner);
-          else if (x.k === "list") collect(x.item);
-        };
-        collect(this.fieldTypes.get(en.name)?.get(f.name));
-        for (const target of refs) {
-          const other = this.ctx.aggregates.find((a) => a.name === target);
-          if (other && isTenantScoped(sec, other)) {
-            this.bag.error("global-references-tenant", `Shared aggregate ${ag.name} (tenancy: global) references tenant-scoped ${target}`, [...f.path, "type"], {
-              element: el,
-              hint: `Make ${ag.name} tenant-scoped, or reference it from the tenant side (a field of ${target} of type Ref[${ag.name}])`,
-            });
-          }
-        }
-      }
-    }
-  }
-
-  /** `given.principal` of a use case scenario: declared roles, an id and claims of the declared types. */
-  checkScenarioPrincipal(uc: UseCaseIR, sc: UseCaseScenarioIR, el: string): void {
-    const sec = this.security;
-    if (!sec) return;
-    const p = sc.given.principal;
-    const needs = requiresPrincipal(uc);
-    if (sc.then.raises === "Unauthenticated" && !p?.anonymous) {
-      this.bag.error("invalid-scenario", "Only an anonymous caller (given.principal: null) is Unauthenticated", [...sc.then.path, "raises"], { element: el });
-    }
-    if (!p) return;
-    if (!needs) {
-      this.bag.warning("unused-principal", `Use case ${uc.name} is ${uc.authorize?.kind ?? "not authorized"}: it runs without a principal, so given.principal is ignored`, p.path, { element: el });
-      return;
-    }
-    if (p.anonymous) {
-      if (sc.then.raises !== "Unauthenticated") {
-        this.bag.error("invalid-scenario", `${uc.name} needs an authenticated principal; an anonymous caller raises Unauthenticated`, [...sc.then.path], { element: el, hint: "Expect raises: Unauthenticated" });
-      }
-      return;
-    }
-    this.checkGivenPrincipal(p, el);
-  }
-
-  /** A given principal: an id of the declared type, declared roles, declared claims of their types. */
-  checkGivenPrincipal(p: ScenarioPrincipalIR, el: string): void {
-    const sec = this.security;
-    if (!sec) return;
-    if (p.id !== undefined) this.checkValue(p.id, sec.principal.idType === "UUID" ? T.UUID : T.String, [...p.path, "id"], el);
-    if (!sec.tenancy && (p.tenant !== undefined || p.platformRoles !== undefined)) {
-      this.bag.error("tenancy-not-declared", "given.principal.tenant and platform_roles need security.tenancy", p.path, { element: el });
-    }
-    if (sec.tenancy && p.tenant !== undefined && p.tenant !== null) this.checkValue(p.tenant, sec.tenancy.type === "UUID" ? T.UUID : T.String, [...p.path, "tenant"], el);
-    const platformNames = sec.platformRoles.map((d) => d.name);
-    (p.platformRoles ?? []).forEach((r, i) => {
-      if (platformNames.includes(r)) return;
-      const s = closest(r, platformNames);
-      this.bag.error("unknown-role", `Unknown platform role "${r}"`, [...p.path, "platform_roles", i], { element: el, hint: s ? `Did you mean "${s}"?` : `Declared platform roles: ${platformNames.join(", ") || "none"}` });
-    });
-    p.roles.forEach((r, i) => {
-      if (!sec.roles.includes(r)) {
-        const s = closest(r, sec.roles);
-        this.bag.error("unknown-role", `Unknown role "${r}"`, [...p.path, "roles", i], { element: el, hint: s ? `Did you mean "${s}"?` : `Declared roles: ${sec.roles.join(", ")}` });
-      }
-    });
-    for (const [k, v] of Object.entries(p.claims)) {
-      const c = sec.principal.claims.find((x) => x.name === k);
-      const t = c ? claimType(c.type) : undefined;
-      if (!c) {
-        const s = closest(k, sec.principal.claims.map((x) => x.name));
-        this.bag.error("unknown-field", `The principal has no claim "${k}"`, [...p.path, "claims", k], { element: el, hint: s ? `Did you mean "${s}"?` : "Declare it under security.principal.claims" });
-      } else if (t) this.checkValue(v, c.required ? t : { k: "optional", inner: t }, [...p.path, "claims", k], el);
-    }
-  }
-
   // -- extension points -----------------------------------------------------
 
   checkExtensionPoints(): void {
@@ -1553,7 +1369,7 @@ class ContextValidator {
       if (this.security && x.name === "has_role") {
         this.bag.error("reserved-name", '"has_role" is the built-in role check of authorization rules', [...x.path, "name"], { element: el });
       }
-      if ((this.security?.roleDefs || this.security?.tenancy) && x.name === "has_permission") {
+      if ((this.security?.rolesForm === "map" || this.security?.tenancy) && x.name === "has_permission") {
         this.bag.error("reserved-name", '"has_permission" is the built-in permission check of authorization rules', [...x.path, "name"], { element: el });
       }
       this.params(x.parameters, el);
@@ -1561,646 +1377,45 @@ class ContextValidator {
       if (rt && (rt.k === "aggregate" || rt.k === "entity")) {
         this.bag.error("invalid-type", "Extension points must return values, not aggregates or entities", [...x.path, "returns"], { element: el });
       }
-      if (rt && x.testDefault !== undefined) this.checkValue(x.testDefault, rt, [...x.path, "test_default"], el);
+      if (rt && x.testDefault !== undefined) checkValue(this, x.testDefault, rt, [...x.path, "test_default"], el);
     }
+  }
+
+  /** Wire numbers: in protobuf's range, and one field per number (numbers below `first` belong to implicit fields). */
+  checkFieldNumbers(ownerName: string, fields: FieldIR[], first: number, element: string): void {
+    const taken = new Map<number, string>();
+    fieldNumbers(fields, first).forEach((n, i) => {
+      const f = fields[i]!;
+      const path = f.number === undefined ? [...f.path, "name"] : [...f.path, "number"];
+      if (f.number !== undefined && (n < first || n > MAX_FIELD_NUMBER || (n >= RESERVED_FIELD_NUMBERS.from && n <= RESERVED_FIELD_NUMBERS.to))) {
+        const range = `${first} to ${MAX_FIELD_NUMBER}, except ${RESERVED_FIELD_NUMBERS.from} to ${RESERVED_FIELD_NUMBERS.to}`;
+        this.bag.error("invalid-value", `Field number ${n} of ${ownerName}.${f.name} is not in ${range}`, path, { element });
+        return;
+      }
+      const other = taken.get(n);
+      if (other !== undefined) {
+        this.bag.error("duplicate-field-number", `${ownerName}.${f.name} and ${other} are both field ${n}`, path, {
+          element,
+          hint: f.number === undefined ? `A field without number is numbered by its position (${n}); give it a number of its own` : "Give each field its own number",
+        });
+      } else taken.set(n, f.name);
+    });
   }
 
   // -- use cases ------------------------------------------------------------
 
-  checkUseCase(uc: UseCaseIR): void {
-    const el = this.el(uc.name);
-    this.checkSnake(uc.name, "Use case name", [...uc.path, "name"], el);
-    const inputTypes = this.checkFields(uc.command, uc.input, { element: el });
-    for (const name of this.brokenFields.get(uc.command) ?? []) this.markBroken(this.brokenNames, el, name);
-    if (uc.idempotencyKey) {
-      const kt = inputTypes.get(uc.idempotencyKey);
-      if (!kt && !this.brokenFields.get(uc.command)?.has(uc.idempotencyKey)) {
-        this.bag.error("unknown-field", `idempotency_key "${uc.idempotencyKey}" is not an input field`, [...uc.path, "idempotency_key"], { element: el });
-      } else if (kt && !(kt.k === "ref" || (kt.k === "primitive" && ["String", "UUID", "Integer"].includes(kt.name)))) {
-        // The generated use case stores results under str(<key>); only scalar keys have a stable text form.
-        this.bag.error("invalid-idempotency-key", `idempotency_key "${uc.idempotencyKey}" must be a required String, UUID, Integer or Ref input, got ${typeToString(kt)}`, [...uc.path, "idempotency_key"], {
-          element: el,
-          hint: "Add a request id input (e.g. request_id: UUID) that the caller repeats when it retries",
-        });
-      }
-    }
-    if (uc.retry && !uc.idempotencyKey) {
-      // retry: true declares that callers re-send the same command; without a key every retry would run again.
-      this.bag.error("missing-idempotency-key", `Use case ${uc.name} may be retried but declares no idempotency_key`, [...uc.path, "retry"], {
-        element: el,
-        hint: "Add an input the caller repeats on retry (e.g. request_id: UUID) and name it in idempotency_key",
-      });
-    }
-    if (this.security) {
-      for (const f of uc.input) {
-        if (f.name === "principal") {
-          this.bag.error("reserved-name", '"principal" is the caller of the use case once security is declared', [...f.path, "name"], { element: el, hint: "Rename the input (e.g. principal_id)" });
-        }
-        if (f.name === TENANT_FIELD && this.security.tenancy) {
-          this.bag.error("reserved-name", `"${TENANT_FIELD}" is never an input: the tenant comes from the caller's token (a cross_tenant use case gets it as the target tenant)`, [...f.path, "name"], { element: el });
-        }
-      }
-    }
-    if (uc.steps.length === 0) this.bag.warning("empty-use-case", `Use case ${uc.name} has no steps`, [...uc.path, "steps"], { element: el });
-
-    const info: UseCaseInfo = { usesClock: false, usesIds: false, repositories: [], extensions: [], publishes: [], idsCount: 0 };
-    const returnTypes: { type: Type; path: Path }[] = [];
-    const state: StepState = {
-      locals: new Map(inputTypes),
-      aggregates: new Map(),
-      produced: new Set(),
-      dirty: new Map(),
-      saved: new Set(),
-      terminated: false,
-      declared: new Set(),
-    };
-    this.checkSteps(uc, uc.steps, state, info, returnTypes, el);
-    if (!state.terminated) {
-      for (const [v, p] of state.dirty) {
-        if (!state.saved.has(v)) {
-          this.bag.warning("unsaved-change", `"${v}" is changed but never saved`, p, { element: el, hint: `Add "- save: ${v}" after the change` });
-        }
-      }
-    }
-    if (returnTypes.length) {
-      const first = returnTypes[0]!;
-      // Integer and Decimal returns unify to Decimal (the Integer is converted).
-      const numeric = returnTypes.every((r) => r.type.k === "primitive" && (r.type.name === "Integer" || r.type.name === "Decimal"));
-      let returnType = first.type;
-      if (numeric && returnTypes.some((r) => sameType(r.type, T.Decimal))) returnType = T.Decimal;
-      for (const r of returnTypes.slice(1)) {
-        if (!numeric && !sameType(r.type, first.type)) {
-          this.bag.error("inconsistent-return", `Returns ${typeToString(r.type)} here but ${typeToString(first.type)} elsewhere`, r.path, { element: el });
-        }
-      }
-      if (!this.allPathsTerminate(uc.steps)) {
-        this.bag.error("missing-return", `Some paths through ${uc.name} end without "return" or "fail"`, [...uc.path, "steps"], {
-          element: el,
-          hint: "Add a return to every branch",
-        });
-      }
-      info.returnType = returnType;
-    }
-    // Count aggregate instances (variables), not types: changing two orders is two consistency boundaries too.
-    const touched = [...(state.aggregatesTouched ?? new Map<string, string>())];
-    if (uc.transaction === "required" && touched.length > 1) {
-      const list = touched.map(([v, ag]) => `${v}: ${ag}`).join(", ");
-      this.bag.warning("multi-aggregate-transaction", `Use case ${uc.name} changes several aggregates (${list}) in one transaction`, [...uc.path, "steps"], {
-        element: el,
-        hint: "Aggregates are consistency boundaries; prefer one aggregate per transaction and domain events for the rest",
-      });
-    }
-    this.checkUseCaseAccess(uc, inputTypes, el);
-    info.repositories = uniqSorted(info.repositories);
-    info.extensions = uniqSorted(info.extensions);
-    info.publishes = uniqSorted(info.publishes);
-    this.useCases.set(uc.name, info);
-  }
-
-  allPathsTerminate(steps: StepIR[]): boolean {
-    for (const s of steps) {
-      if (s.kind === "return" || s.kind === "fail") return true;
-      if (s.kind === "if" && this.allPathsTerminate(s.then) && this.allPathsTerminate(s.else)) return true;
-    }
-    return false;
-  }
-
-  stepEnv(state: StepState): ExprEnv {
-    return makeEnv(this.ctx, { locals: state.locals, allowPorts: true, allowReceiverGuards: true, allowExtensions: true });
-  }
-
-  noteUsage(e: TExpr | undefined, info: UseCaseInfo): void {
-    if (!e) return;
-    walk(e, (n) => {
-      if (n.t === "port" && n.port === "clock") info.usesClock = true;
-      if (n.t === "port" && n.port === "ids") {
-        info.usesIds = true;
-        info.idsCount++;
-      }
-      if (n.t === "extension") info.extensions.push(n.name);
-    });
-  }
-
-  checkSteps(uc: UseCaseIR, steps: StepIR[], state: StepState, info: UseCaseInfo, returns: { type: Type; path: Path }[], el: string): void {
-    for (const step of steps) {
-      if (state.terminated) {
-        this.bag.error("unreachable-step", "This step can never run because a previous step returns or fails", step.path, { element: el });
-        return;
-      }
-      switch (step.kind) {
-        case "load": {
-          const ag = this.ctx.aggregates.find((a) => a.name === step.aggregate);
-          if (!ag) {
-            this.unknownAggregate(step.aggregate, [...step.path, "aggregate"], el);
-            break;
-          }
-          info.repositories.push(ag.name);
-          const idType = this.fieldTypes.get(ag.name)?.get(ag.identity);
-          this.expr(step.by, [...step.path, "by"], this.stepEnv(state), idType, el);
-          if (step.notFound) this.checkErrorRef(step.notFound, [...step.path, "not_found"], el);
-          else {
-            this.bag.info("default-not-found", `No not_found error declared; the generic AggregateNotFound is raised`, step.path, { element: el });
-          }
-          this.bind(step.as, ag.name, [...step.path, "as"], state, el);
-          break;
-        }
-        case "create": {
-          const ag = this.ctx.aggregates.find((a) => a.name === step.aggregate);
-          if (!ag) {
-            this.unknownAggregate(step.aggregate, [...step.path, "aggregate"], el);
-            break;
-          }
-          info.repositories.push(ag.name);
-          const f = ag.factories.find((x) => x.name === step.factory);
-          if (!f) {
-            this.bag.error("unknown-member", `${ag.name} has no factory "${step.factory}"`, [...step.path, "factory"], {
-              element: el,
-              hint: ag.factories.length ? `Factories: ${ag.factories.map((x) => x.name).join(", ")}` : `Declare it under ${ag.name}.factories`,
-            });
-            break;
-          }
-          this.checkArgs(ag, f.name, f.parameters, step.args, [...step.path, "args"], state, info, el);
-          for (const em of f.emits) state.produced.add(em.name);
-          this.bind(step.as, ag.name, [...step.path, "as"], state, el);
-          state.dirty.set(step.as, step.path);
-          (state.aggregatesTouched ??= new Map()).set(step.as, ag.name);
-          break;
-        }
-        case "invoke": {
-          const agName = state.aggregates.get(step.target);
-          if (!agName) {
-            this.bag.error("unknown-variable", `"${step.target}" is not a loaded or created aggregate`, [...step.path, "target"], {
-              element: el,
-              hint: "Load it first with a load step",
-            });
-            break;
-          }
-          const ag = this.ctx.aggregates.find((a) => a.name === agName)!;
-          const op = ag.operations.find((o) => o.name === step.operation);
-          if (!op) {
-            const s = closest(step.operation, ag.operations.map((o) => o.name));
-            this.bag.error("unknown-member", `${ag.name} has no operation "${step.operation}"`, [...step.path, "operation"], {
-              element: el,
-              hint: s ? `Did you mean "${s}"?` : undefined,
-            });
-            break;
-          }
-          this.checkArgs(ag, op.name, op.parameters, step.args, [...step.path, "args"], state, info, el);
-          for (const em of op.emits) state.produced.add(em.name);
-          if (Object.keys(op.changes).length) state.dirty.set(step.target, step.path);
-          (state.aggregatesTouched ??= new Map()).set(step.target, ag.name);
-          break;
-        }
-        case "save": {
-          if (!state.aggregates.has(step.target)) {
-            this.bag.error("unknown-variable", `"${step.target}" is not a loaded or created aggregate`, step.path, { element: el });
-            break;
-          }
-          if (!state.dirty.has(step.target)) {
-            this.bag.info("save-unchanged", `"${step.target}" is saved without being changed`, step.path, { element: el });
-          }
-          state.saved.add(step.target);
-          break;
-        }
-        case "publish": {
-          if (!this.events.has(step.event)) {
-            const s = closest(step.event, [...this.events.keys()]);
-            this.bag.error("unknown-event", `Event ${step.event} is not emitted by any operation or factory`, step.path, {
-              element: el,
-              hint: s ? `Did you mean "${s}"?` : "Declare it in an operation's emits",
-            });
-            break;
-          }
-          if (!state.produced.has(step.event)) {
-            this.bag.error("event-not-produced", `Event ${step.event} is published but no earlier step in this path emits it`, step.path, {
-              element: el,
-              hint: "Invoke the operation or factory that emits it before publishing",
-            });
-          }
-          if (step.afterCommit && uc.transaction === "none") {
-            this.bag.error("publish-after-commit-without-transaction", "publish_after_commit requires transaction: required", step.path, { element: el });
-          }
-          info.publishes.push(step.event);
-          break;
-        }
-        case "if": {
-          const e = this.expr(step.condition, [...step.path, "condition"], this.stepEnv(state), T.Boolean, el);
-          this.noteUsage(e, info);
-          const a = cloneState(state);
-          const b = cloneState(state);
-          this.checkSteps(uc, step.then, a, info, returns, el);
-          this.checkSteps(uc, step.else, b, info, returns, el);
-          if (step.then.length === 0) this.bag.warning("empty-branch", "The then-branch is empty", [...step.path, "then"], { element: el });
-          mergeState(state, a, b);
-          break;
-        }
-        case "let": {
-          const vpath = [...step.path, "value"];
-          const e = this.expr(step.value, vpath, this.stepEnv(state), undefined, el);
-          this.noteUsage(e, info);
-          const ok = this.declareVariable(step.name, [...step.path, "name"], state, el);
-          if (!e || !ok) break;
-          if (e.type.k === "aggregate") {
-            this.bag.error("invalid-let", `"${step.name}" would name the aggregate ${e.type.name}; aggregates are named by the "as" of a load or create step`, vpath, { element: el });
-            break;
-          }
-          if (e.type.k === "null") {
-            this.bag.error("invalid-let", `The type of "${step.name}" cannot be inferred from null`, vpath, { element: el });
-            break;
-          }
-          state.locals.set(step.name, e.type);
-          break;
-        }
-        case "fail": {
-          this.checkErrorRef(step.error, step.path, el);
-          state.terminated = true;
-          break;
-        }
-        case "return": {
-          const e = this.expr(step.value, step.path, this.stepEnv(state), undefined, el);
-          this.noteUsage(e, info);
-          if (e) {
-            if (e.type.k === "aggregate" || e.type.k === "entity") {
-              this.bag.error("invalid-return", "Use cases must not return aggregates or entities; return an identity or value", step.path, { element: el });
-            } else if (hasDuration(e.type)) {
-              this.bag.error("invalid-return", "Use cases cannot return a Duration", step.path, { element: el, hint: "Return a DateTime (e.g. the deadline) or another declarable value" });
-            } else {
-              returns.push({ type: e.type, path: step.path });
-            }
-          }
-          for (const [v, p] of state.dirty) {
-            if (!state.saved.has(v)) this.bag.warning("unsaved-change", `"${v}" is changed but not saved before return`, p, { element: el });
-          }
-          state.terminated = true;
-          break;
-        }
-      }
-    }
-  }
-
-  checkArgs(
-    ag: AggregateIR,
-    member: string,
-    params: ParameterIR[],
-    args: Record<string, string>,
-    path: Path,
-    state: StepState,
-    info: UseCaseInfo,
-    el: string,
-  ): void {
-    for (const k of Object.keys(args)) {
-      if (!params.some((p) => p.name === k)) {
-        this.bag.error("unknown-argument", `${ag.name}.${member} has no parameter "${k}"`, [...path, k], { element: el });
-      }
-    }
-    for (const p of params) {
-      const src = args[p.name];
-      if (src === undefined) {
-        if (p.required) this.bag.error("missing-argument", `Missing argument "${p.name}" for ${ag.name}.${member}`, path, { element: el });
-        continue;
-      }
-      const r = resolveType(p.type, { context: this.ctx, aggregate: ag.name });
-      if (!r.ok) continue;
-      const t: Type = p.required ? r.type : { k: "optional", inner: r.type };
-      const e = this.expr(src, [...path, p.name], this.stepEnv(state), t, el);
-      this.noteUsage(e, info);
-    }
-  }
-
-  bind(name: string, aggregate: string, path: Path, state: StepState, el: string): void {
-    if (!this.declareVariable(name, path, state, el)) return;
-    state.locals.set(name, { k: "aggregate", name: aggregate });
-    state.aggregates.set(name, aggregate);
-  }
-
-  /**
-   * Checks a new use case variable (`as` or `let`). Names are unique in the whole use case, even across
-   * if-branches, because each becomes one typed Python local. Returns false for a duplicate.
-   */
-  declareVariable(name: string, path: Path, state: StepState, el: string): boolean {
-    this.checkSnake(name, "Variable name", path, el);
-    if (state.locals.has(name) || state.declared.has(name)) {
-      this.bag.error("duplicate-name", `"${name}" is already defined in this use case`, path, {
-        element: el,
-        hint: state.locals.has(name) ? undefined : "Variables of different if-branches also need different names",
-      });
-      return false;
-    }
-    state.declared.add(name);
-    if (name === "clock" || name === "ids") this.bag.error("reserved-name", `"${name}" is reserved for ports`, path, { element: el });
-    else if (name === "principal" && this.security) this.bag.error("reserved-name", '"principal" is the caller of the use case once security is declared', path, { element: el });
-    else if (USE_CASE_RESERVED.has(name)) this.bag.error("reserved-name", `"${name}" is reserved by the generated use case code`, path, { element: el });
-    else this.checkLocalName(name, "Variable name", path, el);
-    return true;
-  }
-
-  unknownAggregate(name: string, path: Path, el: string): void {
-    const s = closest(name, this.ctx.aggregates.map((a) => a.name));
-    this.bag.error("unknown-aggregate", `Unknown aggregate "${name}"`, path, { element: el, hint: s ? `Did you mean "${s}"?` : undefined });
-  }
-
   // -- scenarios ------------------------------------------------------------
 
-  /** Checks a literal scenario value against a type. */
-  checkValue(value: unknown, t: Type, path: Path, el: string, aggregate?: string): void {
-    const bad = (msg: string, hint?: string) => this.bag.error("invalid-scenario-value", msg, path, { element: el, hint });
-    if (t.k === "optional") {
-      if (value === null) return;
-      return this.checkValue(value, t.inner, path, el, aggregate);
-    }
-    if (value === null || value === undefined) return bad(`Expected ${typeToString(t)}, got null`);
-    switch (t.k) {
-      case "primitive":
-        switch (t.name) {
-          case "String":
-            if (typeof value !== "string") bad(`Expected a string, got ${JSON.stringify(value)}`);
-            return;
-          case "Integer":
-            if (typeof value !== "number" || !Number.isInteger(value)) bad(`Expected an integer, got ${JSON.stringify(value)}`);
-            return;
-          case "Decimal":
-            if (!(typeof value === "number" || (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value)))) bad(`Expected a decimal, got ${JSON.stringify(value)}`);
-            return;
-          case "Boolean":
-            if (typeof value !== "boolean") bad(`Expected true or false, got ${JSON.stringify(value)}`);
-            return;
-          case "UUID":
-            if (typeof value !== "string" || !UUID_RE.test(value)) bad(`Expected a UUID string, got ${JSON.stringify(value)}`);
-            return;
-          case "DateTime":
-            if (typeof value !== "string" || !DATETIME_RE.test(value)) {
-              bad(`Expected an ISO-8601 date-time with UTC offset, got ${JSON.stringify(value)}`, 'e.g. "2026-01-01T10:00:00+00:00". A UTC offset is required so comparisons are unambiguous');
-            }
-            return;
-          case "Date":
-            if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) bad(`Expected a date (YYYY-MM-DD), got ${JSON.stringify(value)}`);
-            return;
-        }
-        return;
-      case "ref":
-        if (typeof value !== "string" || !UUID_RE.test(value)) bad(`Expected a UUID string for Ref[${t.target}]`);
-        return;
-      case "enum": {
-        const en = this.ctx.enums.find((e) => e.name === t.name)!;
-        if (typeof value !== "string" || !en.values.includes(value)) bad(`Expected one of ${en.values.join(", ")} (${t.name}), got ${JSON.stringify(value)}`);
-        return;
-      }
-      case "list":
-        if (!Array.isArray(value)) return bad(`Expected a list, got ${JSON.stringify(value)}`);
-        value.forEach((v, i) => this.checkValue(v, t.item, [...path, i], el, aggregate));
-        return;
-      case "vo":
-      case "entity": {
-        if (typeof value !== "object" || Array.isArray(value)) return bad(`Expected a mapping for ${t.name}`);
-        const fields = this.fieldTypes.get(t.name) ?? new Map<string, Type>();
-        this.checkRecord(value as Record<string, unknown>, fields, path, el, `${t.name}`, true);
-        return;
-      }
-      default:
-        bad(`Values of type ${typeToString(t)} cannot be written in scenarios`);
-    }
-  }
-
-  checkRecord(rec: Record<string, unknown>, fields: Map<string, Type>, path: Path, el: string, owner: string, complete: boolean): void {
-    for (const [k, v] of Object.entries(rec)) {
-      const t = fields.get(k);
-      if (!t) {
-        if (this.isBroken(owner, k)) continue;
-        const s = closest(k, [...fields.keys()]);
-        this.bag.error("unknown-field", `${owner} has no field "${k}"`, [...path, k], { element: el, hint: s ? `Did you mean "${s}"?` : undefined });
-        continue;
-      }
-      this.checkValue(v, t, [...path, k], el);
-    }
-    if (complete) {
-      for (const [k, t] of fields) {
-        if (t.k !== "optional" && !(k in rec)) {
-          this.bag.error("incomplete-scenario", `Missing value for required field ${owner}.${k}`, path, {
-            element: el,
-            hint: "Scenarios must state every required value so the expected result is unambiguous",
-          });
-        }
-      }
-    }
-  }
-
-  checkThenCommon(then: ScenarioThenIR, el: string, securityErrors = false): void {
-    const builtin = ["ConstraintViolation", "AggregateNotFound", ...(securityErrors ? ["NotAuthorized", "Unauthenticated"] : [])];
-    if (then.raises !== undefined && !builtin.includes(then.raises)) this.checkErrorRef(then.raises, [...then.path, "raises"], el);
-    const empty = then.raises === undefined && then.state === undefined && then.emits === undefined && !then.hasReturns;
-    if (empty) {
-      this.bag.error("ambiguous-scenario", "then states no expected result", then.path, {
-        element: el,
-        hint: "Specify at least one of raises, state, emits" + (then.hasReturns ? "" : ", returns"),
-      });
-    }
-    for (const e of then.emits ?? []) {
-      const ev = this.events.get(e.event);
-      if (!ev) {
-        this.bag.error("unknown-event", `Unknown event ${e.event}`, [...e.path], { element: el });
-        continue;
-      }
-      const fm = new Map(ev.fields.map((f) => [f.name, f.type]));
-      this.checkRecord(e.fields, fm, [...e.path, "fields"], el, ev.name, false);
-    }
-  }
-
-  checkAggregateScenario(ag: AggregateIR, sc: AggregateScenarioIR): void {
-    const el = this.el(ag.name, `scenario ${sc.name}`);
-    this.checkSnake(sc.name, "Scenario name", [...sc.path, "name"], el);
-    const fields = this.fieldTypes.get(ag.name) ?? new Map<string, Type>();
-    if (sc.given) this.checkRecord(sc.given.aggregate, fields, sc.given.path, el, ag.name, true);
-    const w = sc.when;
-    if (w.kind === "construct") {
-      if (sc.given) this.bag.error("invalid-scenario", "A construct scenario must not have a given aggregate", sc.given.path, { element: el });
-      this.checkRecord(w.fields, fields, w.path, el, ag.name, true);
-    } else {
-      const member =
-        w.kind === "operation" ? ag.operations.find((o) => o.name === w.operation) : ag.factories.find((f) => f.name === w.factory);
-      const mname = w.kind === "operation" ? w.operation : w.factory;
-      if (!member) {
-        this.bag.error("unknown-member", `${ag.name} has no ${w.kind} "${mname}"`, [...w.path, w.kind], { element: el });
-      } else {
-        if (w.kind === "operation" && !sc.given) {
-          this.bag.error("incomplete-scenario", "An operation scenario needs given.aggregate", sc.path, { element: el });
-        }
-        if (w.kind === "factory" && sc.given) this.bag.error("invalid-scenario", "A factory scenario must not have a given aggregate", sc.given.path, { element: el });
-        const pm = this.paramTypes(member.parameters, ag.name);
-        this.checkRecord(w.args, pm, [...w.path, "args"], el, `${ag.name}.${mname}`, true);
-      }
-    }
-    const then = sc.then;
-    this.checkThenCommon(then, el);
-    if (then.state !== undefined && !Array.isArray(then.state)) {
-      if (then.raises) this.bag.error("invalid-scenario", "A failing scenario has no resulting state; remove then.state", [...then.path, "state"], { element: el });
-      this.checkRecord(then.state, fields, [...then.path, "state"], el, ag.name, false);
-    }
-    if (then.emits && w.kind === "construct" && then.emits.length) {
-      this.bag.error("invalid-scenario", "Direct construction does not emit events; use a factory", [...then.path, "emits"], { element: el });
-    }
-  }
-
-  paramTypes(params: ParameterIR[], aggregate?: string): Map<string, Type> {
-    const m = new Map<string, Type>();
-    for (const p of params) {
-      const r = resolveType(p.type, { context: this.ctx, aggregate });
-      if (r.ok) m.set(p.name, p.required ? r.type : { k: "optional", inner: r.type });
-    }
-    return m;
-  }
-
-  checkUseCaseScenario(uc: UseCaseIR, sc: UseCaseScenarioIR): void {
-    const el = this.el(uc.name, `scenario ${sc.name}`);
-    this.checkSnake(sc.name, "Scenario name", [...sc.path, "name"], el);
-    const info = this.useCases.get(uc.name);
-    const g = sc.given;
-    if (g.clock !== undefined) this.checkValue(g.clock, T.DateTime, [...g.path, "clock"], el);
-    if (info?.usesClock && g.clock === undefined) {
-      this.bag.error("incomplete-scenario", `Use case ${uc.name} reads clock.now; given.clock is required`, g.path, { element: el });
-    }
-    g.ids.forEach((id, i) => this.checkValue(id, T.UUID, [...g.path, "ids", i], el));
-    if (info?.usesIds && g.ids.length === 0 && sc.then.raises === undefined) {
-      this.bag.error("incomplete-scenario", `Use case ${uc.name} generates ids; list them in given.ids`, g.path, { element: el });
-    }
-    for (const a of g.aggregates) {
-      const ag = this.ctx.aggregates.find((x) => x.name === a.type);
-      if (!ag) {
-        this.unknownAggregate(a.type, a.path, el);
-        continue;
-      }
-      this.checkRecord(a.fields, this.fieldTypes.get(ag.name) ?? new Map(), a.path, el, ag.name, true);
-    }
-    for (const [name, v] of Object.entries(g.extensions)) {
-      const x = this.ctx.extensionPoints.find((e) => e.name === name);
-      if (!x) {
-        this.bag.error("unknown-extension", `Unknown extension point "${name}"`, [...g.path, "extensions", name], { element: el });
-        continue;
-      }
-      const rt = resolveType(x.returns, { context: this.ctx });
-      if (rt.ok) this.checkValue(v, rt.type, [...g.path, "extensions", name], el);
-    }
-    for (const name of info?.extensions ?? []) {
-      const x = this.ctx.extensionPoints.find((e) => e.name === name);
-      if (x && x.testDefault === undefined && !(name in g.extensions)) {
-        this.bag.error("incomplete-scenario", `Use case ${uc.name} calls extension ${name}; stub it in given.extensions or declare test_default`, g.path, { element: el });
-      }
-    }
-    const inputFields = this.fieldTypes.get(uc.command) ?? new Map<string, Type>();
-    // A cross_tenant use case also takes the target tenant (the implicit tenant_id input).
-    const tenancy = this.security?.tenancy;
-    const withTenant = uc.authorize?.crossTenant && tenancy ? new Map([...inputFields, [TENANT_FIELD, tenancy.type === "UUID" ? T.UUID : T.String]]) : inputFields;
-    this.checkRecord(sc.when.input, withTenant, sc.when.path, el, uc.command, true);
-    const then = sc.then;
-    this.checkThenCommon(then, el, !!this.security && requiresPrincipal(uc));
-    this.checkScenarioPrincipal(uc, sc, el);
-    if (then.hasReturns) {
-      if (!info?.returnType) this.bag.error("invalid-scenario", `Use case ${uc.name} returns nothing`, [...then.path, "returns"], { element: el });
-      else if (then.raises) this.bag.error("invalid-scenario", "A failing scenario cannot also expect a return value", [...then.path, "returns"], { element: el });
-      else this.checkValue(then.returns, info.returnType, [...then.path, "returns"], el);
-    } else if (info?.returnType && then.raises === undefined) {
-      this.bag.warning("unchecked-return", `Scenario does not check the value returned by ${uc.name}`, then.path, { element: el });
-    }
-    for (const e of then.emits ?? []) {
-      if (info && this.events.has(e.event) && !info.publishes.includes(e.event)) {
-        this.bag.error("invalid-scenario", `Use case ${uc.name} never publishes ${e.event}`, e.path, {
-          element: el,
-          hint: info.publishes.length ? `It publishes: ${info.publishes.join(", ")}` : "Add a publish or publish_after_commit step",
-        });
-      }
-    }
-    if (Array.isArray(then.state)) {
-      for (const s of then.state) {
-        const ag = this.ctx.aggregates.find((x) => x.name === s.aggregate);
-        if (!ag) {
-          this.unknownAggregate(s.aggregate, [...s.path, "aggregate"], el);
-          continue;
-        }
-        const fields = this.fieldTypes.get(ag.name) ?? new Map<string, Type>();
-        const idType = fields.get(ag.identity);
-        if (idType) this.checkValue(s.id, idType, [...s.path, "id"], el);
-        this.checkRecord(s.fields, fields, [...s.path, "fields"], el, ag.name, false);
-      }
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-interface StepState {
-  locals: Map<string, Type>;
-  aggregates: Map<string, string>;
-  produced: Set<string>;
-  dirty: Map<string, Path>;
-  saved: Set<string>;
-  terminated: boolean;
-  /** Aggregate variables changed (created or invoked) so far → their aggregate type. */
-  aggregatesTouched?: Map<string, string>;
-  /** Every variable name declared so far in the use case (shared by all branches). */
-  declared: Set<string>;
-}
 
-/** Bare names an expression refers to (not member names, not named-argument keys). */
-function namesOf(e: Expr, out = new Set<string>()): Set<string> {
-  switch (e.t) {
-    case "name":
-      out.add(e.name);
-      break;
-    case "member":
-      namesOf(e.object, out);
-      break;
-    case "call":
-      namesOf(e.callee, out);
-      e.args.forEach((a) => namesOf(a, out));
-      e.named?.forEach((a) => namesOf(a.value, out));
-      break;
-    case "not":
-    case "neg":
-      namesOf(e.operand, out);
-      break;
-    case "list":
-      e.items.forEach((a) => namesOf(a, out));
-      break;
-    case "binary":
-      namesOf(e.left, out);
-      namesOf(e.right, out);
-      break;
-    case "lit":
-      break;
-  }
-  return out;
-}
 
-function cloneState(s: StepState): StepState {
-  return {
-    locals: new Map(s.locals),
-    aggregates: new Map(s.aggregates),
-    produced: new Set(s.produced),
-    dirty: new Map(s.dirty),
-    saved: new Set(s.saved),
-    terminated: s.terminated,
-    aggregatesTouched: new Map(s.aggregatesTouched ?? []),
-    declared: s.declared,
-  };
-}
 
-/** After an if-step: continue with what holds on all non-terminated branches. */
-function mergeState(target: StepState, a: StepState, b: StepState): void {
-  const live = [a, b].filter((s) => !s.terminated);
-  target.aggregatesTouched = new Map([...(a.aggregatesTouched ?? []), ...(b.aggregatesTouched ?? [])]);
-  if (live.length === 0) {
-    target.terminated = true;
-    return;
-  }
-  const [first, ...rest] = live as [StepState, ...StepState[]];
-  // Variables bound inside a branch are scoped to that branch.
-  for (const s of live) {
-    for (const [v, p] of s.dirty) if (target.locals.has(v)) target.dirty.set(v, p);
-  }
-  target.produced = new Set([...first.produced].filter((e) => rest.every((s) => s.produced.has(e))));
-  target.saved = new Set([...first.saved].filter((e) => rest.every((s) => s.saved.has(e))));
-}
+
 
 /**
  * A bare name in `src` that is both a field / parameter / input and a value of an enum (`status == authorized` while
@@ -2239,16 +1454,10 @@ function walk(e: TExpr, fn: (n: TExpr) => void): void {
 }
 
 export { walk as walkExpr };
+/** The context checks the passes (steps.ts, scenarios.ts, queries.ts) share. */
+export type { ContextValidator };
 
-function hasDuration(t: Type): boolean {
-  return unwrap(t).k === "duration";
-}
 
-function unwrap(t: Type): Type {
-  if (t.k === "optional") return unwrap(t.inner);
-  if (t.k === "list") return unwrap(t.item);
-  return t;
-}
 
 function findCycles(deps: Map<string, string[]>): string[][] {
   const cycles: string[][] = [];
@@ -2276,58 +1485,64 @@ function findCycles(deps: Map<string, string[]>): string[][] {
   return cycles;
 }
 
-function uniqSorted(xs: string[]): string[] {
-  return [...new Set(xs)].sort();
-}
 
-const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
 
-export function toSnake(s: string): string {
-  return s
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
-    .replace(/[^A-Za-z0-9]+/g, "_")
-    .toLowerCase()
-    .replace(/^_+|_+$/g, "");
-}
 
-export function pascal(s: string): string {
-  return s
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((w) => w[0]!.toUpperCase() + w.slice(1))
-    .join("");
-}
+
+export { pascal, toSnake };
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-export function analyzeModel(model: ModelIR, parsed?: Pick<ParseResult, "locate">): Analysis {
+/**
+ * Semantic validation of a parsed model. `keep` drops diagnostics after they are located (the multi-file format
+ * drops those of the parts a syntax error cut short); the state-machine check runs when no kept error remains.
+ */
+export function analyzeModel(model: ModelIR, parsed?: Pick<ParseResult, "locate">, keep: (d: Diagnostic) => boolean = () => true): Analysis {
   const v = new Validator(model);
   v.run();
-  const diagnostics = v.bag.items;
-  // State machines are read from the checked expressions, so only a model without errors gets them.
-  if (!v.bag.hasErrors) diagnostics.push(...stateMachineDiagnostics({ model, contexts: v.contexts, diagnostics: [] }));
-  if (parsed) {
-    for (const d of diagnostics) {
-      if (d.line === undefined) {
-        const loc = parsed.locate(d.path);
-        if (loc) Object.assign(d, loc);
-      }
+  const located = (ds: Diagnostic[]) => {
+    for (const d of ds) {
+      const loc = parsed && d.line === undefined ? parsed.locate(d.path) : undefined;
+      if (loc) Object.assign(d, loc);
     }
-  }
+    return ds.filter(keep);
+  };
+  const diagnostics = located(v.bag.items);
+  // State machines are read from the checked expressions, so only a model without errors gets them.
+  if (!hasErrors(diagnostics)) diagnostics.push(...located(stateMachineDiagnostics({ model, contexts: v.contexts, diagnostics: [] })));
   return { model, contexts: v.contexts, diagnostics: sortDiagnostics(diagnostics) };
 }
 
+/**
+ * Whether the reader's diagnostics leave a model too incomplete to analyse. An unknown key (a typo such as
+ * `descripton:`) is ignored by the reader, so the model is still complete and its semantic errors are worth showing.
+ * Other shape errors drop elements, and analysing the rest would cascade.
+ */
+export function blocksAnalysis(diagnostics: readonly Diagnostic[]): boolean {
+  return diagnostics.some((d) => d.severity === "error" && d.code !== "unknown-key");
+}
+
+/**
+ * The errors of `after` that `before` does not have, for refusing an edit that breaks the model. With `renamed`, an
+ * error that differs only by spelling the new names instead of the old ones is not new.
+ */
+export function addedErrors(before: readonly Diagnostic[], after: readonly Diagnostic[], renamed: readonly { from: string; to: string }[] = []): Diagnostic[] {
+  const key = (d: Diagnostic, renames: readonly { from: string; to: string }[] = []) =>
+    `${d.code}\u0000${renames.reduce((m, r) => m.replace(new RegExp(`\\b${r.to}\\b`, "g"), r.from), d.message)}`;
+  const had = new Set(before.filter((d) => d.severity === "error").map((d) => key(d)));
+  return after.filter((d) => d.severity === "error" && !had.has(key(d, renamed)));
+}
+
 /** Parse + semantic validation. Same function is used by the CLI and the Web server. */
-export function validateModelText(text: string): ValidateResult {
+export function validateModelText(text: string): ValidateResult & { locate: ParseResult["locate"] } {
   const parsed = parseModel(text);
-  if (!parsed.model || parsed.diagnostics.some((d) => d.severity === "error")) {
-    return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false };
+  const locate = parsed.locate;
+  if (!parsed.model || blocksAnalysis(parsed.diagnostics)) {
+    return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false, locate };
   }
   const analysis = analyzeModel(parsed.model, parsed);
   const diagnostics = sortDiagnostics([...parsed.diagnostics, ...analysis.diagnostics]);
-  return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error") };
+  return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error"), locate };
 }

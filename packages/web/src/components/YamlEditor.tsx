@@ -9,6 +9,8 @@ import type { Diagnostic } from "@ddd/core";
 import { useEffect, useRef } from "react";
 import { dddLanguage } from "../lib/languageExtension.ts";
 import { ghostText, type GhostOptions } from "../lib/ghostText.ts";
+import { askText } from "./Modal.tsx";
+import { textChange } from "../lib/textChange.ts";
 
 export interface GotoRequest {
   line: number;
@@ -55,7 +57,7 @@ export function YamlEditor({
   /** Copilot-style predictions (omit to disable, e.g. for viewers). */
   ghost?: Omit<GhostOptions, "enabled">;
   /** A type was renamed with F2 (the board's stickies follow when the model is saved). */
-  onRenamed?: (from: string, to: string) => void;
+  onRenamed?: (from: string, to: string, context: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
@@ -83,10 +85,10 @@ export function YamlEditor({
           dddLanguage({
             onRename: (next, change) => {
               const cur = view.current;
-              if (cur) cur.dispatch({ changes: { from: 0, to: cur.state.doc.length, insert: next } });
-              callbacks.current.onRenamed?.(change.from, change.to);
+              if (cur) cur.dispatch({ changes: textChange(cur.state.doc.toString(), next) });
+              callbacks.current.onRenamed?.(change.from, change.to, change.context);
             },
-            askName: (current) => window.prompt(`「${current}」の新しい名前（参照している箇所もまとめて変更します）`, current) ?? undefined,
+            askName: (current) => askText(`「${current}」の新しい名前（参照している箇所もまとめて変更します）`, current),
             onMessage: (m) => callbacks.current.onMessage?.(m),
           }),
           ghostText({
@@ -112,12 +114,11 @@ export function YamlEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // External text changes (form edits, reloads) replace the document without losing the undo history.
+  // External text changes (Inspector edits, reloads) replace only the changed range, so the cursor, folds and undo steps stay.
   useEffect(() => {
     const v = view.current;
-    if (v && v.state.doc.toString() !== value) {
-      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } });
-    }
+    const doc = v?.state.doc.toString();
+    if (v && doc !== undefined && doc !== value) v.dispatch({ changes: textChange(doc, value) });
   }, [value]);
 
   useEffect(() => {

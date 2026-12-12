@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 export type Role = "owner" | "editor" | "viewer";
 export const ROLE_RANK: Record<Role, number> = { viewer: 1, editor: 2, owner: 3 };
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `CREATE TABLE users (
      id TEXT PRIMARY KEY,
      username TEXT NOT NULL UNIQUE,
@@ -122,11 +122,40 @@ const MIGRATIONS: string[] = [
      answered_at TEXT NOT NULL,
      PRIMARY KEY (project_id, question_id)
    );`,
+  // Session tokens are stored as their SHA-256 (accounts.ts sessionKey); the plaintext ones issued before are dropped.
+  `DELETE FROM sessions;`,
+  // Whether a version generates code: 0 = no (it has errors), 1 = yes, NULL = not known yet. The preview picks its
+  // base with it instead of regenerating every earlier draft.
+  `ALTER TABLE model_versions ADD COLUMN generates INTEGER;`,
+  // Results derived from a stored version (artifacts.ts): whether it generates, and its proof report. Keyed by the
+  // version and findable by the SHA-256 of its text; `producer` names the generator or verifier that made the row.
+  // The `generates` column moves here; its values are recomputed (once per version) because they carry no producer.
+  `CREATE TABLE version_artifacts (
+     project_id TEXT NOT NULL,
+     version INTEGER NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('generates', 'proof')),
+     producer TEXT NOT NULL,
+     model_hash TEXT NOT NULL,
+     ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+     json TEXT,
+     created_at TEXT NOT NULL,
+     PRIMARY KEY (project_id, version, kind),
+     FOREIGN KEY (project_id, version) REFERENCES model_versions(project_id, version) ON DELETE CASCADE
+   );
+   CREATE INDEX version_artifacts_by_hash ON version_artifacts(kind, model_hash, producer);
+   ALTER TABLE model_versions DROP COLUMN generates;`,
+  // The domain diagram is the "domain" level of the architecture diagram (one layout store): its saved positions move
+  // there as the level's first version.
+  `INSERT INTO architecture_layouts (project_id, level, version, json, updated_by, updated_at)
+     SELECT project_id, 'domain', 1, json, NULL, updated_at FROM layouts WHERE json <> '{}';
+   DROP TABLE layouts;`,
 ];
 
 export function openDatabase(path = ":memory:"): Database {
   const db = new Database(path, { create: true, strict: true });
   db.exec("PRAGMA foreign_keys = ON;");
+  // `bun run admin` next to a running server: a writer waits for the other's transaction instead of failing.
+  db.exec("PRAGMA busy_timeout = 5000;");
   if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
   db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
   const done = new Set((db.query("SELECT version FROM schema_migrations").all() as { version: number }[]).map((r) => r.version));

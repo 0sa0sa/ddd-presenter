@@ -1,8 +1,9 @@
-import { phaseOf, STICKY_KINDS, WORKSHOP_PHASES, type Board, type BoardGhost, type FacilitatorMessage } from "@ddd/core";
+import { phaseOf, STICKY_KINDS, WORKSHOP_PHASES, type Board, type BoardGhost, type FacilitatorMessage } from "@ddd/board";
 import { useEffect, useRef, useState } from "react";
 import { api, describeError } from "../../api.ts";
 import { acceptGhosts, newId, onBoard } from "../../lib/boardOps.ts";
 import { facilitatorStorageKey, ghostsToAdd, historyFor, loadConversation, saveConversation } from "../../lib/facilitator.ts";
+import { askConfirm } from "../Modal.tsx";
 
 const storage = (): Storage | undefined => {
   try {
@@ -13,7 +14,7 @@ const storage = (): Storage | undefined => {
 };
 
 /**
- * The AI facilitator of the workshop (docs/11 §4): a chat that leads the group through the steps, asks about what
+ * The AI facilitator of the workshop (docs/reference/discovery-and-editing.md §4): a chat that leads the group through the steps, asks about what
  * the board is missing, and proposes stickies and the next step. Nothing changes on the board until someone adds
  * a sticky or moves to the next step.
  */
@@ -112,8 +113,8 @@ export function FacilitatorPanel({
     }
   };
 
-  const restart = () => {
-    if (messages.length && !window.confirm("会話を消して、最初から進行してもらいますか？（ボードの付箋は消えません）")) return;
+  const restart = async () => {
+    if (messages.length && !(await askConfirm("会話を消して、最初から進行してもらいますか？（ボードの付箋は消えません）"))) return;
     pending?.abort();
     update(key, () => []);
     setError(undefined);

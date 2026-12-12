@@ -4,68 +4,14 @@
  * the model declares for it (its guards' errors, the invariants it can break, ConstraintViolation); a crash or another
  * error fails. It is the generated code's counterpart of the proofs: a fuzz test whose specification is the model.
  */
-import { exprChildren, formatPath, type AggregateIR, type Constraints, type FactoryIR, type OperationIR, type TExpr, type Type } from "@ddd/core";
+import { aggregateLiterals, operationPlans, TRICKY_STRINGS, type AggregateIR, type Constraints, type Type } from "@ddd/core";
 
-import { paramTypes, type PyFile } from "./domain.ts";
+import type { PyFile } from "./domain.ts";
+import { paramTypes } from "../shared.ts";
 import { assemble, type Layout } from "./layout.ts";
 import { securityModule } from "./security.ts";
 import { Code, Imports, pascal, pyString } from "./support.ts";
 import { defaultTenantPy, tenantPy } from "./tests.ts";
-
-/** Integer and string literals of the aggregate's rules: values near them find the boundaries sooner. */
-export function aggregateLiterals(L: Pick<Layout, "ca">, ag: AggregateIR): { ints: number[]; strings: string[] } {
-  const prefix = formatPath(ag.path);
-  const ints = new Set<number>();
-  const strings = new Set<string>();
-  const walk = (e: TExpr) => {
-    if (e.t === "lit" && e.kind === "integer" && typeof e.value === "number") [e.value - 1, e.value, e.value + 1].forEach((n) => ints.add(n));
-    if (e.t === "lit" && e.kind === "string" && typeof e.value === "string" && e.value.length <= 40) strings.add(e.value);
-    exprChildren(e).forEach(walk);
-  };
-  for (const [path, e] of L.ca.exprs) if (path.startsWith(prefix)) walk(e);
-  for (const f of [...ag.fields, ...ag.entities.flatMap((x) => x.fields)]) {
-    for (const n of [f.constraints.min, f.constraints.max, f.constraints.min_length, f.constraints.max_length]) if (typeof n === "number" && Number.isInteger(n)) [n - 1, n, n + 1].forEach((x) => ints.add(x));
-  }
-  return { ints: [...ints].filter((n) => Math.abs(n) <= 1_000_000).sort((a, b) => a - b).slice(0, 40), strings: [...strings].sort().slice(0, 20) };
-}
-
-/** The domain errors a factory or operation may raise: its guards', the invariants it can break, constraints. */
-export function declaredErrors(L: Pick<Layout, "ca">, ag: AggregateIR, x: FactoryIR | OperationIR, kind: "factory" | "operation"): string[] {
-  const out = new Set<string>(["ConstraintViolation"]);
-  for (const r of x.require) {
-    const g = ag.stateGuards.find((s) => s.name === r.replace(/\(.*$/, ""));
-    if (g) out.add(g.error);
-  }
-  for (const inv of ag.invariants) if (kind === "operation" || inv.checkOn.includes("construct")) out.add(inv.error);
-  // Value objects and entities the change builds (their constraints and invariants run).
-  const built = new Set<string>();
-  const walk = (e: TExpr) => {
-    if (e.t === "construct") built.add(e.name);
-    if (e.t === "with") {
-      const t = e.target.type.k === "optional" ? e.target.type.inner : e.target.type;
-      if (t.k === "entity" || t.k === "vo") built.add(t.name);
-    }
-    exprChildren(e).forEach(walk);
-  };
-  const body = kind === "factory" ? (x as FactoryIR).fields : (x as OperationIR).changes;
-  for (const f of Object.keys(body)) {
-    const e = L.ca.exprs.get(formatPath([...x.path, kind === "factory" ? "fields" : "changes", f]));
-    if (e) walk(e);
-  }
-  // Values built for the events' payloads run their checks too (the proofs count them as well, docs/09 §29).
-  for (const em of x.emits) {
-    for (const fd of em.fields) {
-      if (fd.value === undefined) continue;
-      const e = L.ca.exprs.get(formatPath([...fd.path, "value"]));
-      if (e) walk(e);
-    }
-  }
-  for (const name of built) {
-    const owner = L.ca.ir.valueObjects.find((v) => v.name === name) ?? ag.entities.find((v) => v.name === name);
-    for (const inv of owner?.invariants ?? []) out.add(inv.error);
-  }
-  return [...out].sort();
-}
 
 interface Strategy {
   /** Hypothesis strategy expression. */
@@ -99,7 +45,7 @@ function strategy(L: Layout, t: Type, imp: Imports, lits: { ints: number[]; stri
           const hi = c.max_length ?? 12;
           const n = Math.max(lo, Math.min(hi, 3));
           const pool = c.pattern ? [] : ["a", "b"].map((ch) => pyString(ch.repeat(n)));
-          const fits = lits.strings.filter((x) => x.length >= lo && x.length <= hi && !c.pattern).map(pyString);
+          const fits = [...lits.strings, ...TRICKY_STRINGS].filter((x) => [...x].length >= lo && [...x].length <= hi && !c.pattern).map(pyString);
           const text = c.pattern ? `st.from_regex(${pyString(c.pattern)}, fullmatch=True)` : `_text(${lo}, ${Math.min(hi, lo + 12)})`;
           const choices = [...pool, ...fits];
           return st(choices.length ? `st.one_of(st.sampled_from(${pyList(choices)}), ${text})` : text);
@@ -202,7 +148,7 @@ function importErrors(L: Layout, imp: Imports, names: string[]): void {
 
 function machine(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
   imp.from(L.mod("aggregates"), ag.name);
-  const lits = aggregateLiterals(L, ag);
+  const lits = aggregateLiterals(L.ca, ag);
   const cls = `${ag.name}Machine`;
   c.line().line();
   c.line(`class ${cls}(RuleBasedStateMachine):`);
@@ -220,12 +166,7 @@ function machine(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
       c.line("super().__init__()");
       c.line(`self.aggregate: ${ag.name} | None = None`);
     });
-    const members: { kind: "factory" | "operation"; x: FactoryIR | OperationIR }[] = [
-      ...ag.factories.map((x) => ({ kind: "factory" as const, x })),
-      ...ag.operations.map((x) => ({ kind: "operation" as const, x })),
-    ];
-    for (const { kind, x } of members) {
-      const errors = declaredErrors(L, ag, x, kind);
+    for (const { kind, member: x, errors } of operationPlans(L.ca, ag)) {
       importErrors(L, imp, errors);
       const types = paramTypes(L, ag, x.parameters);
       const strategies = x.parameters.map((p) => ({ p, s: strategy(L, types.get(p.name)!, imp, lits) }));

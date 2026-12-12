@@ -5,7 +5,7 @@
 import { completionStatus } from "@codemirror/autocomplete";
 import { Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
-import { suggestInline } from "@ddd/core";
+import { suggestInline } from "@ddd/board";
 
 export interface Ghost {
   pos: number;

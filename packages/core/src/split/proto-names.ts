@@ -1,9 +1,9 @@
 /**
  * Names of the model's protobuf contract, shared by the .proto writer (`ddd migrate --split`, `generated/proto/`)
- * and the generated Connect handler, so both always agree (docs/10 §12, docs/09 §25).
+ * and the generated Connect handler, so both always agree (docs/reference/dsl.md §12, docs/09 §25).
  */
 import type { ContextIR, UseCaseIR } from "../ir.ts";
-import type { QueryIR } from "../queries.ts";
+import type { QueryIR } from "../ir.ts";
 import { pascal, toSnake } from "../validate.ts";
 
 /** `cleaning_staff.v1` */
@@ -17,8 +17,8 @@ export const queryRpc = (q: Pick<QueryIR, "name">) => pascal(q.name);
 export const procedurePath = (ctx: Pick<ContextIR, "name">, rpc: string) => `/${protoPackage(ctx)}.${protoService(ctx)}/${rpc}`;
 /** `INVITATION_STATUS_` */
 export const enumPrefix = (enumName: string) => toSnake(enumName).toUpperCase() + "_";
-/** `INVITATION_STATUS_PENDING` */
-export const enumValueName = (enumName: string, value: string) => enumPrefix(enumName) + toSnake(value).toUpperCase();
+/** `INVITATION_STATUS_PENDING`: the value upper-cased as is (`x__y` → `X__Y`), as the Connect runtimes spell it. */
+export const enumValueName = (enumName: string, value: string) => enumPrefix(enumName) + value.toUpperCase();
 
 /** protoc's JSON name of a field: underscores dropped, the next character upper-cased (`valid_until` → `validUntil`). */
 export function protoJsonName(field: string): string {

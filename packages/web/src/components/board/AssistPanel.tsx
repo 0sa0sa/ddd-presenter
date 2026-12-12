@@ -1,4 +1,5 @@
-import { itemsInFrame, SUBDOMAIN_LABEL, type AggregateCandidate, type Board, type BoardGhost, type ContextLink, type Finding, type ModelIR } from "@ddd/core";
+import { itemsInFrame, SUBDOMAIN_LABEL, type AggregateCandidate, type Board, type BoardGhost, type ContextLink, type Finding } from "@ddd/board";
+import type { ModelIR } from "@ddd/core";
 import { useState } from "react";
 import { addConnector, addItem } from "../../lib/boardOps.ts";
 import { FacilitatorPanel } from "./FacilitatorPanel.tsx";
@@ -95,7 +96,7 @@ export function AssistPanel({
       <div hidden={tab !== "facilitator"}>
         <FacilitatorPanel projectId={projectId} boardId={boardId} board={board} user={user} canEdit={canEdit} aiActive={aiActive} onChange={onChange} onFocus={onFocus} onShowGhosts={onShowGhosts} />
       </div>
-      {tab === "workshop" && <WorkshopPanel board={board} user={user} canEdit={canEdit} voting={voting} onVoting={onVoting} onChange={onChange} onFocus={onFocus} />}
+      {tab === "workshop" && <WorkshopPanel board={board} model={model} user={user} canEdit={canEdit} voting={voting} onVoting={onVoting} onChange={onChange} onFocus={onFocus} />}
       {tab === "model" && <SyncPanel board={board} model={model} modelText={modelText} onModelYaml={onModelYaml} canEdit={canEdit} onChange={onChange} onFocus={onFocus} onReflect={onReflect} />}
 
       {tab === "hints" && (

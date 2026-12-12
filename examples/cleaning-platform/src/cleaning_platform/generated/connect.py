@@ -68,6 +68,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         ),
         response=result(STRING),
         principal=True,
+        tenant=True,
     ),
     "/cleaning_staff.v1.CleaningStaffService/AcceptInvitation": Procedure(
         service="accept_invitation",
@@ -75,6 +76,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         request=(f(1, "invitation_id", STRING),),
         response=result(),
         principal=True,
+        tenant=True,
         not_found=frozenset({"invitation_not_found"}),
     ),
     "/cleaning_staff.v1.CleaningStaffService/RevokeInvitation": Procedure(
@@ -83,6 +85,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         request=(f(1, "invitation_id", STRING),),
         response=result(BOOL),
         principal=True,
+        tenant=True,
         not_found=frozenset({"invitation_not_found"}),
     ),
     "/cleaning_staff.v1.CleaningStaffService/InspectInvitation": Procedure(
@@ -108,6 +111,7 @@ PROCEDURES: Final[Mapping[str, Procedure]] = {
         ),
         response=page("cleaning_staff.v1.SearchInvitationsResponse.Item"),
         principal=True,
+        tenant=True,
         query=True,
     ),
 }
@@ -120,17 +124,24 @@ def create_connect_app(
     authenticate: Callable[[str | None], Principal | None] | None = None,
     rate_limiter: RateLimiter | None = None,
     on_error: Callable[[Exception], None] | None = None,
+    max_body_bytes: int = 1 << 20,
 ) -> WsgiApp:
     """The model's use cases and queries over the Connect protocol, as a WSGI application: `POST
     /api/<package>.<Service>/<Method>` with a protobuf JSON or binary body (queries also `GET
     ?encoding=json|proto&message=`), for any Connect client of the contract in `generated/proto/`.
 
     `services` maps each use case / query name to its service (anything with `execute`); an rpc
-    whose service is not given answers `unimplemented`.
+    whose service is not given answers `unimplemented`. The services are built once and shared by
+    every request (and WSGI thread): give use cases a unit of work factory and readers a connection
+    factory (e.g. psycopg_pool's `pool.connection`), so each call gets its own connection and
+    transaction.
 
     `authenticate` turns the Authorization header into the principal (e.g.
     `BearerJwtAuthenticator(...).authenticate`); the use cases and queries authorize it. Rate limits
     follow `RATE_LIMITS` (`rate_limiter`, per principal, tenant, client IP or for everyone).
+
+    A request body above `max_body_bytes` (default 1 MiB) answers `resource_exhausted` before it is
+    read.
 
     Mount it with any WSGI server or framework (`wsgiref`, gunicorn, Flask's `DispatcherMiddleware`,
     Django).
@@ -141,16 +152,15 @@ def create_connect_app(
         procedure: Procedure, principal: Principal | None, client_ip: str
     ) -> RateDecision:
         limit = RATE_LIMITS.get(procedure.service)
-        if limit is None:
+        early = limit is not None and (limit.by in ("ip", "global") or not procedure.principal)
+        if limit is None or early != (principal is None):
             return RateDecision(allowed=True, headers={})
-        if limit.by == "principal" and principal is not None:
-            subject = str(principal.id)
-        elif limit.by == "tenant" and principal is not None and principal.tenant_id is not None:
+        if principal is None:
+            subject = "*" if limit.by == "global" else client_ip
+        elif limit.by == "tenant" and principal.tenant_id is not None:
             subject = str(principal.tenant_id)
-        elif limit.by == "global":
-            subject = "*"
         else:
-            subject = client_ip
+            subject = str(principal.id)
         decision = limiter.consume(limit, subject)
         return RateDecision(decision.allowed, rate_limit_headers(limit, decision))
 
@@ -162,4 +172,5 @@ def create_connect_app(
         authenticate=authenticate,
         rate_check=rate_check,
         on_error=on_error,
+        max_body_bytes=max_body_bytes,
     )

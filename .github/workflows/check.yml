@@ -1,0 +1,29 @@
+# Runs every check the repo has (scripts/check.ts). The Lean proof test is the only expected skip.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - name: Install workspace and the TypeScript example
+        run: |
+          bun install --frozen-lockfile
+          cd examples/cleaning-platform-ts && bun install --frozen-lockfile
+      - name: Python example venv
+        working-directory: examples/cleaning-platform
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python "pydantic>=2.6,<3" "pyjwt[crypto]>=2.14" "pytest>=8" "mypy>=1.10" "ruff>=0.6" "hypothesis>=6.100"
+      - run: bun run check

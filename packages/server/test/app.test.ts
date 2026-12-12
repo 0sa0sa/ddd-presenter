@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { validateModelText } from "@ddd/core";
+import { validateModelText, type ProofReport } from "@ddd/core";
 import { unzipSync, strFromU8 } from "fflate";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -91,7 +91,7 @@ describe("tenant isolation (NFR-SEC-01)", () => {
       ["GET", `/api/projects/${project}/versions`],
       ["GET", `/api/projects/${project}/preview`],
       ["GET", `/api/projects/${project}/export`],
-      ["GET", `/api/projects/${project}/layout`],
+      ["GET", `/api/projects/${project}/architecture-layout`],
       ["DELETE", `/api/projects/${project}`],
     ] as const;
     for (const [method, path] of paths) {
@@ -119,7 +119,7 @@ describe("roles", () => {
     const { viewer, project } = await team();
     expect((await viewer.call("GET", `/api/projects/${project}/model`)).status).toBe(200);
     expect((await viewer.call("PUT", `/api/projects/${project}/model`, { yaml: "x", base_version: 1 })).status).toBe(403);
-    expect((await viewer.call("PUT", `/api/projects/${project}/layout`, { positions: {} })).status).toBe(403);
+    expect((await viewer.call("PUT", `/api/projects/${project}/architecture-layout`, { level: "domain", base_version: 0, positions: {} })).status).toBe(403);
   });
 
   test("editor can edit models but not delete projects or manage members", async () => {
@@ -251,6 +251,20 @@ describe("generation preview", () => {
     expect(second.body.breaking.map((b: any) => b.symbol)).toContain("RevokeInvitationUseCase");
   });
 
+  test("the generated file paths of a version, without their contents", async () => {
+    const s = await login("alice");
+    const bob = await login("bob");
+    const project = await newProject(s);
+    const preview = await s.json("GET", `/api/projects/${project}/preview`);
+    const files = await s.json("GET", `/api/projects/${project}/files?version=1`);
+    expect(files).toEqual({ status: 200, body: { version: 1, paths: preview.body.files.map((f: { path: string }) => f.path) } });
+    expect((await s.json("GET", `/api/projects/${project}/files`)).body.version).toBe(1);
+    expect((await s.json("GET", `/api/projects/${project}/files?version=7`)).body.code).toBe("not_found");
+    expect((await bob.call("GET", `/api/projects/${project}/files`)).status).toBe(404);
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: SAMPLE.replace("type: InvitationStatus", "type: Nope"), base_version: 1 });
+    expect((await s.json("GET", `/api/projects/${project}/files?version=2`)).body.code).toBe("invalid_model");
+  });
+
   test("preview of an invalid model returns diagnostics", async () => {
     const s = await login("alice");
     const project = await newProject(s);
@@ -258,6 +272,36 @@ describe("generation preview", () => {
     const r = await s.json("GET", `/api/projects/${project}/preview`);
     expect(r.status).toBe(400);
     expect(r.body.diagnostics.length).toBeGreaterThan(0);
+  });
+
+  test("many broken drafts before a valid version do not slow every preview down", async () => {
+    const s = await login("alice");
+    const project = await newProject(s);
+    let version = 1;
+    for (let i = 0; i < 150; i++) version = (await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\nbroken_${i}: [\n`, base_version: version })).body.version;
+    version = (await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# ok\n`, base_version: version })).body.version;
+    await s.json("GET", `/api/projects/${project}/preview`);
+    const t = performance.now();
+    const again = await s.json("GET", `/api/projects/${project}/preview`);
+    expect(performance.now() - t).toBeLessThan(150);
+    expect(again.body).toMatchObject({ version, base_version: 1 });
+  });
+
+  test("whether a version generates is stored with it: after a restart the preview still skips broken drafts", async () => {
+    const s = await login("alice");
+    const project = await newProject(s);
+    const broken = SAMPLE.replace("type: InvitationStatus", "type: Nope");
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: broken, base_version: 1 });
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# ok\n`, base_version: 2 });
+    expect((await s.json("GET", `/api/projects/${project}/preview`)).body).toMatchObject({ version: 3, base_version: 1 });
+    app = createApp(db, { devLogin: true });
+    expect((await s.json("GET", `/api/projects/${project}/preview?version=2`)).status).toBe(400);
+    expect(db.query("SELECT version, ok FROM version_artifacts WHERE project_id = ? AND kind = 'generates' ORDER BY version").all(project)).toEqual([
+      { version: 1, ok: 1 },
+      { version: 2, ok: 0 },
+      { version: 3, ok: 1 },
+    ]);
+    expect((await s.json("GET", `/api/projects/${project}/preview`)).body).toMatchObject({ version: 3, base_version: 1 });
   });
 
   test("zip download contains the model, generated files and manifest", async () => {
@@ -272,13 +316,21 @@ describe("generation preview", () => {
 });
 
 describe("layout", () => {
-  test("positions are stored separately from the model and sanitized", async () => {
+  test("positions of the domain diagram are its own level of the architecture layout, apart from the model and sanitized", async () => {
     const s = await login("alice");
     const project = await newProject(s);
-    await s.call("PUT", `/api/projects/${project}/layout`, { positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10.4, y: 20 }, bad: { x: "no" } } });
-    const r = await s.json("GET", `/api/projects/${project}/layout`);
-    expect(r.body.positions).toEqual({ "CleaningStaff/CleaningStaffInvitation": { x: 10, y: 20 } });
+    const url = `/api/projects/${project}/architecture-layout`;
+    const saved = await s.json("PUT", url, { level: "domain", base_version: 0, positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10.4, y: 20 }, bad: { x: "no" } } });
+    expect(saved.body).toEqual({ version: 1, positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10, y: 20 } } });
+    expect((await s.json("GET", url)).body.levels).toEqual({ domain: { version: 1, positions: { "CleaningStaff/CleaningStaffInvitation": { x: 10, y: 20 } } } });
     expect((await s.json("GET", `/api/projects/${project}/model`)).body.version).toBe(1);
+  });
+
+  test("the old domain-diagram endpoint is gone", async () => {
+    const s = await login("alice");
+    const project = await newProject(s);
+    expect((await s.call("GET", `/api/projects/${project}/layout`)).status).toBe(404);
+    expect((await s.call("PUT", `/api/projects/${project}/layout`, { positions: {} })).status).toBe(404);
   });
 });
 
@@ -417,14 +469,7 @@ describe("proofs", () => {
   }, 60_000);
 
   test("a proof still running is answered 202 \"running\"; asking again returns the report", async () => {
-    const before = process.env.DDD_PROOF_WAIT_MS;
-    process.env.DDD_PROOF_WAIT_MS = "0";
-    try {
-      app = createApp(db, { devLogin: true });
-    } finally {
-      if (before === undefined) delete process.env.DDD_PROOF_WAIT_MS;
-      else process.env.DDD_PROOF_WAIT_MS = before;
-    }
+    app = createApp(db, { devLogin: true, proofs: { waitMs: 0 } });
     const s = await login("alice");
     const project = await newProject(s);
     const first = await s.json("GET", `/api/projects/${project}/proofs`);
@@ -437,6 +482,142 @@ describe("proofs", () => {
     expect(r.status).toBe(200);
     expect(r.body.report.results.length).toBeGreaterThan(0);
   }, 60_000);
+
+  const report = { results: [], runs: [], assumptions: [], solver: "fake", elapsedMs: 1 } as unknown as ProofReport;
+  /** A verifier that answers when the test says so. */
+  function controlled() {
+    const calls: { resolve: (r: ProofReport) => void; reject: (e: Error) => void }[] = [];
+    const verify = () => new Promise<ProofReport>((resolve, reject) => calls.push({ resolve, reject }));
+    return { calls, verify };
+  }
+
+  test("a failed proof is not kept: asking again runs it again", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.reject(new Error("wasm trap"));
+    expect((await first).body).toEqual({ version: 1, report: null, reason: "failed" });
+    const second = s.json("GET", `/api/projects/${project}/proofs`);
+    while (v.calls.length < 2) await Bun.sleep(1);
+    v.calls[1]!.resolve(report);
+    expect((await second).body.report).toEqual(report);
+  });
+
+  test("a proof over the time budget answers \"timeout\" without starting a second job; its late report is kept", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000, budgetMs: 20 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    expect((await s.json("GET", `/api/projects/${project}/proofs`)).body).toEqual({ version: 1, report: null, reason: "timeout" });
+    expect((await s.json("GET", `/api/projects/${project}/proofs`)).body.reason).toBe("timeout");
+    expect(v.calls).toHaveLength(1);
+    v.calls[0]!.resolve(report);
+    await Bun.sleep(5);
+    expect((await s.json("GET", `/api/projects/${project}/proofs`)).body.report).toEqual(report);
+    expect(v.calls).toHaveLength(1);
+  });
+
+  test("one proof per project at a time, and a bounded queue across projects", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 0, queue: 0 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const other = await newProject(s);
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# v2\n`, base_version: 1 });
+    await s.json("PUT", `/api/projects/${other}/model`, { yaml: `${SAMPLE}\n# other\n`, base_version: 1 });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=1`)).status).toBe(202);
+    const busy = await s.json("GET", `/api/projects/${project}/proofs?version=2`);
+    expect(busy).toMatchObject({ status: 429, body: { version: 2, report: null, reason: "busy", code: "busy" } });
+    expect((await s.json("GET", `/api/projects/${other}/proofs?version=2`)).body.reason).toBe("busy");
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(report);
+    await Bun.sleep(5);
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=2`)).status).toBe(202);
+    expect(v.calls).toHaveLength(2);
+  });
+
+  test("a report cut short is shown but not kept: asking again proves the version again", async () => {
+    const v = controlled();
+    const limits: { deadlineMs: number; aborted: boolean }[] = [];
+    app = createApp(db, {
+      devLogin: true,
+      proofs: {
+        verify: (_analysis, l) => {
+          limits.push({ deadlineMs: l.deadlineMs, aborted: l.signal.aborted });
+          return v.verify();
+        },
+        waitMs: 1000,
+        budgetMs: 5000,
+      },
+    });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const partial = { ...report, partial: true } as ProofReport;
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(partial);
+    expect((await first).body).toEqual({ version: 1, report: partial });
+    expect(limits).toEqual([{ deadlineMs: 5000, aborted: false }]);
+    const second = s.json("GET", `/api/projects/${project}/proofs`);
+    while (v.calls.length < 2) await Bun.sleep(1);
+    v.calls[1]!.resolve(report);
+    expect((await second).body.report).toEqual(report);
+  });
+
+  test("a report belongs to the model text: the same text in another project or version is not proved again", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(report);
+    await first;
+    const other = await newProject(s);
+    expect((await s.json("GET", `/api/projects/${other}/proofs`)).body).toEqual({ version: 1, report });
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# only a comment\n`, base_version: 1 });
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: SAMPLE, base_version: 2 });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=3`)).body).toEqual({ version: 3, report });
+    expect(v.calls).toHaveLength(1);
+  });
+
+  test("a stored report outlives the server: after a restart the same text, in any version, is not proved again", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(report);
+    await first;
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: `${SAMPLE}\n# only a comment\n`, base_version: 1 });
+    await s.json("PUT", `/api/projects/${project}/model`, { yaml: SAMPLE, base_version: 2 });
+    const restarted = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: restarted.verify, waitMs: 0 } });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=1`)).body).toEqual({ version: 1, report });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=3`)).body).toEqual({ version: 3, report });
+    expect((await s.json("GET", `/api/projects/${project}/proofs?version=2`)).status).toBe(202);
+    expect(restarted.calls).toHaveLength(1);
+  });
+
+  test("a report made by another verifier version is not used", async () => {
+    const v = controlled();
+    app = createApp(db, { devLogin: true, proofs: { verify: v.verify, waitMs: 1000 } });
+    const s = await login("alice");
+    const project = await newProject(s);
+    const first = s.json("GET", `/api/projects/${project}/proofs`);
+    while (!v.calls.length) await Bun.sleep(1);
+    v.calls[0]!.resolve(report);
+    await first;
+    db.query("UPDATE version_artifacts SET producer = '@ddd/verify 0.0.0' WHERE kind = 'proof'").run();
+    const second = s.json("GET", `/api/projects/${project}/proofs`);
+    while (v.calls.length < 2) await Bun.sleep(1);
+    v.calls[1]!.resolve(report);
+    expect((await second).body).toEqual({ version: 1, report });
+  });
 
   test("an invalid model gets no report", async () => {
     const s = await login("alice");
@@ -455,44 +636,41 @@ describe("health", () => {
 });
 
 describe("discovery board", () => {
-  const board = (text: string) => ({ version: 1, frames: [], connectors: [], items: [{ id: "e1", kind: "event", text, x: 10, y: 20, w: 160, h: 100 }] });
+  const sticky = (text: string, extra: Record<string, unknown> = {}) => ({ id: "e1", kind: "event", text, x: 10, y: 20, w: 160, h: 100, ...extra });
+  const add = (value: unknown) => ({ kind: "add", coll: "items", value });
 
   test("a project can hold several boards; the main one always exists and cannot be deleted", async () => {
     const s = await login("multi");
     const project = await newProject(s);
     expect((await s.json("GET", `/api/projects/${project}/boards`)).body.boards).toEqual([expect.objectContaining({ id: "main", name: "メイン", stickies: 0 })]);
-    await s.json("PUT", `/api/projects/${project}/board`, { base_version: 0, board: board("招待が送られた") });
+    await s.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("招待が送られた"))] });
     const created = await s.json("POST", `/api/projects/${project}/boards`, { name: "支払いワークショップ" });
     expect(created.status).toBe(201);
     const id = created.body.id as string;
     expect((await s.json("GET", `/api/projects/${project}/boards/${id}`)).body).toMatchObject({ id, name: "支払いワークショップ", version: 0, board: { items: [] } });
-    const saved = await s.json("PUT", `/api/projects/${project}/boards/${id}`, { base_version: 0, board: board("支払われた") });
+    const saved = await s.json("POST", `/api/projects/${project}/boards/${id}/ops`, { ops: [add(sticky("支払われた"))] });
     expect(saved.body.version).toBe(1);
-    expect((await s.json("GET", `/api/projects/${project}/board`)).body.board.items[0].text).toBe("招待が送られた"); // boards are independent
+    expect((await s.json("GET", `/api/projects/${project}/boards/main`)).body.board.items[0].text).toBe("招待が送られた"); // boards are independent
     expect((await s.json("PATCH", `/api/projects/${project}/boards/${id}`, { name: "支払い" })).body.name).toBe("支払い");
     const list = (await s.json("GET", `/api/projects/${project}/boards`)).body.boards;
     expect(list.map((b: any) => [b.id, b.name, b.stickies])).toEqual([["main", "メイン", 1], [id, "支払い", 1]]);
     expect((await s.json("DELETE", `/api/projects/${project}/boards/main`)).status).toBe(400);
     expect((await s.json("DELETE", `/api/projects/${project}/boards/${id}`)).status).toBe(200);
     expect((await s.json("GET", `/api/projects/${project}/boards/${id}`)).status).toBe(404);
-    expect((await s.json("PUT", `/api/projects/${project}/boards/nope`, { base_version: 0, board: board("x") })).status).toBe(404);
+    expect((await s.json("POST", `/api/projects/${project}/boards/nope/ops`, { ops: [add(sticky("x"))] })).status).toBe(404);
     const stranger = await login("stranger2");
     expect((await stranger.json("GET", `/api/projects/${project}/boards`)).status).toBe(404);
   });
 
-  test("starts empty, saves with optimistic concurrency and normalizes input", async () => {
+  test("starts empty, applies changes and normalizes input", async () => {
     const s = await login("alice");
     const project = await newProject(s);
-    const first = await s.json("GET", `/api/projects/${project}/board`);
+    const first = await s.json("GET", `/api/projects/${project}/boards/main`);
     expect(first.body).toMatchObject({ version: 0, board: { items: [], frames: [], connectors: [] } });
-    const saved = await s.json("PUT", `/api/projects/${project}/board`, { base_version: 0, board: { ...board("招待が送られた"), junk: 1, items: [...board("招待が送られた").items, { id: "x", kind: "bogus" }] } });
+    const saved = await s.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add({ ...sticky("招待が送られた"), junk: 1 }), add({ id: "x", kind: "bogus" })] });
     expect(saved.body.version).toBe(1);
-    expect(saved.body.board.items).toHaveLength(1);
-    const conflict = await s.json("PUT", `/api/projects/${project}/board`, { base_version: 0, board: board("上書き") });
-    expect(conflict.status).toBe(409);
-    expect(conflict.body.current_version).toBe(1);
-    expect(conflict.body.board.items[0].text).toBe("招待が送られた");
-    const again = await s.json("GET", `/api/projects/${project}/board`);
+    expect(saved.body.board.items).toEqual([sticky("招待が送られた")]);
+    const again = await s.json("GET", `/api/projects/${project}/boards/main`);
     expect(again.body.updated_by).toBe("alice");
     // Saving the board never touches the model.
     expect((await s.json("GET", `/api/projects/${project}/model`)).body.version).toBe(1);
@@ -505,16 +683,51 @@ describe("discovery board", () => {
     const ws = await workspaceOf(owner);
     await owner.json("POST", `/api/workspaces/${ws}/members`, { username: "viewer", role: "viewer" });
     const project = await newProject(owner, ws);
-    expect((await viewer.call("GET", `/api/projects/${project}/board`)).status).toBe(200);
-    expect((await viewer.call("PUT", `/api/projects/${project}/board`, { base_version: 0, board: board("x") })).status).toBe(403);
-    expect((await stranger.call("GET", `/api/projects/${project}/board`)).status).toBe(404);
-    expect((await stranger.call("PUT", `/api/projects/${project}/board`, { base_version: 0, board: board("x") })).status).toBe(404);
+    expect((await viewer.call("GET", `/api/projects/${project}/boards/main`)).status).toBe(200);
+    expect((await viewer.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("x"))] })).status).toBe(403);
+    expect((await stranger.call("GET", `/api/projects/${project}/boards/main`)).status).toBe(404);
+    expect((await stranger.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("x"))] })).status).toBe(404);
   });
 
-  test("rejects invalid and oversized boards", async () => {
+  test("votes and comments belong to whoever is signed in", async () => {
+    const alice = await login("alice");
+    const bob = await login("bob");
+    const project = await newProject(alice);
+    await alice.json("POST", `/api/workspaces/${await workspaceOf(alice)}/members`, { username: "bob", role: "editor" });
+    const ops = (s: Session, list: unknown[]) => s.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: list });
+    const comment = (id: string, text: string) => ({ kind: "comment", id: "e1", comment: { id, author: "bob", text, at: "2026-01-01T00:00:00Z" } });
+    const saved = await ops(alice, [add(sticky("招待が送られた", { votes: ["bob", "bob"], comments: [{ id: "c0", author: "bob", text: "x", at: "2026-01-01T00:00:00Z" }] })), { kind: "vote", id: "e1", count: 1 }, comment("c1", "本当？")]);
+    expect(saved.status).toBe(200);
+    expect(saved.body.board.items[0].votes).toEqual(["alice"]);
+    expect(saved.body.board.items[0].comments).toEqual([expect.objectContaining({ id: "c1", author: "alice" })]);
+    expect((await ops(alice, [{ kind: "vote", id: "e1", count: 4 }])).status).toBe(403);
+    const withBob = await ops(bob, [{ kind: "vote", id: "e1", count: 1 }, comment("c2", "はい")]);
+    expect(withBob.body.board.items[0].votes).toEqual(["alice", "bob"]);
+    expect(withBob.body.board.items[0].comments.map((c: { author: string }) => c.author)).toEqual(["alice", "bob"]);
+    expect((await ops(alice, [comment("c2", "いいえ")])).status).toBe(403);
+    expect((await ops(alice, [{ kind: "uncomment", id: "e1", commentId: "c2" }])).status).toBe(403);
+    expect((await ops(alice, [{ kind: "vote", id: "e1", count: 0 }])).body.board.items[0].votes).toEqual(["bob"]);
+    expect((await ops(alice, [{ kind: "remove", coll: "items", id: "e1" }])).body.board.items).toEqual([]);
+  });
+
+  test("raising the votes per person and voting past the old limit take two saves", async () => {
+    const alice = await login("alice");
+    const project = await newProject(alice);
+    const ops = (list: unknown[]) => alice.json("POST", `/api/projects/${project}/boards/main/ops`, { ops: list });
+    const vote = (count: number) => ({ kind: "vote", id: "e1", count });
+    const limit = (votesPerPerson: number) => ({ kind: "workshop", workshop: { phase: "chaotic", votesPerPerson } });
+    expect((await ops([add(sticky("招待が送られた")), vote(3)])).status).toBe(200);
+    expect((await ops([limit(20), vote(20)])).status).toBe(403);
+    expect((await ops([limit(20)])).status).toBe(200);
+    expect((await ops([vote(20)])).status).toBe(200);
+    expect((await ops([limit(2)])).status).toBe(200);
+    expect((await ops([limit(20), vote(21)])).status).toBe(403);
+  });
+
+  test("rejects invalid and oversized changes", async () => {
     const s = await login("alice");
     const project = await newProject(s);
-    expect((await s.call("PUT", `/api/projects/${project}/board`, { base_version: 0, board: "nope" })).status).toBe(400);
-    expect((await s.call("PUT", `/api/projects/${project}/board`, { base_version: 0, board: board("x".repeat(2_100_000)) })).status).toBe(413);
+    expect((await s.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: "nope" })).status).toBe(400);
+    expect((await s.call("POST", `/api/projects/${project}/boards/main/ops`, { ops: [add(sticky("x".repeat(2_100_000)))] })).status).toBe(413);
   });
 });

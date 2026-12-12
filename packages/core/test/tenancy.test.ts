@@ -9,10 +9,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import {
+  tenantIdType,
+  roleNames,
   aggregateScope,
   complete,
   defaultRoles,
   otherRoles,
+  principalAuthorize,
   roleIncludes,
   rolePermissions,
   satisfies,
@@ -40,9 +43,10 @@ describe("tenancy and RBAC: parsing and resolution", () => {
   });
 
   test("tenancy, map-form roles and platform roles are read", () => {
-    expect(sec.tenancy).toMatchObject({ claim: "org_id", type: "UUID", isolation: "row", platformRolesClaim: "platform_roles" });
-    expect(sec.roles).toEqual(["admin", "staff", "candidate"]);
-    expect(sec.roleDefs!.map((d) => [d.name, d.inherits, d.permissions])).toEqual([
+    expect(sec.tenancy).toMatchObject({ claim: "org_id", isolation: "row", platformRolesClaim: "platform_roles" });
+    expect(tenantIdType(sec)).toBe("UUID");
+    expect(roleNames(sec)).toEqual(["admin", "staff", "candidate"]);
+    expect(sec.tenantRoles.map((d) => [d.name, d.inherits, d.permissions])).toEqual([
       ["admin", ["staff"], ["invitation.revoke"]],
       ["staff", [], ["invitation.issue", "invitation.read", "invitation.list"]],
       ["candidate", [], ["invitation.accept"]],
@@ -80,13 +84,13 @@ describe("tenancy and RBAC: parsing and resolution", () => {
     // Inherited roles pass; tenant roles never pass across tenants.
     expect(satisfies(sec, uc("issue_invitation").authorize!, { ...p, roles: ["admin"] }, "tenant")).toBe(true);
     expect(satisfies(sec, uc("support_revoke_invitation").authorize!, { ...p, roles: ["admin"] }, "cross_tenant")).toBe(false);
-    expect(otherRoles(sec, uc("revoke_invitation").authorize!)).toEqual(["staff", "candidate"]);
+    expect(otherRoles(sec, principalAuthorize(uc("revoke_invitation").authorize)!)).toEqual(["staff", "candidate"]);
   });
 
   test("models without tenancy and with list-form roles are unchanged", () => {
     const plain = validateModelText(SECURITY);
     expect(plain.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    expect(plain.model!.security!.roleDefs).toBeUndefined();
+    expect(plain.model!.security!.rolesForm).toBe("list");
     expect(plain.model!.security!.tenancy).toBeUndefined();
     const ctx = plain.model!.contexts[0]!;
     expect(useCaseScope(plain.model!.security, ctx, ctx.useCases[0]!)).toBe("none");

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { complete, definition, hover, prepareRename, rename, validateModelText } from "../src/index.ts";
+import { complete, definition, hover, indexSource, prepareRenameAt, renameAt, validateModelText, YAML_FILE } from "../src/index.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 
@@ -185,6 +185,13 @@ describe("definition", () => {
 });
 
 describe("rename", () => {
+  const yaml = (text: string) => ({ format: "yaml" as const, text });
+  const prepareRename = (text: string, offset: number) => prepareRenameAt(indexSource(yaml(text)), YAML_FILE, offset);
+  const rename = (text: string, offset: number, name: string) => {
+    const r = renameAt(yaml(text), YAML_FILE, offset, name);
+    return r.ok ? { ok: true as const, text: r.files[YAML_FILE]! } : r;
+  };
+
   test("renames a type from any reference and keeps the model valid", () => {
     const [t, o] = inSample("raises: InvitationAlreadyClosed", 10);
     expect(prepareRename(t, o)).toMatchObject({ ok: true, name: "InvitationAlreadyClosed" });
@@ -201,7 +208,28 @@ describe("rename", () => {
     expect(r.ok && r.text.includes("require: [still_open]")).toBe(true);
   });
 
+  test("CORE-9: refuses a rename that would leave new errors", () => {
+    const [t, o] = inSample("raises: InvitationAlreadyClosed", 10);
+    expect(rename(t, o, "Principal")).toEqual({ ok: false, error: '名前を変えるとエラーになります: "Principal" is defined by the generated security code' });
+    expect(rename(t, o, "String")).toMatchObject({ ok: false });
+  });
+
   test("refuses symbols that cannot be renamed safely", () => {
-    expect(prepareRename(...inSample("expression: expires_at > created_at", 14)).ok).toBe(false);
+    // Queries and policies are not renamed by the symbol service.
+    expect(prepareRename(...inSample("name: search_invitations", 8)).ok).toBe(false);
+    expect(prepareRename(...inSample("name: register_staff_on_acceptance", 8)).ok).toBe(false);
+  });
+
+  test("renames a field from an expression, with its data keys and the queries that read it", () => {
+    const r = rename(...inSample("expression: expires_at > created_at", 14), "valid_until");
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.text).toContain("{ name: valid_until, type: DateTime }");
+    expect(r.text).toContain("expression: status == pending and at < valid_until");
+    expect(r.text).toContain('valid_until: "2026-01-08T10:00:00+00:00"');
+    expect(r.text).toContain("returns: [id, email, status, created_at, valid_until]");
+    // The factory's parameter of the same name is another symbol: it, and the event field copied from it, stay.
+    expect(r.text).toContain("valid_until: expires_at");
+    expect(r.text).toContain("fields: [id, email, expires_at]");
   });
 });

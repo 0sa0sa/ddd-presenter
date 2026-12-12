@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol
+from types import TracebackType
+from typing import Any, Generic, TypeVar
 from uuid import UUID
 
 from cleaning_platform.generated._runtime import DomainEvent
@@ -23,76 +24,100 @@ __all__ = [
     "StubExtensions",
 ]
 
-
-class _Transactional(Protocol):
-    def _commit(self) -> None: ...
-
-    def _rollback(self) -> None: ...
+_K = TypeVar("_K")
+_V = TypeVar("_V")
 
 
-class FakeUnitOfWork:
-    """Unit of work for tests: repositories enlisted here only apply writes on commit."""
-
-    def __init__(self) -> None:
-        self.committed = False
-        self.rolled_back = False
-        self._participants: list[_Transactional] = []
-
-    def enlist(self, participant: _Transactional) -> None:
-        self._participants.append(participant)
-
-    def commit(self) -> None:
-        for p in self._participants:
-            p._commit()
-        self.committed = True
-
-    def rollback(self) -> None:
-        for p in self._participants:
-            p._rollback()
-        self.rolled_back = True
-
-
-class InMemoryStaffMemberRepository:
-    """In-memory StaffMemberRepository of tenant-scoped aggregates: `get` sees the given tenant's
-    only (another tenant's is None), `save` refuses another tenant's aggregate or an id another
-    tenant uses (TenantMismatch). Writes are staged until the unit of work commits.
+class _Staged(Generic[_K, _V]):
+    """Committed entries, and the writes of an open unit of work (applied by commit, dropped when it
+    ends).
     """
 
-    def __init__(self, unit_of_work: FakeUnitOfWork | None = None) -> None:
-        self._committed: dict[UUID, StaffMember] = {}
-        self._pending: dict[UUID, StaffMember] = {}
-        self._unit_of_work = unit_of_work
-        if unit_of_work is not None:
-            unit_of_work.enlist(self)
+    def __init__(self) -> None:
+        self._committed: dict[_K, _V] = {}
+        self._pending: dict[_K, _V] = {}
+        self._staging = False
 
-    def seed(self, *aggregates: StaffMember) -> None:
-        """Stores aggregates (of any tenant: each keeps its own `tenant_id`)."""
-        for aggregate in aggregates:
-            self._committed[aggregate.id] = aggregate
+    def _read(self, key: _K) -> _V | None:
+        return self._pending.get(key, self._committed.get(key))
 
-    def get(self, tenant: TenantId, id: UUID) -> StaffMember | None:
-        aggregate = self._pending.get(id, self._committed.get(id))
-        return aggregate if aggregate is not None and aggregate.tenant_id == tenant else None
+    def _write(self, key: _K, value: _V) -> None:
+        (self._pending if self._staging else self._committed)[key] = value
 
-    def save(self, tenant: TenantId, aggregate: StaffMember) -> None:
-        existing = self._pending.get(aggregate.id, self._committed.get(aggregate.id))
-        if aggregate.tenant_id != tenant or (existing is not None and existing.tenant_id != tenant):
-            raise TenantMismatch
-        if self._unit_of_work is None:
-            self._committed[aggregate.id] = aggregate
-        else:
-            self._pending[aggregate.id] = aggregate
-
-    def all(self) -> list[StaffMember]:
-        """Every committed aggregate, of every tenant (in-memory readers filter by tenant)."""
-        return list(self._committed.values())
+    def _begin(self) -> None:
+        self._staging = True
 
     def _commit(self) -> None:
         self._committed.update(self._pending)
         self._pending.clear()
 
-    def _rollback(self) -> None:
+    def _end(self) -> None:
         self._pending.clear()
+        self._staging = False
+
+
+class InMemoryStaffMemberRepository(_Staged[tuple[TenantId, UUID], StaffMember]):
+    """In-memory StaffMemberRepository of tenant-scoped aggregates, keyed by (tenant, id) like the
+    table: `get` sees the given tenant's only (another tenant's is None), `save` refuses another
+    tenant's aggregate (TenantMismatch). Writes inside a unit of work apply when it commits.
+    """
+
+    def seed(self, *aggregates: StaffMember) -> None:
+        """Stores aggregates (of any tenant: each keeps its own `tenant_id`)."""
+        for aggregate in aggregates:
+            self._committed[(aggregate.tenant_id, aggregate.id)] = aggregate
+
+    def get(self, tenant: TenantId, id: UUID) -> StaffMember | None:
+        return self._read((tenant, id))
+
+    def save(self, tenant: TenantId, aggregate: StaffMember) -> None:
+        if aggregate.tenant_id != tenant:
+            raise TenantMismatch
+        self._write((tenant, aggregate.id), aggregate)
+
+    def all(self) -> list[StaffMember]:
+        """Every committed aggregate, of every tenant (in-memory readers filter by tenant)."""
+        return list(self._committed.values())
+
+
+class FakeUnitOfWork:
+    """UnitOfWork for tests over its own in-memory repositories (seed and inspect them as
+    attributes). It is its own factory (pass it as `unit_of_work=`), so every use case call opens
+    the same one: writes inside `with` apply on commit() and are dropped when the block ends without
+    it.
+    """
+
+    def __init__(self) -> None:
+        self.staff_member_repository = InMemoryStaffMemberRepository()
+        self.committed = False
+        self.rolled_back = False
+
+    def _participants(self) -> list[_Staged[Any, Any]]:
+        return [self.staff_member_repository]
+
+    def __call__(self) -> FakeUnitOfWork:
+        return self
+
+    def __enter__(self) -> FakeUnitOfWork:
+        for participant in self._participants():
+            participant._begin()
+        return self
+
+    def commit(self) -> None:
+        for participant in self._participants():
+            participant._commit()
+        self.committed = True
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        for participant in self._participants():
+            participant._end()
+        if exc is not None:
+            self.rolled_back = True
 
 
 class FixedClock:

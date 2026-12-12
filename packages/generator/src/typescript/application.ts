@@ -1,4 +1,4 @@
-import { formatPath, leadingLoads, requiresPrincipal, usesPermissions, walkExpr, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
+import { expectTyped, principalAuthorize, usesPermissions, type StepIR, type TExpr, type Type, type UseCaseIR } from "@ddd/core";
 
 import { Code, relativeSpecifier, TsImports, tsString, unparen } from "./code.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
@@ -6,8 +6,10 @@ import { entry, file, type TsFile } from "./domain.ts";
 import { emitAs, emitExpr, type ExprContext } from "./expr.ts";
 import type { TsLayout } from "./layout.ts";
 import { camel, ident, pascal, prop, toSnake } from "./names.ts";
-import { requirementText, rolesLiteral } from "./security.ts";
+import { rolesLiteral } from "./security.ts";
 import { tsType } from "./types.ts";
+import { stepLines } from "../docs.ts";
+import { bindings, paramTypes, requirementText, useCaseAuthorization, useCaseDeps, type UseCaseAuthorization, type UseCaseDeps } from "../shared.ts";
 
 export function repoName(aggregate: string): string {
   return `${camel(toSnake(aggregate))}Repository`;
@@ -22,7 +24,7 @@ export function portsFile(L: TsLayout): TsFile {
   c.line();
   c.comment("Ports shared by every context (defined once in the runtime).");
   c.line(`export type { ${shared.sort().join(", ")} } from "${relativeSpecifier(mod, L.runtime)}";`);
-  if (L.ca.ir.useCases.some((u) => u.authorize?.crossTenant) && L.model.security?.tenancy) {
+  if (L.ca.ir.useCases.some((u) => principalAuthorize(u.authorize)?.crossTenant) && L.model.security?.tenancy) {
     c.comment("Records cross-tenant access by platform roles (defined in the security module).");
     c.line(`export type { CrossTenantAudit } from "${relativeSpecifier(mod, L.security)}";`);
   }
@@ -77,44 +79,18 @@ export function portsFile(L: TsLayout): TsFile {
 
 /** `isBlockedEmail(email: EmailAddress)` */
 export function extensionSignature(L: TsLayout, x: { name: string; parameters: { name: string; type: string; required: boolean }[] }, imp: TsImports): string {
-  const types = L.paramTypes(undefined, x.parameters as never);
+  const types = paramTypes(L, undefined, x.parameters as never);
   return `${prop(x.name)}(${x.parameters.map((p) => `${ident(p.name)}: ${tsType(types.get(p.name)!, imp, L)}`).join(", ")})`;
 }
 
-interface Deps {
-  repos: string[];
-  clock: boolean;
-  ids: boolean;
-  extensions: boolean;
-  publisher: boolean;
-  uow: boolean;
-  idempotency: boolean;
-  /** Cross-tenant use cases record each access (`CrossTenantAudit`). */
-  audit?: boolean;
-}
-
-export function useCaseDeps(L: TsLayout, uc: UseCaseIR): Deps {
-  const info = L.ca.useCases.get(uc.name)!;
-  return {
-    repos: info.repositories,
-    clock: info.usesClock,
-    ids: info.usesIds,
-    extensions: info.extensions.length > 0,
-    publisher: info.publishes.length > 0,
-    uow: uc.transaction === "required",
-    idempotency: !!uc.idempotencyKey,
-    ...(L.scopeOf(uc) === "cross_tenant" ? { audit: true } : {}),
-  };
-}
-
 /** Constructor dependencies in a stable order (shared with the test generator), like the Python target. */
-export function depParams(d: Deps): { name: string; type: string }[] {
+export function depParams(d: UseCaseDeps): { name: string; type: string }[] {
   const out = d.repos.map((r) => ({ name: repoName(r), type: `${r}Repository` }));
   if (d.clock) out.push({ name: "clock", type: "Clock" });
   if (d.ids) out.push({ name: "ids", type: "IdGenerator" });
   if (d.extensions) out.push({ name: "extensions", type: "Extensions" });
   if (d.publisher) out.push({ name: "eventPublisher", type: "EventPublisher" });
-  if (d.uow) out.push({ name: "unitOfWork", type: "UnitOfWork" });
+  if (d.transactional) out.push({ name: "unitOfWork", type: "UnitOfWork" });
   if (d.idempotency) out.push({ name: "idempotencyStore", type: "IdempotencyStore" });
   if (d.audit) out.push({ name: "audit", type: "CrossTenantAudit" });
   return out;
@@ -134,47 +110,12 @@ export function useCasesFile(L: TsLayout): TsFile {
   return file(L, mod, `Use cases (application services) of the ${L.ca.ir.name} context.`, imp, c.toString());
 }
 
-export function describeSteps(steps: StepIR[], indent = "  ", counter = { n: 0 }): string[] {
-  const out: string[] = [];
-  for (const s of steps) {
-    const n = ++counter.n;
-    const p = `${indent}${n}. `;
-    switch (s.kind) {
-      case "load":
-        out.push(`${p}load ${s.aggregate} by ${s.by} as ${s.as}${s.notFound ? ` (not found: ${s.notFound})` : ""}`);
-        break;
-      case "create":
-        out.push(`${p}create ${s.aggregate} via ${s.factory}(${Object.entries(s.args).map(([k, v]) => `${k}=${v}`).join(", ")}) as ${s.as}`);
-        break;
-      case "invoke":
-        out.push(`${p}${s.target}.${s.operation}(${Object.entries(s.args).map(([k, v]) => `${k}=${v}`).join(", ")})`);
-        break;
-      case "save":
-        out.push(`${p}save ${s.target}`);
-        break;
-      case "publish":
-        out.push(`${p}publish ${s.event}${s.afterCommit ? " after commit" : " immediately"}`);
-        break;
-      case "fail":
-        out.push(`${p}fail with ${s.error}`);
-        break;
-      case "return":
-        out.push(`${p}return ${s.value}`);
-        break;
-      case "let":
-        out.push(`${p}let ${s.name} = ${s.value}`);
-        break;
-      case "if":
-        out.push(`${p}if ${s.condition}:`);
-        out.push(...describeSteps(s.then, indent + "  ", counter));
-        if (s.else.length) {
-          out.push(`${indent}  else:`);
-          out.push(...describeSteps(s.else, indent + "  ", counter));
-        }
-        break;
-    }
-  }
-  return out;
+/** The use case steps for its doc comment, numbered and indented by nesting. */
+function describeSteps(steps: StepIR[]): string[] {
+  return stepLines(steps).map((l) => {
+    const indent = "  ".repeat(l.depth + 1);
+    return l.number === undefined ? `${indent}  else:` : `${indent}${l.number}. ${l.text}`;
+  });
 }
 
 function walkSteps(steps: StepIR[], fn: (s: StepIR) => void): void {
@@ -238,7 +179,7 @@ function useCase(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
       c.line();
     }
     const doc = [
-      deps.uow
+      deps.transactional
         ? "Runs the steps in one transaction. Events marked publish_after_commit are published only after a successful commit."
         : "Runs the steps without a transaction boundary.",
     ];
@@ -298,7 +239,7 @@ function useCase(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
       ...(runUsesTenant ? ["tenant: TenantId"] : []),
       ...(afterCommitSteps ? ["afterCommit: DomainEvent[]"] : []),
     ];
-    const executeAwaits = runIsAsync || !!uc.idempotencyKey || deps.uow || (afterCommitSteps && deps.publisher) || !!deps.audit;
+    const executeAwaits = runIsAsync || !!uc.idempotencyKey || deps.transactional || (afterCommitSteps && deps.publisher) || !!deps.audit;
     const authorizeFirst = () => {
       if (!auth) return;
       if (!rbac) {
@@ -357,7 +298,7 @@ function useCase(L: TsLayout, c: Code, uc: UseCaseIR, imp: TsImports): void {
       const record = () => {
         if (uc.idempotencyKey) c.line(`await this.#idempotencyStore.record(${useCaseName}, key, { value: ${ret === "void" ? "null" : "result"} });`);
       };
-      if (deps.uow) {
+      if (deps.transactional) {
         if (ret !== "void") c.line(`let result: ${ret};`);
         c.line("try {");
         c.indent(() => {
@@ -398,20 +339,15 @@ function emitSteps(
   tenant?: string,
 ): void {
   const aggregateOf = (v: string) => L.aggregate(vars.get(v) ?? "");
-  const T_ = (p: (string | number)[]): TExpr => {
-    const e = L.ca.exprs.get(formatPath(p));
-    if (!e) throw new Error(`missing typed expression at ${formatPath(p)}`);
-    return e;
-  };
   /** `{ name: value, … }` for the aggregate parameters the step sets (coerced to the parameter types). */
-  const argsObject = (owner: string, params: { name: string; type: string; required: boolean }[], args: Record<string, string>, path: (string | number)[]) => {
+  const argsObject = (owner: string, params: { name: string; type: string; required: boolean }[], args: Record<string, string>, typed: Record<string, TExpr> | undefined, path: (string | number)[]) => {
     const ag = L.aggregate(owner)!;
-    const types = L.paramTypes(ag, params as never);
+    const types = paramTypes(L, ag, params as never);
     const set = params.filter((p) => args[p.name] !== undefined);
     // A tenant-scoped aggregate is created in the use case's tenant (never one from the input).
     const tenantArg = tenant && ag.factories.some((f) => f.parameters === params) && L.tenantScoped(ag) ? [`tenantId: ${tenant}`] : [];
     if (!set.length && !tenantArg.length) return "";
-    return `{ ${[...tenantArg, ...set.map((p) => entry(prop(p.name), emitAs(T_([...path, "args", p.name]), types.get(p.name), ctx)))].join(", ")} }`;
+    return `{ ${[...tenantArg, ...set.map((p) => entry(prop(p.name), emitAs(expectTyped(typed?.[p.name], [...path, "args", p.name]), types.get(p.name), ctx)))].join(", ")} }`;
   };
   /** `tenant, ` before the arguments of a repository call of a tenant-scoped aggregate. */
   const bound = (agName: string) => (tenant && L.tenantScoped(L.aggregate(agName)!) ? `${tenant}, ` : "");
@@ -420,7 +356,7 @@ function emitSteps(
     switch (s.kind) {
       case "load": {
         const ag = L.aggregate(s.aggregate)!;
-        const by = T_([...s.path, "by"]);
+        const by = expectTyped(s.typed?.by, [...s.path, "by"]);
         const key = emitAs(by, L.tsFieldType(ag.name, ag.identity), ctx);
         const plainKey = emitExpr(by, ctx);
         const v = ident(s.as);
@@ -450,7 +386,7 @@ function emitSteps(
         const ag = L.aggregate(s.aggregate)!;
         const f = ag.factories.find((x) => x.name === s.factory)!;
         c.line(`// ${n}. create ${s.aggregate} via ${s.factory}`);
-        c.line(`const transition${n} = ${s.aggregate}.${prop(s.factory)}(${argsObject(ag.name, f.parameters, s.args, s.path)});`);
+        c.line(`const transition${n} = ${s.aggregate}.${prop(s.factory)}(${argsObject(ag.name, f.parameters, s.args, s.typed?.args, s.path)});`);
         c.line(`${invoked.has(s.as) ? "let" : "const"} ${ident(s.as)} = transition${n}.aggregate;`);
         c.line(`emitted.push(...transition${n}.events);`);
         break;
@@ -459,7 +395,7 @@ function emitSteps(
         const ag = aggregateOf(s.target);
         const op = ag?.operations.find((o) => o.name === s.operation);
         c.line(`// ${n}. ${s.target}.${s.operation}`);
-        c.line(`const transition${n} = ${ident(s.target)}.${prop(s.operation)}(${argsObject(ag!.name, op?.parameters ?? [], s.args, s.path)});`);
+        c.line(`const transition${n} = ${ident(s.target)}.${prop(s.operation)}(${argsObject(ag!.name, op?.parameters ?? [], s.args, s.typed?.args, s.path)});`);
         c.line(`${ident(s.target)} = transition${n}.aggregate;`);
         c.line(`emitted.push(...transition${n}.events);`);
         break;
@@ -479,7 +415,7 @@ function emitSteps(
       }
       case "if": {
         c.line(`// ${n}. if ${s.condition}`);
-        c.line(`if (${unparen(emitExpr(T_([...s.path, "condition"]), ctx))}) {`);
+        c.line(`if (${unparen(emitExpr(expectTyped(s.typed?.condition, [...s.path, "condition"]), ctx))}) {`);
         c.indent(() => emitSteps(L, c, s.then, ctx, counter, vars, invoked, returnType, undefined, tenant));
         if (s.else.length) {
           c.line("} else {");
@@ -495,44 +431,16 @@ function emitSteps(
         break;
       case "return":
         c.line(`// ${n}. return`);
-        c.line(`return ${emitAs(T_(s.path), returnType, ctx)};`);
+        c.line(`return ${emitAs(expectTyped(s.typed?.value, s.path), returnType, ctx)};`);
         break;
       case "let": {
-        const e = T_([...s.path, "value"]);
+        const e = expectTyped(s.typed?.value, [...s.path, "value"]);
         c.line(`// ${n}. let ${s.name}`);
         c.line(`const ${ident(s.name)}: ${tsType(e.type, ctx.imports, L)} = ${emitAs(e, e.type, ctx)};`);
         break;
       }
     }
   }
-}
-
-/** How a use case is authorized (only when `security` is declared and it needs a principal). */
-export interface UseCaseAuthorization {
-  roles: string[];
-  /** Permissions any of which admits the principal (map-form roles). */
-  permissions: string[];
-  /** The typed `allow_if`, if any. */
-  rule?: TExpr;
-  /** The leading load after which `allow_if` runs; undefined → first, before any step. */
-  after?: StepIR;
-}
-
-export function useCaseAuthorization(L: TsLayout | { model: TsLayout["model"]; ca: TsLayout["ca"] }, uc: UseCaseIR): UseCaseAuthorization | undefined {
-  if (!L.model.security || !requiresPrincipal(uc)) return undefined;
-  const a = uc.authorize!;
-  const permissions = a.permissions ?? [];
-  if (a.allowIf === undefined) return { roles: a.roles, permissions };
-  const rule = L.ca.exprs.get(formatPath([...a.path, "allow_if"]));
-  if (!rule) throw new Error(`missing typed allow_if of ${uc.name}`);
-  const used = new Set<string>();
-  walkExpr(rule, (n) => {
-    if (n.t === "local") used.add(n.name);
-  });
-  const leading = leadingLoads(uc.steps);
-  let after: StepIR | undefined;
-  for (const l of leading) if (used.has(l.as)) after = l;
-  return { roles: a.roles, permissions, rule, ...(after ? { after } : {}) };
 }
 
 /** `{ roles: ["admin"], permissions: ["invitation.read"] }`: the requirement argument of the authorize checks. */
@@ -543,7 +451,7 @@ export function requirementLiteral(a: { roles: string[]; permissions: string[] }
 
 function authorizationDoc(uc: UseCaseIR, auth: UseCaseAuthorization): string[] {
   const out = [`Authorize: ${requirementText(auth.roles, auth.permissions)}`];
-  if (uc.authorize?.allowIf) out.push(`  allow_if ${uc.authorize.allowIf}${auth.after?.kind === "load" ? ` (after loading ${auth.after.as})` : ""}`);
+  if (principalAuthorize(uc.authorize)?.allowIf) out.push(`  allow_if ${principalAuthorize(uc.authorize)!.allowIf}${auth.after?.kind === "load" ? ` (after loading ${auth.after.as})` : ""}`);
   return out;
 }
 
@@ -553,14 +461,3 @@ function emitAllowIf(c: Code, uc: UseCaseIR, rule: TExpr, ctx: ExprContext): voi
   c.line(`allowIf(${emitExpr(rule, ctx)}, ${tsString(uc.name)});`);
 }
 
-/** Variable → aggregate bindings of one use case (names are unique within a use case). */
-function bindings(steps: StepIR[], out = new Map<string, string>()): Map<string, string> {
-  for (const s of steps) {
-    if (s.kind === "load" || s.kind === "create") out.set(s.as, s.aggregate);
-    if (s.kind === "if") {
-      bindings(s.then, out);
-      bindings(s.else, out);
-    }
-  }
-  return out;
-}

@@ -17,6 +17,10 @@
   "include": [
     "packages/core/src",
     "packages/core/test",
+    "packages/board/src",
+    "packages/board/test",
+    "packages/review/src",
+    "packages/review/test",
     "packages/generator/src",
     "packages/generator/test",
     "packages/cli/src",

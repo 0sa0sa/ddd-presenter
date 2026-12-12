@@ -4,7 +4,7 @@
  * protobuf JSON by translating each call to the REST endpoint that serves it.
  */
 import { toSnake, type ApiSettings } from "@ddd/core";
-import type { CField, ConnectPlan, CProcedure, CType } from "../connect-plan.ts";
+import { renderCType, type CField, type ServicePlan, type Procedure, type CType } from "../service-plan.ts";
 import { queryPath, useCasePath } from "./api.ts";
 import { Code, header, assemble, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
@@ -19,34 +19,21 @@ function enumConst(context: string, name: string): string {
 }
 
 /** The ConnectType expression of a planned type. */
-function typeExpr(t: CType): string {
-  switch (t.t) {
-    case "string":
-    case "int64":
-    case "bool":
-    case "timestamp":
-      return `T.${t.t}`;
-    case "enum":
-      return enumConst(t.context, t.name);
-    case "message":
-      return `msg(${tsString(t.name)})`;
-    case "list":
-      return `list(${typeExpr(t.item)})`;
-  }
-}
+const typeExpr = (t: CType): string =>
+  renderCType(t, { scalar: (name) => `T.${name}`, enum: enumConst, message: (name) => `msg(${tsString(name)})`, list: (item) => `list(${item})` });
 
 /** `f(no, name, type[, true])`. */
 function fieldExpr(field: CField): string {
   return `f(${field.no}, ${tsString(field.name)}, ${typeExpr(field.type)}${field.optional ? ", true" : ""})`;
 }
 
-function connectSchemaFile(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ConnectPlan): TsFile {
+function connectSchemaFile(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ServicePlan): TsFile {
   const mod = P.apiModule("connect-schema");
   const imp = new TsImports(mod);
   const c = new Code();
   imp.value(P.apiModule("connect-runtime"), "f", "result", "T");
   imp.type(P.apiModule("connect-runtime"), "ConnectSchema");
-  const layout = (p: CProcedure) => Ls.find((L) => L.ca.ir.name === p.ca.ir.name)!;
+  const layout = (p: Procedure) => Ls.find((L) => L.ca.ir.name === p.ca.ir.name)!;
   const procedures = new Code();
   for (const p of plan.procedures) {
     const L = layout(p);
@@ -93,7 +80,7 @@ function connectSchemaFile(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: C
 }
 
 /** `generated/api/connect-schema.ts` (shared by the server handler and the client), `connect.ts` (server), `connect-client.ts`. */
-export function connectFiles(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ConnectPlan): TsFile[] {
+export function connectFiles(P: TsPaths, Ls: TsLayout[], api: ApiSettings, plan: ServicePlan): TsFile[] {
   return [connectSchemaFile(P, Ls, api, plan), connectServerFile(P, api), connectClientFile(P, api)];
 }
 
@@ -117,7 +104,8 @@ function connectServerFile(P: TsPaths, api: ApiSettings): TsFile {
   c.line("export function createConnectHandler(");
   c.indent(() => c.line("...args: Parameters<typeof createApiHandler>"));
   c.block("): (request: Request) => Promise<Response>", () => {
-    c.line(`return connectHandler(createApiHandler(...args), connectSchema, { basePath: ${tsString(api.basePath)} });`);
+    c.line(`const options = { basePath: ${tsString(api.basePath)}, maxBodyBytes: args[1]?.maxBodyBytes };`);
+    c.line("return connectHandler(createApiHandler(...args), connectSchema, options);");
   });
   return { path: P.file(mod), content: assemble(header(P.model), "The Connect protocol over the HTTP API: the rpcs of the model's protobuf contract.", imp, c.toString()) };
 }
@@ -155,7 +143,7 @@ function connectClientFile(P: TsPaths, api: ApiSettings): TsFile {
  * codec, method), every unwired procedure answers a Connect error, request messages round-trip between protobuf
  * JSON and the HTTP API's JSON, and the error code mapping.
  */
-export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ConnectPlan): TsFile | undefined {
+export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ServicePlan): TsFile | undefined {
   // (codec round trips, protocol edges and error codes; the official client is exercised by the example's interop test)
   const L = Ls[0];
   if (!L) return undefined;
@@ -174,9 +162,11 @@ export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ConnectP
   c.doc("Nothing is wired: every procedure reaches the HTTP API, which serves none of them (or asks for credentials).");
   c.line("const handler = createConnectHandler({});");
   c.line();
+  c.line('const JSON_TYPE = { "content-type": "application/json" };');
+  c.line();
   c.block("function call(path: string, init: RequestInit = {}): Promise<Response>", () => {
-    c.line('const headers = { "content-type": "application/json" };');
-    c.line('return handler(new Request(`${BASE}${path}`, { method: "POST", headers, body: "{}", ...init }));');
+    c.line('const request = { method: "POST", headers: JSON_TYPE, body: "{}", ...init };');
+    c.line("return handler(new Request(BASE + path, request));");
   });
   c.line();
   c.block("async function bodyOf(response: Response): Promise<unknown>", () => {
@@ -219,6 +209,10 @@ export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ConnectP
       if (firstUseCase) {
         c.line(`const xml = await call(${tsString(firstUseCase)}, { headers: { "content-type": "application/xml" } });`);
         c.line("expect(xml.status).toBe(415);");
+        c.comment("A body over the HTTP API's maxBodyBytes (default 1 MiB) is refused before it is read whole.");
+        c.line(`const large = await call(${tsString(firstUseCase)}, { body: JSON.stringify({ x: " ".repeat(1_100_000) }) });`);
+        c.line('expect(large.headers.get("ddd-http-status")).toBe("413");');
+        c.line('expect(await bodyOf(large)).toMatchObject({ code: "resource_exhausted" });');
         const get = `new Request(\`\${BASE}${firstUseCase}\`)`;
         if (strWidth(`    const get = await handler(${get});`) <= PRINT_WIDTH) c.line(`const get = await handler(${get});`);
         else c.open("const get = await handler(", () => c.line(`${get},`), ");");
@@ -226,6 +220,27 @@ export function connectTestFile(Ls: TsLayout[], api: ApiSettings, plan: ConnectP
         c.line('expect(get.headers.get("allow")).toBe("POST");');
       }
     }, ");");
+    if (firstUseCase) {
+      imp.value(L.apiModule("connect-runtime"), "connectFetch", "connectHandler");
+      c.line();
+      c.doc("Error details (one issue per invalid field) can be large: they travel in the Connect error body, not in a header a proxy would refuse, and the generated client rebuilds the HTTP API's error from them.");
+      c.block('test("error details travel in the Connect error body", async () =>', () => {
+        c.line('const issue = (i: number) => ({ path: `items.${String(i)}`, message: "Too small" });');
+        c.line("const issues = Array.from({ length: 500 }, (_, i) => issue(i));");
+        c.line('const error = { code: "constraint_violation", message: "Invalid", details: { issues } };');
+        c.line("const rest = () => Promise.resolve(Response.json(error, { status: 400 }));");
+        c.line(`const connect = connectHandler(rest, connectSchema, { basePath: ${tsString(api.basePath)} });`);
+        c.line(`const path = ${tsString(firstUseCase)};`);
+        c.line('const post = { method: "POST", headers: JSON_TYPE, body: "{}" };');
+        c.line("const response = await connect(new Request(BASE + path, post));");
+        c.line('expect(response.headers.get("ddd-error-details")).toBeNull();');
+        c.line(`const client = connectFetch(connectSchema, { basePath: ${tsString(api.basePath)}, fetch: connect });`);
+        c.line('const url = "http://localhost" + (connectSchema.procedures[path]?.path ?? "");');
+        c.line("const back = await client(new Request(url, post));");
+        c.line("expect(back.status).toBe(400);");
+        c.line("expect(await bodyOf(back)).toEqual(error);");
+      }, ");");
+    }
     c.line();
     c.block('test("an unwired procedure answers a Connect error", async () =>', () => {
       c.block("for (const path of Object.keys(connectSchema.procedures))", () => {

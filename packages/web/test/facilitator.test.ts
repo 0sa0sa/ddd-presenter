@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Board, BoardGhost, FacilitatorMessage } from "@ddd/core";
+import type { Board, BoardGhost, FacilitatorMessage } from "@ddd/board";
 import { acceptGhosts } from "../src/lib/boardOps.ts";
 import { FACILITATOR_KEEP, facilitatorStorageKey, ghostsToAdd, historyFor, loadConversation, saveConversation } from "../src/lib/facilitator.ts";
 

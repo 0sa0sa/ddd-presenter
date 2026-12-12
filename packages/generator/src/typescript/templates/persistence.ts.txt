@@ -201,8 +201,8 @@ export function activeKeys(spec: QuerySpec, search: string | null): ReadonlyArra
     (key) => key.column !== null || (spec.search !== null && search !== null),
   );
 }
-
 //#if security
+
 /**
  * The caller a protected query runs for: its id and the values its `principal:` filters compare
  * with. Cursors are bound to it, so a cursor issued to one caller is rejected for another.
@@ -215,17 +215,25 @@ export interface QueryScope {
   readonly tenant?: string;
   //#endif
 }
+//#endif
 
 /**
+//#if security
  * What a cursor is bound to: the query, its order, the search text, the parameters and, for a
  * protected query, the caller (canonical JSON, hashed). A cursor reused with other parameters or
  * by another principal no longer matches.
+//#else
+ * What a cursor is bound to: the query, its order, the search text and the parameters (canonical
+ * JSON, hashed). A cursor reused with other parameters no longer matches.
+//#endif
  */
 export function queryFingerprint(
   spec: QuerySpec,
   params: Readonly<Record<string, unknown>>,
   search: string | null,
+  //#if security
   scope?: QueryScope,
+  //#endif
 ): string {
   const order = activeKeys(spec, search).map(
     (key) => `${key.column ?? "relevance"} ${key.direction}`,
@@ -236,34 +244,15 @@ export function queryFingerprint(
       .sort()
       .map((name) => [name, String(sqlParam(values[name]))]);
   const parts: unknown[] = [spec.name, order, search, canonicalValues(params)];
+  //#if security
   if (scope !== undefined) parts.push(scope.principal, canonicalValues(scope.values));
+  //#endif
   //#if tenancy
   if (scope?.tenant !== undefined) parts.push(scope.tenant);
   //#endif
   const canonical = JSON.stringify(parts);
   return createHash("sha256").update(canonical).digest("base64url").slice(0, 22);
 }
-//#else
-/**
- * What a cursor is bound to: the query, its order, the search text and the parameters (canonical
- * JSON, hashed). A cursor reused with other parameters no longer matches.
- */
-export function queryFingerprint(
-  spec: QuerySpec,
-  params: Readonly<Record<string, unknown>>,
-  search: string | null,
-): string {
-  const order = activeKeys(spec, search).map(
-    (key) => `${key.column ?? "relevance"} ${key.direction}`,
-  );
-  const values = Object.keys(params)
-    .filter((name) => params[name] !== null && params[name] !== undefined)
-    .sort()
-    .map((name) => [name, String(sqlParam(params[name]))]);
-  const canonical = JSON.stringify([spec.name, order, search, values]);
-  return createHash("sha256").update(canonical).digest("base64url").slice(0, 22);
-}
-//#endif
 
 /** The arguments of a query's `execute` beyond its parameters. */
 export interface PageInput {
@@ -272,24 +261,15 @@ export interface PageInput {
   readonly limit?: number | null | undefined;
 }
 
-//#if security
 /**
+//#if security
  * Runs a query: trims the search text (blank = no search), clamps the limit to the query's maximum,
  * checks and decodes the cursor (bound to `scope`'s caller for a protected query), calls the reader
  * with the scope and encodes the cursor of the next page.
- */
-export async function runQuery<P extends Readonly<Record<string, unknown>>, T>(
-  spec: QuerySpec,
-  codec: CursorCodec,
-  params: P,
-  input: PageInput,
-  read: (request: QueryRequest<P>) => Awaitable<QueryResult<T>>,
-  scope?: QueryScope,
-): Promise<Page<T>> {
 //#else
-/**
  * Runs a query: trims the search text (blank = no search), clamps the limit to the query's maximum,
  * checks and decodes the cursor, calls the reader and encodes the cursor of the next page.
+//#endif
  */
 export async function runQuery<P extends Readonly<Record<string, unknown>>, T>(
   spec: QuerySpec,
@@ -297,8 +277,10 @@ export async function runQuery<P extends Readonly<Record<string, unknown>>, T>(
   params: P,
   input: PageInput,
   read: (request: QueryRequest<P>) => Awaitable<QueryResult<T>>,
+  //#if security
+  scope?: QueryScope,
+  //#endif
 ): Promise<Page<T>> {
-//#endif
   const text = input.search?.trim() ?? "";
   const search = spec.search !== null && text !== "" ? text : null;
   const limit = Math.min(input.limit ?? spec.size, spec.maxSize);

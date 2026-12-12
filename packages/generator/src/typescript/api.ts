@@ -1,9 +1,9 @@
 /**
  * HTTP API of the TypeScript target (`generation.typescript.api`): a framework-agnostic contract, a Web-standard
  * server handler, a typed client and TanStack Query (v5) query factories (keys + queryOptions) and mutationOptions. Design notes and the
- * TkDodo rules the client follows: docs/09 §18; contract: docs/05 §8.
+ * TkDodo rules the client follows: docs/09 §18; contract: docs/product/05-generation-and-architecture.md §8.
  */
-import { aggregateScope, effectiveRateLimit, rateLimitKey, type AccessScope, formatPath, requiresPrincipal, servedOverHttp, windowSeconds, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
+import { typescriptSettings, aggregateScope, type AccessScope, servedOverHttp, type AggregateIR, type ApiSettings, type AuthorizeIR, type RateLimitIR, type StepIR, type Type, type UseCaseIR } from "@ddd/core";
 import { useCaseClass } from "./application.ts";
 import { assemble, Code, header, TsImports, tsString } from "./code.ts";
 import { file, type TsFile } from "./domain.ts";
@@ -11,9 +11,11 @@ import type { TsLayout, TsPaths } from "./layout.ts";
 import { camel, ident, kebab, pascal, prop, toSnake } from "./names.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { zodSchema } from "./types.ts";
-import { protectedAggregates, readAccessName } from "./security.ts";
-import { contextPlans, hasQueries, inputName, itemName, pageName, protectedQuery, queryClass } from "./queries.ts";
-import type { QueryPlan } from "@ddd/core";
+import { readAccessName } from "./security.ts";
+import { inputName, itemName, pageName, queryClass } from "./queries.ts";
+import type { QueryPlan } from "../query-plan.ts";
+import { contextQueryPlans, hasQueries, protectedAggregates } from "../shared.ts";
+import { procedureSecurity, queryErrors, readErrors, useCaseErrors, type ErrorStatus, type ProcedureAuth, type ProcedureRateLimit } from "../service-plan.ts";
 
 /** `readonly name?: Pick<Type, "member">;` at `depth`, broken like Prettier breaks long type arguments. */
 function pickLine(c: Code, depth: number, name: string, type: string, member: string): void {
@@ -25,42 +27,38 @@ function pickLine(c: Code, depth: number, name: string, type: string, member: st
   c.open(`readonly ${name}?: Pick<`, () => c.line(`${type},`).line(`${tsString(member)}`), ">;");
 }
 
-export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 422;
-
 /** Use cases with an endpoint: all but `authorize: internal` (run in-process only, e.g. by a policy). */
 export function servedUseCases(L: TsLayout): UseCaseIR[] {
   return L.ca.ir.useCases.filter(servedOverHttp);
 }
 
 /** `{ kind: "principal", roles: [...] }` / `{ kind: "public" }`: who may call an endpoint (contract). */
-function authObject(a: AuthorizeIR | undefined, scope: AccessScope = "none"): string {
-  if (a?.kind !== "principal") return '{ kind: "public" }';
+function authObject(a: ProcedureAuth): string {
+  if (a.kind === "public") return '{ kind: "public" }';
   // With tenancy the contract records the permissions and whether the endpoint runs in the caller's tenant.
-  const extra = [...(a.permissions?.length ? [`permissions: [${a.permissions.map(tsString).join(", ")}]`] : []), ...(scope === "tenant" ? ["tenant: true"] : [])];
+  const extra = [...(a.permissions.length ? [`permissions: [${a.permissions.map(tsString).join(", ")}]`] : []), ...(a.tenant ? ["tenant: true"] : [])];
   return `{ kind: "principal", roles: [${a.roles.map(tsString).join(", ")}]${extra.map((x) => `, ${x}`).join("")} }`;
 }
 
 /** The contract's rate limit of an endpoint (`name` is the policy name in the RateLimit headers). */
-function rateLimitObject(name: string, limit: RateLimitIR | undefined): string {
+function rateLimitObject(limit: ProcedureRateLimit | undefined): string {
   if (!limit) return "null";
-  return `{ name: ${tsString(name)}, requests: ${limit.requests}, windowSeconds: ${windowSeconds(limit)}, by: ${tsString(limit.by)} }`;
+  return `{ name: ${tsString(limit.name)}, requests: ${limit.requests}, windowSeconds: ${limit.windowSeconds}, by: ${tsString(limit.by)} }`;
 }
 
 /** Contract lines of an endpoint's authorization and rate limit (only with `security`). */
-function securityLines(c: Code, L: TsLayout, owner: { authorize?: AuthorizeIR; rateLimit?: RateLimitIR | "none" }, name: string, scope: AccessScope = "none"): void {
+function securityLines(c: Code, L: TsLayout, owner: { name: string; authorize?: AuthorizeIR; rateLimit?: RateLimitIR | "none" }, name: string, scope: AccessScope = "none"): void {
   if (!L.model.security) return;
-  c.line(`auth: ${authObject(owner.authorize, scope)},`);
-  const declared = effectiveRateLimit(L.model, owner);
-  // `by: tenant` counts per tenant only where there is one (else per principal, or per IP without one).
-  const effective = declared && L.model.security.tenancy ? { ...declared, by: rateLimitKey(declared, scope, owner.authorize?.kind === "principal") } : declared;
-  const limit = rateLimitObject(name, effective);
+  const { auth, rateLimit } = procedureSecurity(L.model, owner, scope, name);
+  c.line(`auth: ${authObject(auth)},`);
+  const limit = rateLimitObject(rateLimit);
   if (strWidth(`      rateLimit: ${limit},`) <= PRINT_WIDTH) c.line(`rateLimit: ${limit},`);
   else {
-    const l = effective!;
+    const l = rateLimit!;
     c.open("rateLimit: {", () => {
-      c.line(`name: ${tsString(name)},`);
+      c.line(`name: ${tsString(l.name)},`);
       c.line(`requests: ${l.requests},`);
-      c.line(`windowSeconds: ${windowSeconds(l)},`);
+      c.line(`windowSeconds: ${l.windowSeconds},`);
       c.line(`by: ${tsString(l.by)},`);
     }, "},");
   }
@@ -145,83 +143,6 @@ function walk(steps: StepIR[], fn: (s: StepIR) => void): void {
   }
 }
 
-function errorCode(L: TsLayout, name: string): string {
-  if (name === "AggregateNotFound") return "aggregate_not_found";
-  if (name === "ConstraintViolation") return "constraint_violation";
-  return L.ca.ir.errors.find((e) => e.name === name)?.code ?? toSnake(name);
-}
-
-/**
- * Domain error code → HTTP status for one use case: 400 constraint violations, 404 the load steps' not-found errors,
- * 409 the state guards its operations and factories require, 422 every other domain error it can raise (explicit
- * `fail`, invariants of the aggregates it changes and of the value objects in its input). The first status wins.
- */
-export function useCaseErrors(L: TsLayout, uc: UseCaseIR): Map<string, ErrorStatus> {
-  const out = new Map<string, ErrorStatus>([["constraint_violation", 400]]);
-  if (L.model.security && requiresPrincipal(uc)) {
-    out.set("unauthenticated", 401);
-    out.set("not_authorized", 403);
-  }
-  const add = (name: string, status: ErrorStatus) => {
-    const code = errorCode(L, name);
-    if (!out.has(code)) out.set(code, status);
-  };
-  const changed: AggregateIR[] = [];
-  const vars = new Map<string, string>();
-  const guardErrors = (ag: AggregateIR, require: string[]) => {
-    for (const r of require) {
-      const g = ag.stateGuards.find((x) => x.name === r.replace(/\(.*$/s, "").trim());
-      if (g) add(g.error, 409);
-    }
-  };
-  walk(uc.steps, (s) => {
-    if (s.kind === "load") {
-      vars.set(s.as, s.aggregate);
-      add(s.notFound ?? "AggregateNotFound", 404);
-    }
-  });
-  walk(uc.steps, (s) => {
-    if (s.kind === "invoke") {
-      const ag = L.aggregate(vars.get(s.target) ?? "");
-      const op = ag?.operations.find((o) => o.name === s.operation);
-      if (ag && op) {
-        guardErrors(ag, op.require);
-        changed.push(ag);
-      }
-    }
-    if (s.kind === "create") {
-      const ag = L.aggregate(s.aggregate);
-      const f = ag?.factories.find((x) => x.name === s.factory);
-      if (ag && f) {
-        guardErrors(ag, f.require);
-        changed.push(ag);
-      }
-    }
-  });
-  walk(uc.steps, (s) => {
-    if (s.kind === "fail") add(s.error, 422);
-  });
-  for (const ag of changed) for (const o of [ag, ...ag.entities]) for (const inv of o.invariants) add(inv.error, 422);
-  const seen = new Set<string>();
-  const voInvariants = (t: Type) => {
-    if (t.k === "optional") voInvariants(t.inner);
-    else if (t.k === "list") voInvariants(t.item);
-    else if (t.k === "vo" && !seen.has(t.name)) {
-      seen.add(t.name);
-      for (const inv of L.ca.ir.valueObjects.find((v) => v.name === t.name)?.invariants ?? []) add(inv.error, 422);
-      L.fieldTypes(t.name).forEach(voInvariants);
-    }
-  };
-  L.fieldTypes(uc.command).forEach(voInvariants);
-  // A context with queries gets PostgreSQL repositories: saving may lose an optimistic-locking race (409).
-  let saves = false;
-  walk(uc.steps, (s) => {
-    if (s.kind === "save") saves = true;
-  });
-  if (saves && hasQueries(L)) add("ConcurrencyConflict", 409);
-  return out;
-}
-
 /**
  * A query key a successful run of a use case makes stale: the detail of the loaded aggregate by an input field, every
  * detail of the aggregate (the identity is computed), or its lists.
@@ -239,7 +160,7 @@ export function invalidations(L: TsLayout, uc: UseCaseIR): Invalidation[] {
   });
   walk(uc.steps, (s) => {
     if (s.kind === "load") {
-      const by = L.ca.exprs.get(formatPath([...s.path, "by"]));
+      const by = s.typed?.by;
       const byInput = by?.t === "local" && inputs.has(by.name) ? by.name : undefined;
       bound.set(s.as, { aggregate: s.aggregate, created: false, ...(byInput ? { byInput } : {}) });
     }
@@ -355,7 +276,7 @@ export function contextContractFile(L: TsLayout, api: ApiSettings): TsFile {
     else c.block(`export const ${jsonName(o.name)} = z.object(`, () => c.lines_(fields), ");");
     c.line(`export type ${jsonName(o.name)} = z.output<typeof ${jsonName(o.name)}>;`);
   }
-  const plans = contextPlans(L);
+  const plans = contextQueryPlans(L);
   for (const plan of plans) {
     const ag = plan.aggregate;
     const fields = plan.returns.map((f) => `${prop(f)}: ${jsonSchema(L, L.tsFieldType(ag.name, f)!, imp, ag.fields.find((x) => x.name === f)?.constraints ?? {})},`);
@@ -404,8 +325,7 @@ export function contextContractFile(L: TsLayout, api: ApiSettings): TsFile {
           c.line(`id: ${zodSchema(L.tsFieldType(ag.name, ag.identity)!, imp, L, ag.fields.find((f) => f.name === ag.identity)?.constraints ?? {})},`);
           c.line(`idType: ${idKind(L, ag) === "integer" ? '"number"' : '"string"'},`);
           c.line(`output: ${jsonName(ag.name)},`);
-          const secured = !!L.model.security && requiresPrincipal(ag);
-          c.line(`errors: { constraint_violation: 400, ${secured ? "unauthenticated: 401, not_authorized: 403, " : ""}aggregate_not_found: 404 },`);
+          c.line(`errors: ${errorsObject(readErrors(L.model, ag))},`);
           securityLines(c, L, ag, `read_${toSnake(ag.name)}`, aggregateScope(L.model.security, ag));
         }, "),");
       }
@@ -433,8 +353,7 @@ export function contextContractFile(L: TsLayout, api: ApiSettings): TsFile {
             c.line(`input: ${inputName(plan)}Schema,`);
             c.block("params:", () => c.lines_(params), ",");
             c.line(`output: ${pageName(plan)}Json,`);
-            const secured = protectedQuery(L, plan);
-            c.line(`errors: { constraint_violation: 400, invalid_cursor: 400${secured ? ", unauthenticated: 401, not_authorized: 403" : ""} },`);
+            c.line(`errors: ${errorsObject(queryErrors(L, plan))},`);
             securityLines(c, L, plan.query, plan.query.name, aggregateScope(L.model.security, plan.aggregate));
           }, "),");
         }
@@ -494,7 +413,7 @@ export function serverFile(P: TsPaths, Ls: TsLayout[]): TsFile {
           imp.value(P.apiModule("query-runtime"), "queryRoute");
           imp.namespace(L.queries, `${ns}Queries`);
           c.block("readonly queries?:", () => {
-            for (const plan of contextPlans(L)) {
+            for (const plan of contextQueryPlans(L)) {
               pickLine(c, 3, queryKey(plan), `${ns}Queries.${queryClass(plan)}`, "execute");
               routes.push(`queryRoute(contract.${key}.queries.${queryKey(plan)}, (d) => d.${key}?.queries?.${queryKey(plan)}),`);
             }
@@ -605,7 +524,7 @@ export function clientFile(P: TsPaths, Ls: TsLayout[]): TsFile {
         if (hasQueries(L)) {
           imp.value(P.apiModule("query-runtime"), "queryCaller");
           c.block("queries:", () => {
-            for (const plan of contextPlans(L)) c.line(`${queryKey(plan)}: queryCaller(transport, queries.${queryKey(plan)}, errors),`);
+            for (const plan of contextQueryPlans(L)) c.line(`${queryKey(plan)}: queryCaller(transport, queries.${queryKey(plan)}, errors),`);
           }, ",");
         }
       }, ";");
@@ -645,7 +564,7 @@ export function queriesFile(L: TsLayout): TsFile {
   const c = new Code();
   const key = contextKey(L);
   const scope = kebab(L.ca.ir.name);
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const aggregates = L.ca.ir.aggregates;
   for (const ag of aggregates) {
     c.line();
@@ -672,7 +591,7 @@ export function queriesFile(L: TsLayout): TsFile {
           const kind = idKind(L, ag);
           const T = idParam(kind);
           const call = (id: string) => `api.${key}.aggregates.${prop(toSnake(ag.name))}(${id}, { signal })`;
-          const own = contextPlans(L).filter((p) => p.aggregate.name === ag.name);
+          const own = contextQueryPlans(L).filter((p) => p.aggregate.name === ag.name);
           c.block(`${aggregateKey(ag.name)}:`, () => {
             c.line(`all: () => [{ ...${base} }] as const,`);
             if (own.length) c.comment(`Prefix of every list query of ${ag.name} (${own.map(queryKey).join(", ")}): the mutations that save it invalidate them.`);
@@ -799,6 +718,12 @@ export function apiQueriesFile(P: TsPaths, Ls: TsLayout[]): TsFile {
       "await queryClient.query(queries.<context>.<aggregate>.detail(id)); // route loader, SSR",
       "queryClient.invalidateQueries({ queryKey: queries.<context>.<aggregate>.all() });",
       "```",
+      ...(P.model.security
+        ? [
+            "",
+            `The keys do not name the caller, so the cache belongs to one signed-in principal: when the token's principal${P.model.security.tenancy ? " or its active tenant" : ""} changes (sign-out, another user${P.model.security.tenancy ? ", switching tenant" : ""}), call \`queryClient.clear()\` so no query serves the previous caller's data.`,
+          ]
+        : []),
     ].join("\n"),
     withQueries,
     queriesCreator,

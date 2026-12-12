@@ -63,7 +63,7 @@ export function LoginPage({ onLogin }: { onLogin: () => void }) {
         <form className="stack" onSubmit={submit}>
           <label className="field">
             ユーザー名
-            <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" pattern="[A-Za-z0-9_.\-]+" maxLength={40} required />
+            <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" pattern="[A-Za-z0-9_.@+\-]+" maxLength={100} required />
           </label>
           <label className="field">
             パスワード
@@ -95,7 +95,7 @@ export function LoginPage({ onLogin }: { onLogin: () => void }) {
                 if (devName.trim()) devLogin(devName.trim());
               }}
             >
-              <input aria-label="ユーザー名（簡易ログイン）" value={devName} onChange={(e) => setDevName(e.target.value)} pattern="[A-Za-z0-9_.\-]+" maxLength={40} placeholder="ユーザー名" />
+              <input aria-label="ユーザー名（簡易ログイン）" value={devName} onChange={(e) => setDevName(e.target.value)} pattern="[A-Za-z0-9_.@+\-]+" maxLength={100} placeholder="ユーザー名" />
               <button type="submit" disabled={busy}>
                 名前だけで入る
               </button>

@@ -74,4 +74,21 @@ describe("server messages in Japanese", () => {
     expect(localizeMessage("A board can hold up to 3000 stickies")).toBe("ボードに置ける付箋は 3000 枚までです");
     expect(localizeMessage("Something new")).toBe("Something new");
   });
+
+  test("an error code the server sends is kept, and explains a message the client does not know", async () => {
+    const e = await error(request("PUT", "/api/x", undefined, fakeFetch(() => Response.json({ error: "Something new", code: "forbidden" }, { status: 403 }))));
+    expect(e.code).toBe("forbidden");
+    expect(describeError(e)).toBe("この操作は許可されていません（Something new）");
+    const known = await error(request("POST", "/api/x", undefined, fakeFetch(() => Response.json({ error: "Only bob can change their comment", code: "forbidden" }, { status: 403 }))));
+    expect(describeError(known)).toContain("bob さんのコメントは本人しか変えられません");
+  });
+
+  test("a server without codes, or with an unknown code, keeps the message mapping", async () => {
+    const old = await error(request("POST", "/api/login", undefined, fakeFetch(() => Response.json({ error: "Invalid username or password" }, { status: 401 }))));
+    expect(old.code).toBeUndefined();
+    expect(describeError(old)).toBe("ユーザー名かパスワードが違います");
+    const unknown = await error(request("GET", "/api/x", undefined, fakeFetch(() => Response.json({ error: "Odd", code: "brand_new" }, { status: 400 }))));
+    expect(unknown.code).toBeUndefined();
+    expect(describeError(unknown)).toBe("Odd");
+  });
 });

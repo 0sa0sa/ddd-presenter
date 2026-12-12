@@ -5,25 +5,178 @@ export * from "./expr.ts";
 export * from "./checker.ts";
 export * from "./parse.ts";
 export * from "./validate.ts";
+export * from "./typed.ts";
 export * from "./queries.ts";
+export * from "./sql.ts";
 export * from "./usage.ts";
 export * from "./rulecheck.ts";
 export * from "./edit.ts";
 export * from "./diff.ts";
 export * from "./language.ts";
-export * from "./discovery.ts";
-export * from "./assist.ts";
-export * from "./workshop.ts";
-export * from "./sync.ts";
-export * from "./drawio.ts";
 export * from "./security.ts";
 export * from "./architecture.ts";
 export * from "./architecture-render.ts";
 export * from "./split/index.ts";
-export * from "./facilitator.ts";
 export * from "./statemachine.ts";
-export * from "./review.ts";
-export * from "./flows.ts";
-export { conditionWords } from "./conditions.ts";
 export * from "./proofs.ts";
-export * from "./behavior.ts";
+export * from "./semantics.ts";
+export * from "./operation-plan.ts";
+export * from "./symbols.ts";
+export * from "./symbol-service.ts";
+export * from "./names.ts";
+export * from "./text-escape.ts";
+
+// Last, so every module of this package has run before @ddd/board and @ddd/review (which import it) start.
+/** @deprecated Moved to @ddd/board (ARCH-4). Import from "@ddd/board"; these re-exports go in the next release. */
+export {
+  addModelElementsToBoard,
+  type AggregateCandidate,
+  analyzeBoard,
+  applyBoardOps,
+  type Board,
+  type BoardCollection,
+  type BoardComment,
+  type BoardConnector,
+  type BoardFrame,
+  type BoardGhost,
+  boardGhosts,
+  type BoardItem,
+  type BoardLane,
+  type BoardModelComparison,
+  type BoardOp,
+  type BoardPlan,
+  boardToDrawio,
+  boardToModel,
+  boardToSvg,
+  commandTextFor,
+  compareBoardWithModel,
+  compressDrawioPage,
+  type ContextLink,
+  contextMap,
+  decodeEntities,
+  DEFAULT_VOTES,
+  diffBoard,
+  type DrawioColor,
+  type DrawioEdge,
+  type DrawioImport,
+  type DrawioPage,
+  type DrawioParseResult,
+  type DrawioShape,
+  type DrawioTarget,
+  drawioToBoard,
+  duplicateStickies,
+  emptyBoard,
+  eventNameFor,
+  eventTextFor,
+  type FacilitatorAnswer,
+  facilitatorBrief,
+  type FacilitatorBrief,
+  type FacilitatorMessage,
+  facilitatorTurn,
+  type FacilitatorTurn,
+  type Finding,
+  frameOf,
+  guessNoun,
+  type InlineSuggestion,
+  invokerOf,
+  isPastTense,
+  itemsInFrame,
+  MAX_DRAWIO_INFLATED,
+  MAX_DRAWIO_INPUT,
+  MAX_IMPORTED_STICKIES,
+  MAX_SUGGESTIONS,
+  type ModelElementRef,
+  modelElements,
+  type NameRequest,
+  nextOperation,
+  normalizeBoard,
+  type OperationSketch,
+  operationsRunBy,
+  parseBoardOps,
+  parseDrawio,
+  pastParticiple,
+  phaseOf,
+  placeSuggestions,
+  planFromBoard,
+  type PlannedAggregate,
+  type PlannedCommand,
+  type PlannedContext,
+  type PlannedPolicy,
+  planToEdits,
+  type Proposal,
+  type ProposalKind,
+  proposalScope,
+  type ProposalScope,
+  proposeLocally,
+  readProposalAnswer,
+  type ReflectResult,
+  renameOnBoard,
+  retargetGhosts,
+  rulesOf,
+  sampleBoard,
+  scenarioFor,
+  type ScenarioSketch,
+  type Skipped,
+  type StaleSticky,
+  STICKY_KINDS,
+  type StickyKind,
+  type StickyMeta,
+  type StickySuggestion,
+  type Subdomain,
+  SUBDOMAIN_LABEL,
+  suggestAggregates,
+  suggestCodeName,
+  suggestInline,
+  type SyncKind,
+  timelineIssues,
+  toggleVote,
+  useCaseSkeleton,
+  verbFromState,
+  voteRanking,
+  votesLeft,
+  WORKSHOP_PHASES,
+  type WorkshopCheck,
+  type WorkshopPhase,
+  type WorkshopState,
+} from "@ddd/board";
+/** @deprecated Moved to @ddd/review (ARCH-4). Import from "@ddd/review"; these re-exports go in the next release. */
+export {
+  type BehaviorChange,
+  type BehaviorChangeKind,
+  behaviorChanges,
+  conditionWords,
+  type EventEdge,
+  eventFlow,
+  type EventFlowGraph,
+  eventFlowToMermaid,
+  type EventNode,
+  type EventNodeKind,
+  exampleText,
+  flowDiagrams,
+  type FlowDiagrams,
+  type FlowRef,
+  type FlowReviewTarget,
+  flowReviewTargets,
+  flowsMarkdown,
+  type ModelAnswer,
+  parseReviewAnswers,
+  proofDiagnostics,
+  proofQuestions,
+  proofsMarkdown,
+  proofSourceText,
+  REVIEW_CATEGORIES,
+  reviewAnswersTemplate,
+  type ReviewCategory,
+  type ReviewFinding,
+  reviewFindings,
+  reviewMarkdown,
+  type ReviewQuestion,
+  reviewQuestions,
+  type ReviewVerdict,
+  type SeqItem,
+  type SeqMessageStyle,
+  type SeqParticipant,
+  type SeqParticipantKind,
+  type SequenceDiagram,
+  sequenceToMermaid,
+} from "@ddd/review";

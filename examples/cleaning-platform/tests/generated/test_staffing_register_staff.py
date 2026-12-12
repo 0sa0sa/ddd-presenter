@@ -15,7 +15,6 @@ from cleaning_platform.generated.staffing.domain.events import StaffRegistered, 
 from cleaning_platform.generated.staffing.testing import (
     CapturingEventPublisher,
     FakeUnitOfWork,
-    InMemoryStaffMemberRepository,
     SequentialIds,
 )
 
@@ -31,14 +30,13 @@ def test_accepted_invitation_registers_staff() -> None:
     StaffRegistered
     """
     unit_of_work = FakeUnitOfWork()
-    staff_member_repository = InMemoryStaffMemberRepository(unit_of_work)
+    staff_member_repository = unit_of_work.staff_member_repository
     ids = SequentialIds([UUID("00000000-0000-0000-0000-0000000000bb")])
     event_publisher = CapturingEventPublisher()
     use_case = RegisterStaffUseCase(
-        staff_member_repository=staff_member_repository,
+        unit_of_work=unit_of_work,
         ids=ids,
         event_publisher=event_publisher,
-        unit_of_work=unit_of_work,
     )
     command = RegisterStaff(
         invitation_id=UUID("00000000-0000-0000-0000-000000000001"),

@@ -66,7 +66,7 @@ function readQueryString(
 ): Record<string, unknown> {
   const input: Record<string, unknown> = {};
   for (const [name, text] of search) {
-    const param = params[name];
+    const param = Object.hasOwn(params, name) ? params[name] : undefined;
     const issue = (message: string) =>
       new ConstraintViolation(
         { model, issues: [{ path: name, code: "custom", message }] },
@@ -97,7 +97,7 @@ export function queryRoute<D, P, I extends z.ZodType, O extends z.ZodType>(
     errors: endpoint.errors,
     auth: endpoint.auth,
     rateLimit: endpoint.rateLimit,
-    async handle(request, dependencies, _id, principal) {
+    async handle({ request, principal }, dependencies) {
       const query = dependency(dependencies);
       if (query === undefined) return undefined;
       const url = new URL(request.url);

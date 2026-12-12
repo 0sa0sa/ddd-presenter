@@ -26,7 +26,6 @@ from cleaning_platform.generated.cleaning_staff.testing import (
     CapturingEventPublisher,
     FakeUnitOfWork,
     FixedClock,
-    InMemoryCleaningStaffInvitationRepository,
     InMemorySearchInvitationsReader,
     SequentialIds,
     StubExtensions,
@@ -45,14 +44,13 @@ class Connect:
 
     def __init__(self) -> None:
         unit_of_work = FakeUnitOfWork()
-        self.repository = InMemoryCleaningStaffInvitationRepository(unit_of_work)
+        self.repository = unit_of_work.cleaning_staff_invitation_repository
         issue = IssueInvitationUseCase(
-            cleaning_staff_invitation_repository=self.repository,
+            unit_of_work=unit_of_work,
             clock=FixedClock(datetime(2026, 1, 1, 10, tzinfo=UTC)),
             ids=SequentialIds([UUID(int=0xAA), UUID(int=0xAB)]),
             extensions=StubExtensions(),
             event_publisher=CapturingEventPublisher(),
-            unit_of_work=unit_of_work,
         )
         search = SearchInvitationsQuery(
             reader=InMemorySearchInvitationsReader(self.repository),

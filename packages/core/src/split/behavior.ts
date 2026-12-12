@@ -1,10 +1,10 @@
 /**
- * Parser of the .domain (aggregate rules) and .flow (use-case steps, queries, policies) sources (docs/10 §12).
+ * Parser of the .domain (aggregate rules) and .flow (use-case steps, queries, policies) sources (docs/reference/dsl.md §12).
  * Expressions are kept as source text: the existing expression checker reads them exactly as it reads the YAML
  * strings, so the rules mean the same in both formats.
  */
 import { parse as parseYaml } from "yaml";
-import { Cursor, describe, lex, SplitSyntaxError, type Tok } from "./lexer.ts";
+import { Cursor, describe, SplitSyntaxError, type Parsed, type Tok } from "./lexer.ts";
 
 export interface Expr {
   text: string;
@@ -15,7 +15,10 @@ export interface Param {
   name: string;
   type: string;
   required: boolean;
+  /** The comment block above the parameter's line. */
+  doc?: string;
   tok: Tok;
+  typeTok: Tok;
 }
 
 export interface Documented {
@@ -34,6 +37,7 @@ export interface Invariant extends Documented {
 
 export interface Guard extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   expr: Expr;
   error: string;
@@ -42,6 +46,7 @@ export interface Guard extends Documented {
 
 export interface Emit {
   name: string;
+  nameTok: Tok;
   fields: { name: string; value?: Expr; tok: Tok }[];
   when?: Expr;
   tok: Tok;
@@ -55,6 +60,7 @@ export interface Entry {
 
 export interface Factory extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   requires: Expr[];
   fields: Entry[];
@@ -63,6 +69,7 @@ export interface Factory extends Documented {
 
 export interface Operation extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   requires: Expr[];
   changes: Entry[];
@@ -71,8 +78,10 @@ export interface Operation extends Documented {
 
 export interface Extension extends Documented {
   name: string;
+  nameTok: Tok;
   params: Param[];
   returns: string;
+  returnsTok: Tok;
   default?: { value: unknown; tok: Tok };
 }
 
@@ -96,15 +105,15 @@ export interface DomainFile {
 }
 
 export type Stmt =
-  | { kind: "load"; as: string; aggregate: string; by: Expr; notFound?: string; tok: Tok }
+  | { kind: "load"; as: string; aggregate: string; aggregateTok: Tok; by: Expr; notFound?: string; notFoundTok?: Tok; tok: Tok }
   /** `let x = Name.member(arg: expr, ...)`: a factory call when Name is an aggregate, else an ordinary `let`. */
-  | { kind: "call"; as: string; target: string; member: string; args: Entry[]; raw: Expr; tok: Tok }
+  | { kind: "call"; as: string; target: string; member: string; memberTok: Tok; args: Entry[]; raw: Expr; tok: Tok }
   | { kind: "let"; name: string; value: Expr; tok: Tok }
-  | { kind: "invoke"; target: string; operation: string; args: Entry[]; tok: Tok }
+  | { kind: "invoke"; target: string; operation: string; operationTok: Tok; args: Entry[]; tok: Tok }
   | { kind: "save"; target: string; tok: Tok }
-  | { kind: "publish"; event: string; afterCommit: boolean; tok: Tok }
+  | { kind: "publish"; event: string; eventTok: Tok; afterCommit: boolean; tok: Tok }
   | { kind: "if"; condition: Expr; then: Stmt[]; else: Stmt[]; tok: Tok }
-  | { kind: "fail"; error: string; tok: Tok }
+  | { kind: "fail"; error: string; errorTok: Tok; tok: Tok }
   | { kind: "return"; value: Expr; tok: Tok }
   | { kind: "authorize"; expr: Expr; tok: Tok };
 
@@ -122,6 +131,8 @@ export interface Filter {
   principal?: string;
   value?: unknown;
   hasValue: boolean;
+  /** The literal when it is one bare word (an enum value). */
+  valueTok?: Tok;
   tok: Tok;
 }
 
@@ -129,18 +140,23 @@ export interface Query extends Documented {
   name: string;
   params: { name: string; tok: Tok }[];
   from: string;
+  fromTok: Tok;
   authorize?: Expr;
   where: Filter[];
-  search?: { param: string; fields: string[]; mode: string; minSimilarity?: number; tok: Tok };
+  search?: { param: string; fields: string[]; fieldToks: Tok[]; mode: string; minSimilarity?: number; tok: Tok };
   orderBy: { field: string; direction?: string; tok: Tok }[];
   page?: { size: number; maxSize?: number; tok: Tok };
   returns?: string[];
+  returnToks?: Tok[];
 }
 
 export interface Policy extends Documented {
   name: string;
+  nameTok: Tok;
   event: string;
+  eventTok: Tok;
   run: string;
+  runTok: Tok;
   args: Entry[];
 }
 
@@ -155,25 +171,32 @@ export interface FlowFile {
 const OPEN = new Set(["(", "["]);
 const CLOSE = new Set([")", "]"]);
 
-/** Reads an expression up to (not including) a stop: end of line, `,` `{` `}` or an unmatched `)` / `]` at depth 0, or a stop keyword. */
+/**
+ * Reads an expression up to (not including) a stop: end of line, `,` `{` `}` or an unmatched `)` / `]` at depth 0,
+ * or a stop keyword. A `(` or `[` still open at a `{`, a `}` or the end of the file is an error: expressions hold no
+ * braces, so the rest belongs to the statements after it.
+ */
 function expr(c: Cursor, stops: readonly string[] = [], what = "an expression"): Expr {
   const first = c.peek();
   let last: Tok | undefined;
-  let depth = 0;
+  const open: Tok[] = [];
   for (;;) {
     const t = c.toks[c.p]!;
+    if (open.length && (t.k === "eof" || (t.k === "punct" && (t.v === "{" || t.v === "}")))) {
+      throw new SplitSyntaxError(`Unclosed "${open.at(-1)!.v}" in ${what}`, open.at(-1)!);
+    }
     if (t.k === "eof") break;
     if (t.k === "nl") {
-      if (depth === 0) break;
+      if (!open.length) break;
       c.p++;
       continue;
     }
-    if (depth === 0) {
+    if (!open.length) {
       if (t.k === "punct" && (t.v === "," || t.v === "{" || t.v === "}" || CLOSE.has(t.v))) break;
       if (t.k === "id" && stops.includes(t.v)) break;
     }
-    if (t.k === "punct" && OPEN.has(t.v)) depth++;
-    if (t.k === "punct" && CLOSE.has(t.v)) depth--;
+    if (t.k === "punct" && OPEN.has(t.v)) open.push(t);
+    if (t.k === "punct" && CLOSE.has(t.v)) open.pop();
     last = t;
     c.p++;
   }
@@ -181,14 +204,14 @@ function expr(c: Cursor, stops: readonly string[] = [], what = "an expression"):
   return { text: c.text(first, last), tok: first };
 }
 
-/** End of a statement: a newline, or a `}` / end of file that the caller consumes. */
+/** End of a statement: a newline, or a `}` / end of file / top-level declaration that the caller reads next. */
 function endStatement(c: Cursor, what: string): void {
   const t = c.toks[c.p]!;
   if (t.k === "nl") {
     c.newlines();
     return;
   }
-  if (t.k === "eof" || (t.k === "punct" && t.v === "}")) return;
+  if (t.k === "eof" || (t.k === "punct" && t.v === "}") || c.atDeclaration()) return;
   throw new SplitSyntaxError(`Unexpected ${describe(t)} after ${what}`, t, "Write one statement per line");
 }
 
@@ -219,7 +242,7 @@ function params(c: Cursor): Param[] {
     c.expect(":", `after parameter ${name.v}`);
     const type = typeExpr(c);
     const optional = !!c.accept("?");
-    out.push({ name: name.v, type: type.text, required: !optional, tok: name });
+    out.push({ name: name.v, type: type.text, required: !optional, ...(name.doc !== undefined ? { doc: name.doc } : {}), tok: name, typeTok: type.tok });
     c.newlines();
     if (!c.accept(",")) break;
     c.newlines();
@@ -277,24 +300,42 @@ function entries(c: Cursor, shorthandValue: boolean): { key: string; value?: Exp
   return out;
 }
 
-function header(c: Cursor): { context: string; tok: Tok } {
+/** `context <Name>` on the first line; undefined (and reported) when it is not there. */
+function header(c: Cursor): { context: string; tok: Tok } | undefined {
   c.newlines();
-  const kw = c.peek();
-  if (!c.is("context")) throw new SplitSyntaxError(`Expected "context <Name>" at the top of the file but found ${describe(kw)}`, kw);
-  c.next();
-  const name = c.ident("the context name");
-  endStatement(c, "the context name");
-  return { context: name.v, tok: name };
+  let out: { context: string; tok: Tok } | undefined;
+  c.attempt(false, () => {
+    const kw = c.peek();
+    if (!c.is("context")) throw new SplitSyntaxError(`Expected "context <Name>" at the top of the file but found ${describe(kw)}`, kw);
+    c.next();
+    const name = c.ident("the context name");
+    out = { context: name.v, tok: name };
+    endStatement(c, "the context name");
+  });
+  return out;
 }
 
+/** The top-level declarations, each read with `declaration`; one that does not parse is reported and skipped. */
+function topLevel(c: Cursor, declaration: () => void): void {
+  for (;;) {
+    c.newlines();
+    if (c.peek().k === "eof") return;
+    c.attempt(false, declaration);
+  }
+}
+
+/** A `{ ... }` block of statements, each read with `body`; one that does not parse is reported and skipped. */
 function block(c: Cursor, what: string, body: () => void): void {
   const open = c.expect("{", `to open ${what}`);
   for (;;) {
     c.newlines();
     const t = c.peek();
-    if (t.k === "eof") throw new SplitSyntaxError(`Expected "}" to close ${what}`, open);
-    if (c.accept("}")) break;
-    body();
+    if (t.k === "eof" || c.atDeclaration()) {
+      c.report(new SplitSyntaxError(`Expected "}" to close ${what}`, open));
+      return;
+    }
+    if (c.accept("}")) return;
+    c.attempt(true, body);
   }
 }
 
@@ -308,10 +349,8 @@ function invariant(c: Cursor): Invariant {
   let checkOn: string[] | undefined;
   if (c.accept("on")) {
     checkOn = [];
-    if (!c.accept("none")) {
-      do checkOn.push(c.ident("construct or transition").v);
-      while (separator(c));
-    }
+    do checkOn.push(c.ident("construct or transition").v);
+    while (separator(c));
   }
   endStatement(c, `invariant ${name.v}`);
   return { name: name.v, expr: e, error: err.v, errorTok: err, ...(checkOn ? { checkOn } : {}), doc: kw.doc, comments: kw.comments, tok: kw };
@@ -338,7 +377,7 @@ function emit(c: Cursor): Emit {
   const fields = c.is("{") ? entries(c, false).map((e) => ({ name: e.key, ...(e.value ? { value: e.value } : {}), tok: e.tok })) : [];
   const when = c.accept("when") ? expr(c, [], "the condition") : undefined;
   endStatement(c, `emit ${name.v}`);
-  return { name: name.v, fields, ...(when ? { when } : {}), tok: kw };
+  return { name: name.v, nameTok: name, fields, ...(when ? { when } : {}), tok: kw };
 }
 
 function memberBody(c: Cursor, what: string, mapKeyword: "new" | "change"): { entries: Entry[]; emits: Emit[] } {
@@ -362,14 +401,15 @@ function memberBody(c: Cursor, what: string, mapKeyword: "new" | "change"): { en
   return { entries: out ?? [], emits };
 }
 
-export function parseDomain(src: string): DomainFile {
-  const c = new Cursor(lex(src), src, false);
+const DOMAIN_DECLARATIONS = new Set(["glossary", "extension", "value", "aggregate"]);
+
+/** Reads a .domain source as far as it goes; `ast` is undefined when the `context` line is missing. */
+export function parseDomain(src: string): Parsed<DomainFile | undefined> {
+  const c = new Cursor(src, false, DOMAIN_DECLARATIONS);
   const h = header(c);
-  const file: DomainFile = { context: h.context, contextTok: h.tok, glossary: [], extensions: [], values: [], aggregates: [] };
-  for (;;) {
-    c.newlines();
+  const file: DomainFile = { context: h?.context ?? "", contextTok: h?.tok ?? c.peek(), glossary: [], extensions: [], values: [], aggregates: [] };
+  topLevel(c, () => {
     const t = c.peek();
-    if (t.k === "eof") break;
     if (c.is("glossary")) {
       c.next();
       block(c, "the glossary", () => {
@@ -382,7 +422,7 @@ export function parseDomain(src: string): DomainFile {
         c.accept(",");
         endStatement(c, "the glossary entry");
       });
-      continue;
+      return;
     }
     if (c.is("extension")) {
       c.next();
@@ -404,8 +444,8 @@ export function parseDomain(src: string): DomainFile {
         }
       }
       endStatement(c, `extension ${name.v}`);
-      file.extensions.push({ name: name.v, params: ps, returns: ret.text, ...(def ? { default: def } : {}), doc: t.doc, comments: t.comments, tok: t });
-      continue;
+      file.extensions.push({ name: name.v, nameTok: name, params: ps, returns: ret.text, returnsTok: ret.tok, ...(def ? { default: def } : {}), doc: t.doc, comments: t.comments, tok: t });
+      return;
     }
     if (c.is("value")) {
       c.next();
@@ -416,7 +456,7 @@ export function parseDomain(src: string): DomainFile {
         invariants.push(invariant(c));
       });
       file.values.push({ name: name.v, invariants, tok: name });
-      continue;
+      return;
     }
     if (c.is("aggregate")) {
       c.next();
@@ -439,7 +479,7 @@ export function parseDomain(src: string): DomainFile {
           c.expect("else", "(guard <name>: <condition> else <Error>)");
           const err = c.ident("the error raised when the guard does not hold");
           endStatement(c, `guard ${g.v}`);
-          agg.guards.push({ name: g.v, params: ps, expr: e, error: err.v, errorTok: err, doc: k.doc, comments: k.comments, tok: k });
+          agg.guards.push({ name: g.v, nameTok: g, params: ps, expr: e, error: err.v, errorTok: err, doc: k.doc, comments: k.comments, tok: k });
         } else if (c.is("factory") || c.is("operation")) {
           const kind = c.next().v;
           const n = c.ident(`the ${kind} name`);
@@ -447,8 +487,8 @@ export function parseDomain(src: string): DomainFile {
           const req = requiresList(c);
           const body = memberBody(c, `${kind} ${n.v}`, kind === "factory" ? "new" : "change");
           endStatement(c, `${kind} ${n.v}`);
-          if (kind === "factory") agg.factories.push({ name: n.v, params: ps, requires: req, fields: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
-          else agg.operations.push({ name: n.v, params: ps, requires: req, changes: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
+          if (kind === "factory") agg.factories.push({ name: n.v, nameTok: n, params: ps, requires: req, fields: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
+          else agg.operations.push({ name: n.v, nameTok: n, params: ps, requires: req, changes: body.entries, emits: body.emits, doc: k.doc, comments: k.comments, tok: k });
         } else if (c.is("entity")) {
           c.next();
           const en = c.ident("the entity name");
@@ -461,11 +501,11 @@ export function parseDomain(src: string): DomainFile {
         } else throw new SplitSyntaxError(`Unexpected ${describe(k)} in aggregate ${name.v}`, k, "Expected authorize, invariant, guard, factory, operation or entity");
       });
       file.aggregates.push(agg);
-      continue;
+      return;
     }
     throw new SplitSyntaxError(`Unexpected ${describe(t)} in a .domain file`, t, "Expected glossary, extension, value or aggregate");
-  }
-  return file;
+  });
+  return { ast: h ? file : undefined, errors: c.errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -490,13 +530,13 @@ function statement(c: Cursor): Stmt {
       c.expect("(", `after load ${agg.v}`);
       const by = expr(c, [], "the identity to load by");
       c.expect(")");
-      let notFound: string | undefined;
+      let notFound: Tok | undefined;
       if (c.accept("else")) {
         c.expect("fail", "(load X(id) else fail <Error>)");
-        notFound = c.ident("the error raised when nothing is found").v;
+        notFound = c.ident("the error raised when nothing is found");
       }
       endStatement(c, `let ${name.v}`);
-      return { kind: "load", as: name.v, aggregate: agg.v, by, ...(notFound ? { notFound } : {}), tok: t };
+      return { kind: "load", as: name.v, aggregate: agg.v, aggregateTok: agg, by, ...(notFound ? { notFound: notFound.v, notFoundTok: notFound } : {}), tok: t };
     }
     // `let x = Name.member(arg: value)`: decided against the aggregates later.
     const save = c.p;
@@ -511,7 +551,7 @@ function statement(c: Cursor): Stmt {
         if (end.k === "nl" || end.k === "eof" || (end.k === "punct" && end.v === "}")) {
           const raw = { text: c.text(a, c.toks[c.p - 1]!), tok: a };
           endStatement(c, `let ${name.v}`);
-          return { kind: "call", as: name.v, target: a.v, member: member.v, args, raw, tok: t };
+          return { kind: "call", as: name.v, target: a.v, member: member.v, memberTok: member, args, raw, tok: t };
         }
       } catch (e) {
         if (!(e instanceof SplitSyntaxError)) throw e;
@@ -533,7 +573,7 @@ function statement(c: Cursor): Stmt {
     c.next();
     const err = c.ident("the error to raise");
     endStatement(c, "fail");
-    return { kind: "fail", error: err.v, tok: t };
+    return { kind: "fail", error: err.v, errorTok: err, tok: t };
   }
   if (c.is("save")) {
     c.next();
@@ -550,7 +590,7 @@ function statement(c: Cursor): Stmt {
       afterCommit = true;
     }
     endStatement(c, "publish");
-    return { kind: "publish", event: ev.v, afterCommit, tok: t };
+    return { kind: "publish", event: ev.v, eventTok: ev, afterCommit, tok: t };
   }
   if (c.is("return")) {
     c.next();
@@ -564,7 +604,7 @@ function statement(c: Cursor): Stmt {
     const op = c.next();
     const args = namedArgs(c);
     endStatement(c, `${t.v}.${op.v}(...)`);
-    return { kind: "invoke", target: t.v, operation: op.v, args, tok: t };
+    return { kind: "invoke", target: t.v, operation: op.v, operationTok: op, args, tok: t };
   }
   throw new SplitSyntaxError(`Unexpected ${describe(t)} in a flow`, t, "Expected let, if, fail, save, publish, return, authorize or target.operation(...)");
 }
@@ -576,7 +616,7 @@ function ifStatement(c: Cursor): Stmt {
     const f = c.next();
     const err = c.ident("the error to raise");
     endStatement(c, "if ... fail");
-    return { kind: "if", condition, then: [{ kind: "fail", error: err.v, tok: f }], else: [], tok: t };
+    return { kind: "if", condition, then: [{ kind: "fail", error: err.v, errorTok: err, tok: f }], else: [], tok: t };
   }
   const then = statements(c, "the if branch");
   let els: Stmt[] = [];
@@ -620,20 +660,24 @@ function filters(c: Cursor): Filter[] {
         throw new SplitSyntaxError(`The literal ${v.text} could not be read`, v.tok, 'Compare with :param, principal.<member>, or a literal such as "text", 3 or true');
       }
       filter.hasValue = true;
+      if (v.tok.k === "id" && v.tok.v === v.text) filter.valueTok = v.tok;
+      // `"left"`: the word inside the quotes.
+      if (v.tok.k === "str" && v.tok.e - v.tok.s === v.text.length && v.text === JSON.stringify(v.tok.v)) filter.valueTok = { ...v.tok, s: v.tok.s + 1, e: v.tok.e - 1 };
     }
     out.push(filter);
   } while (separator(c, "and"));
   return out;
 }
 
-export function parseFlow(src: string): FlowFile {
-  const c = new Cursor(lex(src), src, false);
+const FLOW_DECLARATIONS = new Set(["flow", "query", "policy"]);
+
+/** Reads a .flow source as far as it goes; `ast` is undefined when the `context` line is missing. */
+export function parseFlow(src: string): Parsed<FlowFile | undefined> {
+  const c = new Cursor(src, false, FLOW_DECLARATIONS);
   const h = header(c);
-  const file: FlowFile = { context: h.context, contextTok: h.tok, flows: [], queries: [], policies: [] };
-  for (;;) {
-    c.newlines();
+  const file: FlowFile = { context: h?.context ?? "", contextTok: h?.tok ?? c.peek(), flows: [], queries: [], policies: [] };
+  topLevel(c, () => {
     const t = c.peek();
-    if (t.k === "eof") break;
     if (c.is("flow")) {
       c.next();
       const name = c.ident("the flow name");
@@ -641,7 +685,7 @@ export function parseFlow(src: string): FlowFile {
       const steps = statements(c, `flow ${name.v}`);
       endStatement(c, `flow ${name.v}`);
       file.flows.push({ name: name.v, params: ps, steps, doc: t.doc, comments: t.comments, tok: name });
-      continue;
+      return;
     }
     if (c.is("query")) {
       c.next();
@@ -649,17 +693,28 @@ export function parseFlow(src: string): FlowFile {
       const ps = c.is("(") ? nameList(c) : [];
       c.expect("from", `(query ${name.v}(params) from <Aggregate> { ... })`);
       const from = c.ident("the aggregate the query reads");
-      const q: Query = { name: name.v, params: ps, from: from.v, where: [], orderBy: [], doc: t.doc, comments: t.comments, tok: name };
+      const q: Query = { name: name.v, params: ps, from: from.v, fromTok: from, where: [], orderBy: [], doc: t.doc, comments: t.comments, tok: name };
       block(c, `query ${name.v}`, () => {
         const k = c.peek();
+        const once = (clause: string, seen: unknown) => {
+          if (seen !== undefined) throw new SplitSyntaxError(`query ${name.v} has more than one ${clause}`, k);
+        };
+        if (c.is("authorize")) once("authorize", q.authorize);
+        if (c.is("search")) once("search", q.search);
+        if (c.is("page")) once("page", q.page);
+        if (c.is("returns")) once("returns", q.returns);
         if (c.accept("authorize")) q.authorize = expr(c, [], "the rule");
         else if (c.accept("where")) q.where.push(...filters(c));
         else if (c.accept("search")) {
           const param = c.ident("the search parameter");
           c.expect("on", `after search ${param.v}`);
           const fields: string[] = [];
-          do fields.push(c.dotted("a field to search").v);
-          while (separator(c));
+          const fieldToks: Tok[] = [];
+          do {
+            const f = c.dotted("a field to search");
+            fields.push(f.v);
+            fieldToks.push(f.tok);
+          } while (separator(c));
           const mode = c.ident("the match mode (trigram, prefix or exact)");
           let minSimilarity: number | undefined;
           if (c.accept(">=")) {
@@ -667,7 +722,7 @@ export function parseFlow(src: string): FlowFile {
             if (n.k !== "num") throw new SplitSyntaxError("Expected the minimum similarity (a number)", n);
             minSimilarity = Number(n.v);
           }
-          q.search = { param: param.v, fields, mode: mode.v, ...(minSimilarity !== undefined ? { minSimilarity } : {}), tok: k };
+          q.search = { param: param.v, fields, fieldToks, mode: mode.v, ...(minSimilarity !== undefined ? { minSimilarity } : {}), tok: k };
         } else if (c.accept("order")) {
           c.expect("by", "(order by field [asc|desc], ...)");
           do {
@@ -687,14 +742,18 @@ export function parseFlow(src: string): FlowFile {
           q.page = { size: Number(n.v), ...(maxSize !== undefined ? { maxSize } : {}), tok: k };
         } else if (c.accept("returns")) {
           q.returns = [];
-          do q.returns.push(c.ident("a field to return").v);
-          while (separator(c));
+          q.returnToks = [];
+          do {
+            const f = c.ident("a field to return");
+            q.returns.push(f.v);
+            q.returnToks.push(f);
+          } while (separator(c));
         } else throw new SplitSyntaxError(`Unexpected ${describe(k)} in query ${name.v}`, k, "Expected authorize, where, search, order by, page or returns");
         endStatement(c, "the query clause");
       });
       endStatement(c, `query ${name.v}`);
       file.queries.push(q);
-      continue;
+      return;
     }
     if (c.is("policy")) {
       c.next();
@@ -712,10 +771,10 @@ export function parseFlow(src: string): FlowFile {
       });
       if (!run) throw new SplitSyntaxError(`policy ${name.v} does not run a use case`, name, "Write run <use_case>(input: value, ...)");
       endStatement(c, `policy ${name.v}`);
-      file.policies.push({ name: name.v, event: ev.v, run: run.v, args, doc: t.doc, comments: t.comments, tok: t });
-      continue;
+      file.policies.push({ name: name.v, nameTok: name, event: ev.v, eventTok: ev.tok, run: run.v, runTok: run, args, doc: t.doc, comments: t.comments, tok: t });
+      return;
     }
     throw new SplitSyntaxError(`Unexpected ${describe(t)} in a .flow file`, t, "Expected flow, query or policy");
-  }
-  return file;
+  });
+  return { ast: h ? file : undefined, errors: c.errors };
 }

@@ -105,6 +105,10 @@ export const HTTP_ERROR_CODES = {
   routeNotFound: "route_not_found",
   /** 405: the path exists, the method does not (see the Allow header). */
   methodNotAllowed: "method_not_allowed",
+  /** 413: the request body is larger than the handler's `maxBodyBytes`. */
+  contentTooLarge: "content_too_large",
+  /** 415: the request body is not `application/json`. */
+  unsupportedMediaType: "unsupported_media_type",
   /** 500: an unexpected error; the server logs it and never sends its details. */
   internalError: "internal_error",
   /** Client only: the server could not be reached. */
@@ -175,19 +179,28 @@ export interface Loads<K> {
   get(id: K): Awaitable<unknown>;
 }
 
-/** One endpoint of the handler; `dependency` is undefined when the app did not wire it (404). */
+/** What a route gets of one request. */
+export interface RouteRequest<P> {
+  readonly request: Request;
+  /** The `:id` path segment, decoded (`""` when the path has none). */
+  readonly id: string;
+  /** The authenticated principal; null on a public endpoint. */
+  readonly principal: P | null;
+  /**
+   * Reads the body as JSON: 415 unless the content type is `application/json`, 413 beyond the
+   * handler's `maxBodyBytes`, a ConstraintViolation (400) when it is not JSON.
+   */
+  readonly json: () => Promise<unknown>;
+}
+
+/** One endpoint of the handler. `handle` answers undefined when the app did not wire it (404). */
 export interface Route<D, P> {
   readonly method: "GET" | "POST";
   readonly path: string;
   readonly errors: ErrorStatuses;
   readonly auth: EndpointAuth;
   readonly rateLimit: RateLimitPolicy | null;
-  handle(
-    request: Request,
-    dependencies: D,
-    id: string,
-    principal: P | null,
-  ): Promise<Response | undefined>;
+  handle(call: RouteRequest<P>, dependencies: D): Promise<Response | undefined>;
 }
 
 /**
@@ -199,6 +212,8 @@ export type Authenticator<P> = (request: Request) => Promise<P | null>;
 export interface ApiHandlerOptions<P = unknown> {
   /** Called with every unexpected error (answered 500 without details). Default: console.error. */
   readonly onError?: (error: unknown, request: Request) => void;
+  /** The largest request body read, in bytes (413 beyond it). Default: 1 MiB. */
+  readonly maxBodyBytes?: number;
   /**
    * Authenticates requests to endpoints that need a principal (e.g. the generated
    * `createBearerJwtAuthenticator`). Without it those endpoints always answer 401.
@@ -230,11 +245,11 @@ export function useCaseRoute<D, P, I extends z.ZodType, O extends z.ZodType>(
     errors: endpoint.errors,
     auth: endpoint.auth,
     rateLimit: endpoint.rateLimit,
-    async handle(request, dependencies, _id, principal) {
+    async handle(call, dependencies) {
       const useCase = dependency(dependencies);
       if (useCase === undefined) return undefined;
-      const command = parseWith(endpoint.input, await readJson(request), endpoint.name);
-      const result = await useCase.execute(command, principal);
+      const command = parseWith(endpoint.input, await call.json(), endpoint.name);
+      const result = await useCase.execute(command, call.principal);
       return result === undefined ? new Response(null, { status: 204 }) : json(200, result);
     },
   };
@@ -261,13 +276,42 @@ export function readRoute<
     errors: endpoint.errors,
     auth: endpoint.auth,
     rateLimit: endpoint.rateLimit,
-    async handle(_request, dependencies, id, principal) {
+    async handle({ id, principal }, dependencies) {
       const repository = dependency(dependencies);
       if (repository === undefined) return undefined;
       const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
       const key = parseWith(endpoint.id, raw, endpoint.name + " id");
       const aggregate =
         read === undefined ? await repository.get(key) : await read(repository, key, principal);
+      if (aggregate === null || aggregate === undefined) {
+        throw new AggregateNotFound({ aggregate: endpoint.name, id });
+      }
+      return json(200, aggregate);
+    },
+  };
+}
+
+/**
+ * Loading a tenant-scoped aggregate by identity: always through its generated read access, which
+ * loads it from the caller's tenant only (another tenant's is 404, like a missing one).
+ */
+export function tenantReadRoute<D, P, K extends z.ZodType, O extends z.ZodType, R>(
+  endpoint: ReadEndpoint<K, O>,
+  dependency: (dependencies: D) => R | undefined,
+  read: (repository: R, id: z.output<K>, principal: P | null) => Promise<unknown>,
+): Route<D, P> {
+  return {
+    method: endpoint.method,
+    path: endpoint.path,
+    errors: endpoint.errors,
+    auth: endpoint.auth,
+    rateLimit: endpoint.rateLimit,
+    async handle({ id, principal }, dependencies) {
+      const repository = dependency(dependencies);
+      if (repository === undefined) return undefined;
+      const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
+      const key = parseWith(endpoint.id, raw, endpoint.name + " id");
+      const aggregate = await read(repository, key, principal);
       if (aggregate === null || aggregate === undefined) {
         throw new AggregateNotFound({ aggregate: endpoint.name, id });
       }
@@ -300,6 +344,7 @@ export function apiHandler<D, P extends { readonly id: string; readonly tenantId
     ((error: unknown) => {
       console.error(error);
     });
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const limiter = options.rateLimiter ?? new RateLimiter();
   /** Takes a token; returns the 429 response when there is none. Adds the RateLimit headers. */
   const take = async (
@@ -364,13 +409,16 @@ export function apiHandler<D, P extends { readonly id: string; readonly tenantId
           }
         }
         const resolved = isResolver(dependencies) ? await dependencies(request) : dependencies;
-        const response =
-          (await route.handle(request, resolved, id, principal)) ?? notFound(request);
+        const call = { request, id, principal, json: () => readJson(request, maxBodyBytes) };
+        const response = (await route.handle(call, resolved)) ?? notFound(request);
         for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
         return response;
       } catch (error) {
         if (isDomainError(error) && error.code === HTTP_ERROR_CODES.unauthenticated) {
           return unauthenticated(error, headers);
+        }
+        if (error instanceof RequestRejected) {
+          return json(error.status, { code: error.code, message: error.message }, headers);
         }
         if (isDomainError(error)) {
           const status = route.errors[error.code] ?? 422;
@@ -424,35 +472,6 @@ const MISSING_TENANT = {
   details: { error: "missing_tenant" },
 } as const;
 
-/**
- * Loading a tenant-scoped aggregate by identity: always through its generated read access, which
- * loads it from the caller's tenant only (another tenant's is 404, like a missing one).
- */
-export function tenantReadRoute<D, P, K extends z.ZodType, O extends z.ZodType, R>(
-  endpoint: ReadEndpoint<K, O>,
-  dependency: (dependencies: D) => R | undefined,
-  read: (repository: R, id: z.output<K>, principal: P | null) => Promise<unknown>,
-): Route<D, P> {
-  return {
-    method: endpoint.method,
-    path: endpoint.path,
-    errors: endpoint.errors,
-    auth: endpoint.auth,
-    rateLimit: endpoint.rateLimit,
-    async handle(_request, dependencies, id, principal) {
-      const repository = dependency(dependencies);
-      if (repository === undefined) return undefined;
-      const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
-      const key = parseWith(endpoint.id, raw, endpoint.name + " id");
-      const aggregate = await read(repository, key, principal);
-      if (aggregate === null || aggregate === undefined) {
-        throw new AggregateNotFound({ aggregate: endpoint.name, id });
-      }
-      return json(200, aggregate);
-    },
-  };
-}
-
 /** `instanceof DomainError`, typed with the default details (instanceof alone gives `any`). */
 function isDomainError(error: unknown): error is DomainError {
   return error instanceof DomainError;
@@ -492,9 +511,73 @@ function notFound(request: Request): Response {
   return json(404, { code: HTTP_ERROR_CODES.routeNotFound, message: "No endpoint at " + path });
 }
 
-/** The request body as JSON; anything else is a ConstraintViolation (400). */
-async function readJson(request: Request): Promise<unknown> {
-  const text = await request.text();
+/** The default `maxBodyBytes` of the handlers: 1 MiB. */
+export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+
+/** A request refused before a route sees it: 413 (body too large) or 415 (not JSON). */
+export class RequestRejected extends Error {
+  readonly status: 413 | 415;
+  readonly code: string;
+
+  constructor(status: 413 | 415, code: string, message: string) {
+    super(message);
+    this.name = "RequestRejected";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * The request body, refusing more than `maxBytes` (RequestRejected 413): a larger Content-Length
+ * is refused before reading, and the stream is cancelled as soon as it goes past the limit.
+ */
+export async function readBody(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const tooLarge = () =>
+    new RequestRejected(
+      413,
+      HTTP_ERROR_CODES.contentTooLarge,
+      "The request body is larger than " + String(maxBytes) + " bytes",
+    );
+  if (Number(request.headers.get("content-length") ?? 0) > maxBytes) throw tooLarge();
+  if (request.body === null) return new Uint8Array(0);
+  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+/** The media type of a request's Content-Type, lower case and without parameters. */
+export function mediaType(request: Request): string {
+  return (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+/**
+ * The request body as JSON. Only `application/json` is read (415 otherwise: a cross-site form or a
+ * `no-cors` fetch cannot send it without a CORS preflight); a body that is not JSON is a
+ * ConstraintViolation (400).
+ */
+async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+  if (mediaType(request) !== "application/json") {
+    const message = "The request body must be application/json";
+    throw new RequestRejected(415, HTTP_ERROR_CODES.unsupportedMediaType, message);
+  }
+  const text = new TextDecoder().decode(await readBody(request, maxBytes));
   try {
     return JSON.parse(text) as unknown;
   } catch {

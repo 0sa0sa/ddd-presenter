@@ -188,3 +188,34 @@ describe("models", () => {
     expect(r.analysis!.contexts.get("Sales")!.useCases.get("refund_order")!.returnType).toEqual(T.Decimal);
   });
 });
+
+describe("review fixes (core-model)", () => {
+  test("CORE-21: list literals count toward the nesting limit like parentheses", () => {
+    expect(() => parseExpr("[".repeat(900) + "1" + "]".repeat(900))).toThrow("nested too deeply");
+    expect(() => parseExpr("[".repeat(10) + "1" + "]".repeat(10))).not.toThrow();
+  });
+
+  test("CORE-16: errors the validator treats specially carry a kind, not just a message", () => {
+    expect(errors("nope > 1").map((e) => e.kind)).toEqual([{ code: "unknown-name", name: "nope" }]);
+    expect(errors('1 == "a"').map((e) => e.kind)).toEqual([{ code: "type-mismatch" }]);
+    expect(errors("1", inOrder(), T.String).map((e) => e.kind)).toEqual([{ code: "type-mismatch" }]);
+  });
+
+  test("CORE-22: a parameter's description is kept in the model", () => {
+    const m = parseModel(`schema_version: 1
+project: demo
+contexts:
+  - name: Sales
+    aggregates:
+      - name: Order
+        identity: id
+        fields: [{ name: id, type: UUID }, { name: note, type: String }]
+        operations:
+          - name: annotate
+            parameters: [{ name: text, type: String, description: why it is needed }]
+            changes: { note: text }
+`);
+    expect(m.diagnostics).toEqual([]);
+    expect(m.model!.contexts[0]!.aggregates[0]!.operations[0]!.parameters[0]!.description).toBe("why it is needed");
+  });
+});

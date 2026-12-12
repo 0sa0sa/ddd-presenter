@@ -1,10 +1,23 @@
 import {
   coverageDiagnostics,
   formatDiagnostic,
-  isModelSource,
+  collectModelSources,
   MANIFEST_FILE,
   modelSourceText,
   parseModel,
+  type ProofReport,
+  ruleUsage,
+  SCHEMA_VERSION,
+  sortDiagnostics,
+  splitModelText,
+  toSnake,
+  validateModelFiles,
+  validateModelText,
+  type Diagnostic,
+  type GenerationTarget,
+  type Path,
+} from "@ddd/core";
+import {
   parseReviewAnswers,
   reviewAnswersTemplate,
   reviewFindings,
@@ -15,19 +28,7 @@ import {
   behaviorChanges,
   proofDiagnostics,
   proofsMarkdown,
-  type ProofReport,
-  ruleUsage,
-  SCHEMA_VERSION,
-  sortDiagnostics,
-  sourceKind,
-  splitModelText,
-  toSnake,
-  validateModelFiles,
-  validateModelText,
-  type Diagnostic,
-  type GenerationTarget,
-  type Path,
-} from "@ddd/core";
+} from "@ddd/review";
 import { computePlan, generate, GENERATOR_VERSION, unifiedDiff, type Manifest, type Plan } from "@ddd/generator";
 import { leanProject, proveProject, verifyModel } from "@ddd/verify";
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -53,38 +54,18 @@ const paint = (io: Io, code: string, s: string) => (io.color ? `\x1b[${code}m${s
 
 export const EXIT = { ok: 0, failed: 1, usage: 2 } as const;
 
-/** Directories never searched for model sources (dependencies, virtual environments, caches, build output). */
-const SKIP_DIRS = new Set(["node_modules", "__pycache__", "dist", "build", "venv", "generated"]);
-const MAX_SOURCES = 2000;
-
-/** The model sources under a multi-file model's root (ddd.yaml, .domain, .flow, .scenarios.yaml, and the .proto files that declare a context), keyed by relative path. */
+/** The model sources under a multi-file model's root, read from disk (a nested project with its own ddd.yaml is skipped). */
 export function collectSources(root: string): { files: Record<string, string>; error?: string } {
-  const files: Record<string, string> = {};
-  let count = 0;
-  let error: string | undefined;
-  const walk = (dir: string, depth: number) => {
-    if (depth > 8 || error) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
-      const abs = join(dir, entry.name);
-      if (entry.isDirectory()) walk(abs, depth + 1);
-      else if (entry.isFile() && sourceKind(entry.name)) {
-        const rel = relative(root, abs).split("\\").join("/");
-        // Only the root ddd.yaml is the project's; a nested one belongs to another project.
-        if (sourceKind(rel) === "manifest" && rel !== MANIFEST_FILE) continue;
-        const text = readText(abs) ?? "";
-        // Other .proto files (vendored, other services, buf dependencies) are not the model's.
-        if (!isModelSource(rel, text)) continue;
-        if (++count > MAX_SOURCES) {
-          error = `More than ${MAX_SOURCES} model sources under ${root}; is the model root (the directory with ${MANIFEST_FILE}) the right one?`;
-          return;
-        }
-        files[rel] = text;
+  return collectModelSources(root, {
+    list: (dir) => {
+      try {
+        return readdirSync(dir, { withFileTypes: true }).map((e) => ({ name: e.name, directory: e.isDirectory() }));
+      } catch {
+        return undefined;
       }
-    }
-  };
-  walk(root, 0);
-  return { files, ...(error ? { error } : {}) };
+    },
+    read: readText,
+  });
 }
 
 /** Where the model is: a YAML file, or the root of a multi-file model (a directory with ddd.yaml, or ddd.yaml itself). */
@@ -321,17 +302,22 @@ export function cmdGenerate(io: Io, opts: CommonOpts & { force: boolean; prune: 
   const pre = loadModel(io, opts);
   if (!pre) return EXIT.usage;
   const lock = readLock(pre.path);
-  if (lock && lock.generator_version !== GENERATOR_VERSION && !opts.updateLock) {
-    io.err(
-      paint(io, "31", `✗ ddd.lock pins generator ${lock.generator_version}, but this is ${GENERATOR_VERSION}.`) +
-        `\n  Install the pinned version, or run "ddd generate --update-lock" and review the resulting diff.`,
-    );
+  const pinned = !lock
+    ? undefined
+    : lock.generator_version !== GENERATOR_VERSION
+      ? `generator ${lock.generator_version}, but this is ${GENERATOR_VERSION}`
+      : lock.schema_version !== SCHEMA_VERSION
+        ? `schema_version ${lock.schema_version}, but this generator reads ${SCHEMA_VERSION}`
+        : undefined;
+  if (pinned && !opts.updateLock) {
+    io.err(paint(io, "31", `✗ ddd.lock pins ${pinned}.`) + `\n  Install the pinned version, or run "ddd generate --update-lock" and review the resulting diff.`);
     return EXIT.usage;
   }
   const p = prepare(io, opts);
   if (!p.ok) return p.code;
   const { m, plan } = p;
-  printPlan(io, plan, false);
+  const json = opts.format === "json";
+  if (!json) printPlan(io, plan, false);
 
   if (plan.conflicts.length && !opts.force) {
     io.err(paint(io, "31", `\n✗ ${plan.conflicts.length} conflict(s); nothing was written.`));
@@ -368,19 +354,28 @@ export function cmdGenerate(io: Io, opts: CommonOpts & { force: boolean; prune: 
   const lockFile = lockPath(m.path);
   const writeLock = readText(lockFile) !== lockText;
 
+  /** The shape of `diff --format json`, plus what was written and deleted. */
+  const report = (written: number, pruned: number) =>
+    io.out(JSON.stringify({ written, pruned, dry_run: opts.dryRun, entries: plan.entries.map(({ before: _b, after: _a, ...rest }) => rest), breaking: plan.breaking }, null, 2));
   if (opts.dryRun) {
-    io.out(paint(io, "90", `(dry run) ${ops.length} file(s) would be written${writeLock ? ", ddd.lock would be updated" : ""}`));
+    if (json) report(0, 0);
+    else io.out(paint(io, "90", `(dry run) ${ops.length} file(s) would be written${writeLock ? ", ddd.lock would be updated" : ""}`));
     return EXIT.ok;
   }
   atomicApply(m.root, ops);
   if (writeLock) atomicApply(dirname(lockFile), [{ path: "ddd.lock", content: lockText }]);
+  extensionWarnings(io, m.root, p.analysis, p.analysis.model.generation.package, p.analysis.model.generation.srcDir, opts.target ?? p.analysis.model.generation.target);
+  const removed = ops.filter((o) => o.remove).length;
+  if (json) {
+    report(ops.length - removed, removed);
+    return EXIT.ok;
+  }
   const autoPruned = plan.stale.filter((e) => e.autoPrune).length;
   if (autoPruned) io.out(paint(io, "33", `Deleted ${autoPruned} generated test file(s) for code the model no longer produces.`));
   const kept = plan.stale.filter((e) => !e.autoPrune).length;
   if (kept && !opts.prune) {
     io.out(paint(io, "33", `${kept} stale file(s) kept. Review them and re-run with --prune to delete.`));
   }
-  extensionWarnings(io, m.root, p.analysis, p.analysis.model.generation.package, p.analysis.model.generation.srcDir, opts.target ?? p.analysis.model.generation.target);
   io.out(paint(io, "32", `✓ Wrote ${ops.length} file(s) to ${m.root}`));
   return EXIT.ok;
 }
@@ -397,13 +392,18 @@ export function cmdVersion(io: Io, format: "text" | "json"): number {
   return EXIT.ok;
 }
 
-export function cmdMigrate(io: Io, opts: CommonOpts & { write: boolean; split?: boolean; force?: boolean }): number {
-  const path = resolve(opts.model);
-  const text = readText(path);
-  if (text === undefined) {
-    io.err(`Model file not found: ${opts.model}`);
+export function cmdMigrate(io: Io, opts: CommonOpts & { split?: boolean; force?: boolean }): number {
+  const where = resolveModel(opts.model);
+  if (!where) {
+    io.err(`Model not found: ${opts.model}`);
     return EXIT.usage;
   }
+  if (where.kind === "split") {
+    io.out(`✓ ${relative(process.cwd(), where.root) || "."} already uses the multi-file format; nothing to migrate.`);
+    return EXIT.ok;
+  }
+  const path = where.path;
+  const text = readText(path) ?? "";
   if (opts.split) return migrateToSplit(io, path, text, opts);
   const v = /^schema_version:\s*(\d+)/m.exec(text)?.[1];
   const version = v ? Number(v) : undefined;
@@ -415,13 +415,11 @@ export function cmdMigrate(io: Io, opts: CommonOpts & { write: boolean; split?: 
     io.err(`✗ Cannot migrate schema_version ${v ?? "(missing)"}; this tool supports up to ${SCHEMA_VERSION}.`);
     return EXIT.failed;
   }
-  // Migration chain placeholder: each step rewrites the text from version N to N+1.
   io.err(`✗ No migration path from ${version} to ${SCHEMA_VERSION}.`);
-  void opts.write;
   return EXIT.failed;
 }
 
-/** `ddd migrate --split`: writes the multi-file format (docs/10 §12) next to the YAML model (or into --out). */
+/** `ddd migrate --split`: writes the multi-file format (docs/reference/dsl.md §12) next to the YAML model (or into --out). */
 function migrateToSplit(io: Io, path: string, text: string, opts: CommonOpts & { force?: boolean }): number {
   const out = splitModelText(text);
   if (!Object.keys(out.files).length) {
@@ -505,7 +503,7 @@ export function cmdRules(io: Io, opts: CommonOpts): number {
 }
 
 /**
- * Yes/no questions for a product manager (docs/11 §11): the sheet without the model's answers, the key with them,
+ * Yes/no questions for a product manager (docs/reference/discovery-and-editing.md §11): the sheet without the model's answers, the key with them,
  * an answers file to fill in, or — with `--answers` — the answers that mean the model has to change.
  */
 export function cmdReview(io: Io, opts: CommonOpts & { key: boolean; template: boolean; answers?: string; flows?: boolean; proofs?: boolean }): number | Promise<number> {
@@ -517,7 +515,7 @@ export function cmdReview(io: Io, opts: CommonOpts & { key: boolean; template: b
     return EXIT.failed;
   }
   if (opts.flows) {
-    // The flow diagrams (docs/11 §12): Mermaid in Markdown, or the diagram data as JSON.
+    // The flow diagrams (docs/reference/discovery-and-editing.md §12): Mermaid in Markdown, or the diagram data as JSON.
     const model = m.result.analysis.model;
     io.out(opts.format === "json" ? JSON.stringify(flowDiagrams(model, m.result.analysis), (k, v: unknown) => (k === "path" ? undefined : v), 2) : flowsMarkdown(model, m.result.analysis));
     return EXIT.ok;

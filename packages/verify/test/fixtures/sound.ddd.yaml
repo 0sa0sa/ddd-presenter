@@ -1,0 +1,78 @@
+schema_version: 1
+project: sound
+generation:
+  package: sound
+contexts:
+  - name: S
+    errors:
+      - { name: Bad, code: bad, message: bad }
+      - { name: TooMany, code: too_many, message: too many }
+    value_objects:
+      - name: Tag
+        fields:
+          - { name: value, type: String, constraints: { max_length: 3 } }
+        normalize: { value: [upper] }
+    aggregates:
+      - name: Bag
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: tags, type: "List[String]", constraints: { max_items: 3 } }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }, { name: tags, type: "List[String]" }]
+            fields: { id: id, tags: tags }
+        operations:
+          - name: retag
+            parameters: [{ name: new_tags, type: "List[String]" }]
+            changes: { tags: new_tags }
+      - name: Split
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: a, type: Decimal }
+          - { name: b, type: Decimal }
+        invariants:
+          - { name: same, expression: b == a, error: Bad }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, a: 1, b: 1 }
+        operations:
+          - name: set
+            parameters: [{ name: x, type: Decimal }]
+            changes: { a: x, b: x / 3 * 3 }
+          - name: grow
+            parameters: [{ name: x, type: Decimal }]
+            require: []
+            changes: { a: a * x * x * x, b: b * x * x * x }
+      - name: Label
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: raw, type: String, constraints: { max_length: 3 } }
+          - { name: tag, type: Tag, required: false }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }, { name: raw, type: String }]
+            fields: { id: id, raw: raw }
+        operations:
+          - name: tag_it
+            changes: { tag: "Tag(value=raw)" }
+      - name: Ratio
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: n, type: Integer }
+          - { name: r, type: Decimal }
+        invariants:
+          - { name: small_n, expression: n <= 10, error: TooMany }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, n: 0, r: 0 }
+        operations:
+          - name: divide
+            parameters: [{ name: d, type: Decimal }]
+            require: []
+            changes: { r: r / d }

@@ -1,0 +1,150 @@
+"""The generated PostgreSQL adapters of the example on psycopg 3 against PGlite (pglite-socket), as a
+non-owner role under row level security. Run by python-postgres.test.ts."""
+
+from __future__ import annotations
+
+import os
+from contextlib import AbstractContextManager
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from cleaning_platform.generated._persistence import ConcurrencyConflict, HmacCursorCodec, SqlTransactions
+from cleaning_platform.generated.cleaning_staff.application.queries import (
+    SearchInvitationsInput,
+    SearchInvitationsQuery,
+)
+from cleaning_platform.generated.cleaning_staff.application.use_cases import (
+    AcceptInvitationUseCase,
+    IssueInvitationUseCase,
+    RevokeInvitationUseCase,
+)
+from cleaning_platform.generated.cleaning_staff.domain.commands import (
+    AcceptInvitation,
+    IssueInvitation,
+    RevokeInvitation,
+)
+from cleaning_platform.generated.cleaning_staff.domain.enums import InvitationStatus
+from cleaning_platform.generated.cleaning_staff.domain.value_objects import EmailAddress
+from cleaning_platform.generated.cleaning_staff.persistence.postgres import (
+    PostgresSearchInvitationsReader,
+    PostgresUnitOfWork,
+)
+from cleaning_platform.generated.cleaning_staff.testing import (
+    CapturingEventPublisher,
+    FixedClock,
+    SequentialIds,
+    StubExtensions,
+)
+from cleaning_platform.generated.security import Principal, TenantId
+
+DSN = os.environ["DDD_PG_DSN"]
+NOW = datetime(2026, 1, 1, 10, tzinfo=UTC)
+TENANT = TenantId(UUID(int=1))
+OTHER = TenantId(UUID(int=2))
+ADMIN = Principal(id="admin", tenant_id=TENANT, roles=("admin",))
+CANDIDATE = Principal(
+    id="candidate", tenant_id=TENANT, roles=("candidate",), email="user256@example.com"
+)
+
+
+def connect() -> AbstractContextManager[SqlTransactions]:
+    return psycopg.connect(DSN, autocommit=True)
+
+
+def unit_of_work() -> PostgresUnitOfWork:
+    return PostgresUnitOfWork(connect)
+
+
+def issue(ids: list[int]) -> list[UUID]:
+    use_case = IssueInvitationUseCase(
+        unit_of_work=unit_of_work,
+        clock=FixedClock(NOW),
+        ids=SequentialIds([UUID(int=i) for i in ids]),
+        extensions=StubExtensions(),
+        event_publisher=CapturingEventPublisher(),
+    )
+    # One use case serves every request: each call opens its own unit of work.
+    return [
+        use_case.execute(
+            IssueInvitation(
+                email=EmailAddress(value=f"user{i}@example.com"),
+                valid_until=NOW + timedelta(days=3),
+            ),
+            ADMIN,
+        )
+        for i in ids
+    ]
+
+
+def test_use_cases_commit_through_the_unit_of_work() -> None:
+    first, second = issue([0x100, 0x101])
+    accept = AcceptInvitationUseCase(
+        unit_of_work=unit_of_work, clock=FixedClock(NOW), event_publisher=CapturingEventPublisher()
+    )
+    revoke = RevokeInvitationUseCase(unit_of_work=unit_of_work, event_publisher=CapturingEventPublisher())
+    accept.execute(AcceptInvitation(invitation_id=first), CANDIDATE)
+    revoke.execute(RevokeInvitation(invitation_id=second), ADMIN)
+    with unit_of_work() as uow:
+        loaded = uow.cleaning_staff_invitation_repository.get(TENANT, first)
+        revoked = uow.cleaning_staff_invitation_repository.get(TENANT, second)
+    assert loaded is not None and loaded.status == InvitationStatus.ACCEPTED
+    assert revoked is not None and revoked.status == InvitationStatus.REVOKED
+
+
+def test_a_stale_copy_conflicts_instead_of_overwriting() -> None:
+    """GP-4: every block has its own repositories, so a copy loaded in an earlier block is never
+    saved over a newer row."""
+    (invitation_id,) = issue([0x200])
+    with unit_of_work() as uow:
+        stale = uow.cleaning_staff_invitation_repository.get(TENANT, invitation_id)
+    assert stale is not None
+    with unit_of_work() as uow:
+        fresh = uow.cleaning_staff_invitation_repository.get(TENANT, invitation_id)
+        assert fresh is not None
+        uow.cleaning_staff_invitation_repository.save(TENANT, fresh.accept(at=NOW).aggregate)
+        uow.commit()
+    with unit_of_work() as uow, pytest.raises(ConcurrencyConflict):
+        uow.cleaning_staff_invitation_repository.save(TENANT, stale.revoke().aggregate)
+    with unit_of_work() as uow:
+        now = uow.cleaning_staff_invitation_repository.get(TENANT, invitation_id)
+    assert now is not None and now.status == InvitationStatus.ACCEPTED
+
+
+def test_leaving_the_block_without_commit_rolls_back() -> None:
+    (invitation_id,) = issue([0x300])
+    with pytest.raises(RuntimeError), unit_of_work() as uow:
+        loaded = uow.cleaning_staff_invitation_repository.get(TENANT, invitation_id)
+        assert loaded is not None
+        uow.cleaning_staff_invitation_repository.save(TENANT, loaded.revoke().aggregate)
+        raise RuntimeError("request failed")
+    with unit_of_work() as uow:
+        loaded = uow.cleaning_staff_invitation_repository.get(TENANT, invitation_id)
+    assert loaded is not None and loaded.status == InvitationStatus.PENDING
+
+
+def test_another_tenant_sees_nothing() -> None:
+    (invitation_id,) = issue([0x400])
+    with unit_of_work() as uow:
+        assert uow.cleaning_staff_invitation_repository.get(OTHER, invitation_id) is None
+
+
+@pytest.mark.parametrize("q", [None, "user@example.com"])
+def test_paging_reads_every_row_once(q: str | None) -> None:
+    start = 0x500 if q is None else 0x600
+    issued = set(issue(list(range(start, start + 14))))
+    query = SearchInvitationsQuery(
+        reader=PostgresSearchInvitationsReader(connect), cursors=HmacCursorCodec(["x" * 32])
+    )
+    seen: list[UUID] = []
+    cursor: str | None = None
+    while True:
+        page = query.execute(SearchInvitationsInput(q=q, limit=3, cursor=cursor), ADMIN)
+        seen += [item.id for item in page.items]
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert len(seen) == len(set(seen))
+    assert issued <= set(seen)

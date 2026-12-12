@@ -164,11 +164,10 @@ function logicalLines(src: string): string[] {
   let depth = 0;
   let inDoc = false;
   for (const line of src.split("\n")) {
-    const quotes = (line.match(/"""/g) ?? []).length;
+    const quotes = (line.replace(/'(?:[^'\\]|\\.)*'/g, "''").match(/"""/g) ?? []).length;
     if (buf === undefined && (inDoc || quotes > 0)) {
-      // Docstring text never takes part in bracket matching.
+      // Docstring text is neither code nor part of bracket matching.
       if (quotes % 2 === 1) inDoc = !inDoc;
-      out.push(line);
       continue;
     }
     buf = buf === undefined ? line : `${buf} ${line.trim()}`;
@@ -204,7 +203,17 @@ function symbols(src: string): Map<string, string> {
       continue;
     }
     const m = /^ {4}def (\w+)\((.*)\)/.exec(line);
-    if (m && cls && !m[1]!.startsWith("_")) out.set(`${cls}.${m[1]}`, `(${m[2]})`);
+    if (m && cls && !m[1]!.startsWith("_")) {
+      out.set(`${cls}.${m[1]}`, `(${m[2]})`);
+      continue;
+    }
+    // Fields and constants: an annotation is their signature (a changed default is not breaking), a plain assignment
+    // only exists.
+    const v = /^( {4})?([A-Za-z]\w*)(?:: (.+?))?(?: = .*)?$/.exec(line);
+    if (!v || (v[3] === undefined && !line.includes(" = "))) continue;
+    if (!v[1]) cls = undefined;
+    else if (!cls) continue;
+    out.set(v[1] ? `${cls}.${v[2]}` : v[2]!, v[3] ?? "declared");
   }
   return out;
 }

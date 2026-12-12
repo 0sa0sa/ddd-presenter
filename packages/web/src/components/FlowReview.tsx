@@ -1,18 +1,14 @@
+import { applyFlowBlock, flowBlocks, type Analysis, type FlowEditProblem, type ModelIR } from "@ddd/core";
 import {
-  applyFlowBlock,
   eventFlowToMermaid,
-  flowBlocks,
   flowDiagrams,
   flowReviewTargets,
   sequenceToMermaid,
-  type Analysis,
-  type FlowEditProblem,
   type FlowRef,
   type FlowReviewTarget,
-  type ModelIR,
   type ReviewQuestion,
   type ReviewVerdict,
-} from "@ddd/core";
+} from "@ddd/review";
 import { useEffect, useMemo, useState } from "react";
 import type { StoredAnswer } from "../lib/review.ts";
 import { EventFlowSvg, SequenceSvg } from "./FlowDiagrams.tsx";
@@ -24,7 +20,7 @@ const refKey = (r: FlowRef) => `${r.kind}:${r.context}.${r.name}`;
 const diagramId = (t: FlowReviewTarget) => (t.diagram === "events" ? "events" : t.diagram.id);
 
 /**
- * The flow diagrams of the review (docs/11 §12): the event chain and one sequence per use case and query, drawn from
+ * The flow diagrams of the review (docs/reference/discovery-and-editing.md §12): the event chain and one sequence per use case and query, drawn from
  * the model being edited. A reviewer answers "is this flow right?" per diagram (stored like the other review answers,
  * under an id that changes with the diagram); an editor can rewrite the .flow block behind a diagram and see it redrawn.
  */
@@ -231,7 +227,7 @@ export function FlowReview({
                   <strong className="small">
                     {KEYWORD[editing.kind]} {editing.name} を直す
                   </strong>
-                  <span className="small muted">.flow の書き方（docs/10 §12.4）。名前と入力は変えられません。Ctrl/Cmd + Enter で適用。</span>
+                  <span className="small muted">.flow の書き方（docs/reference/dsl.md §12.4）。名前と入力は変えられません。Ctrl/Cmd + Enter で適用。</span>
                 </div>
                 <FlowEditor key={`${refKey(editing)}\u0000${source}`} value={draft} onChange={setDraft} problems={problems} readOnly={!canEdit} label={`${KEYWORD[editing.kind]} ${editing.name} の .flow`} onSubmit={apply} />
                 {error && (

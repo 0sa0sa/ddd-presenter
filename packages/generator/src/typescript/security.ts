@@ -3,7 +3,7 @@
  * `generated/security.ts` module (roles, the Principal schema, NotAuthorized / Unauthenticated, the authorization
  * helpers every protected use case calls first) and each context's read access (`application/read-access.ts`).
  */
-import { aggregateScope, allPermissions, claimType, formatPath, requiresPrincipal, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
+import { roleNames, tenantIdType, aggregateScope, allPermissions, claimType, principalAuthorize, roleIncludes, rolePermissions, usesPermissions, type AggregateIR, type ModelIR, type Type } from "@ddd/core";
 import { requirementLiteral } from "./application.ts";
 
 
@@ -14,11 +14,7 @@ import { emitExpr, type ExprContext } from "./expr.ts";
 import type { TsLayout, TsPaths } from "./layout.ts";
 import { prop } from "./names.ts";
 import { tsType } from "./types.ts";
-
-/** Whether the HTTP API gets the generated bearer JWT authenticator (and depends on jose). */
-export function usesJwt(model: ModelIR): boolean {
-  return !!model.generation.typescript.api && model.security?.authentication?.scheme === "bearer_jwt";
-}
+import { protectedAggregates, requirementText } from "../shared.ts";
 
 /** Zod schema of a principal claim / id (claims are context-free: primitives and List[String]). */
 function claimSchema(t: Type, imp: TsImports, P: TsPaths): string {
@@ -53,7 +49,7 @@ export function securityFile(model: ModelIR, P: TsPaths): TsFile {
   const c = new Code();
   c.line();
   c.doc(tenancy ? "Roles declared in the model (`security.roles`). A role holds only in the caller's active tenant." : "Roles declared in the model (`security.roles`).");
-  c.line(`export const ROLES = [${sec.roles.map(tsString).join(", ")}] as const;`);
+  c.line(`export const ROLES = [${roleNames(sec).map(tsString).join(", ")}] as const;`);
   c.line("export const RoleSchema = z.enum(ROLES);");
   c.line("export type Role = z.output<typeof RoleSchema>;");
   if (rbac) rbacDeclarations(c, sec, imp, P);
@@ -257,7 +253,7 @@ function rbacDeclarations(c: Code, sec: NonNullable<ModelIR["security"]>, imp: T
   if (tenancy) {
     c.line();
     c.doc(`The id of a tenant (\`security.tenancy\`): the caller's active tenant comes from claim \`${tenancy.claim}\` of the verified token only.`);
-    if (tenancy.type === "UUID") {
+    if (tenantIdType(sec) === "UUID") {
       imp.value(P.runtime, "uuidSchema");
       c.line('export const TenantIdSchema = uuidSchema.brand<"TenantId">();');
     } else {
@@ -328,9 +324,16 @@ function rbacChecks(c: Code, sec: NonNullable<ModelIR["security"]>, imp: TsImpor
   if (tenancy) {
     c.line();
     c.doc(
-      "An aggregate of one tenant was about to be stored for another (a repository's `save` refuses it). It means a programming error, not a caller's mistake, so it is not mapped to an HTTP status (500).",
+      "An aggregate of one tenant was about to be stored for another (a repository's `save` refuses it). It means a programming error, not a caller's mistake, so it is not a DomainError: the HTTP API answers 500 and reports it to `onError`.",
     );
-    errorClass(c, "TenantMismatch", "tenant_mismatch", "The data belongs to another tenant");
+    c.block("export class TenantMismatch extends Error", () => {
+      c.line('readonly code = "tenant_mismatch";');
+      c.line();
+      c.block('constructor(message = "The data belongs to another tenant", options?: ErrorOptions)', () => {
+        c.line("super(message, options);");
+        c.line('this.name = "TenantMismatch";');
+      });
+    });
   }
   c.line();
   c.doc("The errors of authorization, for an error registry next to a context's `ALL_ERRORS`.");
@@ -470,19 +473,6 @@ function errorClass(c: Code, name: string, code: string, message: string): void 
   });
 }
 
-/** "one of the roles admin, staff" / "the role admin" / "any authenticated principal". */
-export function rolesText(roles: string[]): string {
-  if (!roles.length) return "any authenticated principal";
-  return roles.length === 1 ? `the role ${roles[0]}` : `one of the roles ${roles.join(", ")}`;
-}
-
-/** rolesText, with the permissions that also admit (map-form roles): "the role admin or the permission invitation.read". */
-export function requirementText(roles: string[], permissions: string[]): string {
-  if (!permissions.length) return rolesText(roles);
-  const p = permissions.length === 1 ? `the permission ${permissions[0]}` : `one of the permissions ${permissions.join(", ")}`;
-  return roles.length ? `${rolesText(roles)} or ${p}` : p;
-}
-
 /** `["admin", "staff"]`: the roles argument of `authorize(...)`. */
 export function rolesLiteral(roles: string[]): string {
   return `[${roles.map(tsString).join(", ")}]`;
@@ -491,11 +481,6 @@ export function rolesLiteral(roles: string[]): string {
 /** `readCleaningStaffInvitation`: the read access function of an aggregate that needs a principal. */
 export function readAccessName(ag: AggregateIR): string {
   return `read${ag.name}`;
-}
-
-/** Aggregates whose read access needs a principal (they get a function in read-access.ts). */
-export function protectedAggregates(L: TsLayout): AggregateIR[] {
-  return L.model.security ? L.ca.ir.aggregates.filter(requiresPrincipal) : [];
 }
 
 /**
@@ -512,7 +497,7 @@ export function readAccessFile(L: TsLayout): TsFile | undefined {
   imp.type(L.security, "Principal");
   const rbac = usesPermissions(L.model.security) || !!L.model.security?.tenancy;
   for (const ag of ags) {
-    const a = ag.authorize!;
+    const a = principalAuthorize(ag.authorize)!;
     imp.type(L.ports, `${ag.name}Repository`);
     imp.type(L.mod("aggregates"), ag.name);
     const repo = `Pick<${ag.name}Repository, "get">`;
@@ -548,7 +533,7 @@ export function readAccessFile(L: TsLayout): TsFile | undefined {
       }
       if (a.allowIf !== undefined) {
         imp.value(L.security, "allowIf");
-        const e = L.ca.exprs.get(formatPath([...a.path, "allow_if"]))!;
+        const e = a.typed!.allowIf!;
         const scope = aggregateScope(L.model.security, ag);
         const ctx: ExprContext = { L, imports: imp, self: "aggregate", selfOwner: ag.name, ...(scope !== "none" ? { scope } : {}) };
         c.block("if (aggregate !== null)", () => c.line(`allowIf(${emitExpr(e, ctx)}, ${tsString(action)});`));

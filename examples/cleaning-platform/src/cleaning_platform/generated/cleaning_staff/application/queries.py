@@ -24,7 +24,7 @@ from cleaning_platform.generated._persistence import (
     SearchSpec,
     run_query,
 )
-from cleaning_platform.generated._runtime import DomainModel
+from cleaning_platform.generated._runtime import DomainModel, Integer
 from cleaning_platform.generated.cleaning_staff.domain.enums import InvitationStatus
 from cleaning_platform.generated.cleaning_staff.domain.value_objects import EmailAddress
 from cleaning_platform.generated.security import Principal, authorize_in_tenant
@@ -52,7 +52,7 @@ class SearchInvitationsInput(DomainModel):
     created_after: AwareDatetime | None = None
     q: str | None = Field(default=None, max_length=200)
     cursor: str | None = Field(default=None, max_length=4096)
-    limit: int | None = Field(default=None, ge=1)
+    limit: Integer | None = Field(default=None, ge=1)
 
 
 class SearchInvitationsItem(DomainModel):

@@ -192,13 +192,16 @@ class Unauthenticated(DomainError):
     default_message = "Authentication is required"
 
 
-class TenantMismatch(DomainError):
+class TenantMismatch(Exception):
     """An aggregate of one tenant was about to be stored for another (a repository refuses it): a
-    programming error, not a caller's mistake.
+    programming error, not a caller's mistake, so it is not a DomainError and no API maps it to a
+    declared error.
     """
 
     code = "tenant_mismatch"
-    default_message = "The data belongs to another tenant"
+
+    def __init__(self, message: str = "The data belongs to another tenant") -> None:
+        super().__init__(message)
 
 
 def _admits(
@@ -359,7 +362,11 @@ def principal_from_claims(claims: Mapping[str, object]) -> Principal | None:
     `sub` is the id, `org_id` the active tenant, `roles` the roles (undeclared roles are dropped;
     without an active tenant the token holds none), `platform_roles` the platform roles, `email`
     email.
+
+    `email` is dropped when the token carries `email_verified` and it is not true: an unverified
+    address must not pass an `allow_if` that compares it.
     """
+    verified_email = claims.get("email") if claims.get("email_verified", True) is True else None
     tenant = claims.get(JWT_TENANT_CLAIM)
     listed = _listed(claims.get(JWT_ROLES_CLAIM))
     # Tenant roles hold in the active tenant only.
@@ -372,7 +379,7 @@ def principal_from_claims(claims: Mapping[str, object]) -> Principal | None:
                 "tenant_id": tenant,
                 "roles": roles,
                 "platform_roles": tuple(role for role in PLATFORM_ROLES if role in platform),
-                "email": claims.get("email"),
+                "email": verified_email,
             }
         )
     except ConstraintViolation:
@@ -391,4 +398,7 @@ RATE_LIMITS: Final[Mapping[str, RateLimit]] = {
 """Rate limit per endpoint (use case name, read_<aggregate> or query name), for your web layer.
 
 Use it as `RateLimiter().consume(RATE_LIMITS[name], subject)` (see rate_limit.py).
+
+The `read_<aggregate>` entries are for reads your own web layer serves: the generated
+Connect app serves use cases and queries only, so nothing generated applies them.
 """

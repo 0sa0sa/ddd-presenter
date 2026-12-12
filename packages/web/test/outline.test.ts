@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { validateModelText } from "@ddd/core";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildGraph, buildOutline, describeSteps, flatten, nodeAtPath, scenarioCards } from "../src/lib/outline.ts";
+import { buildGraph, buildOutline, flatten, flowSteps, nodeAtPath, scenarioCards } from "../src/lib/outline.ts";
 
 const SAMPLE = readFileSync(join(import.meta.dir, "../../../examples/cleaning-platform/model.ddd.yaml"), "utf8");
 const r = validateModelText(SAMPLE);
@@ -55,18 +55,28 @@ describe("diagram graph", () => {
 });
 
 describe("plain-language views", () => {
-  test("use case steps read as a numbered sequence", () => {
+  test("use case steps read as the .flow block writes them", () => {
     const uc = model.contexts[0]!.useCases.find((u) => u.name === "revoke_invitation")!;
-    expect(describeSteps(uc.steps)).toEqual([
-      "1. invitation = load CleaningStaffInvitation by invitation_id",
-      "2. if invitation.is_open",
-      "  3. invitation.revoke()",
-      "  4. save invitation",
-      "  5. publish InvitationRevoked (after commit)",
-      "  6. return true",
-      "   else",
-      "  7. return false",
+    expect(flowSteps(uc)).toEqual([
+      "let invitation = load CleaningStaffInvitation(invitation_id) else fail InvitationNotFound",
+      "if invitation.is_open {",
+      "  invitation.revoke()",
+      "  save invitation",
+      "  publish InvitationRevoked after commit",
+      "  return true",
+      "} else {",
+      "  return false",
+      "}",
     ]);
+  });
+
+  test("a let step is shown", () => {
+    const load = "          - load: { aggregate: CleaningStaffInvitation, by: invitation_id, as: invitation, not_found: InvitationNotFound }\n";
+    const withLet = validateModelText(
+      SAMPLE.replace(`${load}          - if:\n              condition: invitation.is_open\n`, `${load}          - let: { name: open, value: invitation.is_open }\n          - if:\n              condition: open\n`),
+    ).model!;
+    const uc = withLet.contexts[0]!.useCases.find((u) => u.name === "revoke_invitation")!;
+    expect(flowSteps(uc).slice(1, 3)).toEqual(["let open = invitation.is_open", "if open {"]);
   });
 
   test("scenarios render as Given / When / Then sentences", () => {

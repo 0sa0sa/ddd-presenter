@@ -253,19 +253,15 @@ export class Unauthenticated extends DomainError {
 
 /**
  * An aggregate of one tenant was about to be stored for another (a repository's `save` refuses it).
- * It means a programming error, not a caller's mistake, so it is not mapped to an HTTP status
- * (500).
+ * It means a programming error, not a caller's mistake, so it is not a DomainError: the HTTP API
+ * answers 500 and reports it to `onError`.
  */
-export class TenantMismatch extends DomainError {
-  static override readonly code = "tenant_mismatch";
-  override readonly code = "tenant_mismatch";
+export class TenantMismatch extends Error {
+  readonly code = "tenant_mismatch";
 
-  constructor(
-    details: ErrorDetails = {},
-    message = "The data belongs to another tenant",
-    options?: ErrorOptions,
-  ) {
-    super(details, message, options);
+  constructor(message = "The data belongs to another tenant", options?: ErrorOptions) {
+    super(message, options);
+    this.name = "TenantMismatch";
   }
 }
 

@@ -95,8 +95,18 @@ function resolveExpr(e: TypeExpr, scope: TypeScope): ResolveResult {
     const bad = argCount(1);
     if (bad) return bad;
     const target = e.args[0]!;
-    if (target.args.length || !ctx.aggregates.some((a) => a.name === target.name)) {
+    const ag = target.args.length ? undefined : ctx.aggregates.find((a) => a.name === target.name);
+    if (!ag) {
       return { ok: false, message: `Ref[...] must name an aggregate in context ${ctx.name}, got "${target.name}"` };
+    }
+    // Generated code stores every Ref as a UUID, so a Ref to a String or Integer identity could never hold the id.
+    const idType = ag.fields.find((f) => f.name === ag.identity)?.type.trim();
+    if (idType !== undefined && idType !== "UUID" && (PRIMITIVES as readonly string[]).includes(idType)) {
+      return {
+        ok: false,
+        message: `Ref[${ag.name}] needs ${ag.name}'s identity to be a UUID, but ${ag.name}.${ag.identity} is ${idType}`,
+        hint: `Store the id as a plain ${idType} field, or give ${ag.name} a UUID identity`,
+      };
     }
     return { ok: true, type: { k: "ref", target: target.name } };
   }
@@ -138,6 +148,11 @@ function resolveExpr(e: TypeExpr, scope: TypeScope): ResolveResult {
   };
 }
 
+/** `T?` → `T`; any other type unchanged. */
+export function nonOptional(t: Type): Type {
+  return t.k === "optional" ? t.inner : t;
+}
+
 export function typeToString(t: Type): string {
   switch (t.k) {
     case "primitive":
@@ -161,15 +176,16 @@ export function typeToString(t: Type): string {
   }
 }
 
-/** Strips Ref → UUID so identity comparisons work. */
-function normalize(t: Type): Type {
-  if (t.k === "ref") return T.UUID;
-  return t;
-}
-
+/**
+ * Structural type equality. `Ref[X]` equals `Ref[X]` and a plain UUID (an `id` field or `ids.new()`), but never
+ * `Ref[Y]`: mixing two aggregates' identities is the mistake Ref exists to catch.
+ */
 export function sameType(a: Type, b: Type): boolean {
-  const x = normalize(a);
-  const y = normalize(b);
+  const isUuid = (t: Type) => t.k === "primitive" && t.name === "UUID";
+  if (a.k === "ref" && b.k === "ref") return a.target === b.target;
+  if ((a.k === "ref" && isUuid(b)) || (b.k === "ref" && isUuid(a))) return true;
+  const x = a;
+  const y = b;
   if (x.k !== y.k) return false;
   switch (x.k) {
     case "primitive":
@@ -188,7 +204,7 @@ export function sameType(a: Type, b: Type): boolean {
     case "duration":
       return true;
     case "ref":
-      return true;
+      return x.target === (y as typeof x).target;
   }
 }
 
@@ -237,4 +253,14 @@ function levenshtein(a: string, b: string): number {
     }
   }
   return dp[b.length]!;
+}
+
+export function hasDuration(t: Type): boolean {
+  return unwrap(t).k === "duration";
+}
+
+export function unwrap(t: Type): Type {
+  if (t.k === "optional") return unwrap(t.inner);
+  if (t.k === "list") return unwrap(t.item);
+  return t;
 }

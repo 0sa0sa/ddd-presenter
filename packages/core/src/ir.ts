@@ -2,8 +2,8 @@
  * Canonical domain IR. Produced from YAML by `parseModel`, consumed by the
  * validator, the generators, the CLI and the Web editor. Plain JSON-serializable data.
  */
+import type { TExpr } from "./checker.ts";
 import type { Path } from "./diagnostics.ts";
-import type { QueryIR } from "./queries.ts";
 
 export const SCHEMA_VERSION = 1 as const;
 
@@ -57,14 +57,14 @@ export const PERMISSION_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 export interface SecurityIR extends Located {
   /**
    * Declared (tenant) roles (snake_case); `authorize.roles` and `has_role` may only name these (or platform roles).
-   * With `tenancy`, a role holds only in the caller's active tenant.
+   * With `tenancy`, a role holds only in the caller's active tenant. `roleNames` lists their names.
    */
-  roles: string[];
+  tenantRoles: RoleDefIR[];
   /**
-   * The map form of `roles` (`admin: { inherits: [staff], permissions: [...] }`); absent for the list form, which
-   * declares flat roles without permissions (and generates exactly what it did before permissions existed).
+   * How `roles` is written: `map` (`admin: { inherits: [staff], permissions: [...] }`) or `list`, which declares flat
+   * roles without inheritance or permissions (and generates exactly what it did before permissions existed).
    */
-  roleDefs?: RoleDefIR[];
+  rolesForm: "list" | "map";
   /** Global (cross-tenant) roles such as an operator or support; never tenant-scoped. Only with `tenancy`. */
   platformRoles: RoleDefIR[];
   /** Multi-tenancy (`security.tenancy`); absent → single-tenant, nothing tenant-related is generated. */
@@ -92,8 +92,8 @@ export interface RoleDefIR extends Located {
 export interface TenancyIR extends Located {
   /** JWT claim carrying the caller's active tenant (e.g. `org_id`). */
   claim: string;
-  /** Type of the tenant id: `type`, else the type of a principal claim read from the same JWT claim, else String. */
-  type: "String" | "UUID";
+  /** `type` as written; the analysis decides the tenant id's type from it (`tenantIdType`). */
+  declaredType?: "String" | "UUID";
   isolation: "row";
   /**
    * PostgreSQL row level security as defense in depth (`rls: on`, the default): the DDL enables and forces a tenant
@@ -140,8 +140,15 @@ export interface RateLimitIR extends Located {
  * `internal` (in-process only, e.g. a policy; never served over HTTP; use cases only), or `principal` (an
  * authenticated principal with any of `roles` — every role when `roles` is empty — for whom `allowIf` holds).
  */
-export interface AuthorizeIR extends Located {
-  kind: "public" | "internal" | "principal";
+export type AuthorizeIR = ({ kind: "public" } & Located) | ({ kind: "internal" } & Located) | PrincipalAuthorizeIR;
+
+/** `authorize` when it admits principals (it has roles, permissions, allow_if, cross_tenant); else undefined. */
+export function principalAuthorize(a: AuthorizeIR | undefined): PrincipalAuthorizeIR | undefined {
+  return a?.kind === "principal" ? a : undefined;
+}
+
+export interface PrincipalAuthorizeIR extends Located {
+  kind: "principal";
   /** Any of these roles (or a role inheriting one), or any of `permissions`, admits the principal. */
   roles: string[];
   /** Any of these permissions (granted by a held role, directly or by inheritance) admits the principal. */
@@ -149,6 +156,7 @@ export interface AuthorizeIR extends Located {
   /** The use case acts inside the tenant its input names (`tenant_id`); only platform roles may (use cases only). */
   crossTenant?: boolean;
   allowIf?: string;
+  typed?: { allowIf?: TExpr };
 }
 
 export const GENERATION_TARGETS = ["python", "typescript"] as const;
@@ -171,14 +179,27 @@ export interface ApiSettings {
   connect?: boolean;
 }
 
-export interface GenerationSettings {
+/** Settings of the TypeScript target (`generation.typescript`). */
+export interface TypeScriptSettings {
+  testRunner: TestRunner;
+  api?: ApiSettings;
+}
+
+/**
+ * Language of the generated code (`generation.target`, default python) and its settings. A Python model carries
+ * `generation.typescript` only when it writes it (`ddd generate --target typescript` reads it).
+ */
+export type GenerationSettings = GenerationCommon & ({ target: "python"; typescript?: TypeScriptSettings } | { target: "typescript"; typescript: TypeScriptSettings });
+
+/** The TypeScript settings a generation for the TypeScript target uses (the defaults when the model has none). */
+export function typescriptSettings(generation: GenerationSettings): TypeScriptSettings {
+  return generation.typescript ?? { testRunner: "vitest" };
+}
+
+interface GenerationCommon {
   package: string;
   srcDir: string;
   testsDir: string;
-  /** Language of the generated code (`generation.target`, default python). */
-  target: GenerationTarget;
-  /** Settings of the TypeScript target (`generation.typescript`). */
-  typescript: { testRunner: TestRunner; api?: ApiSettings };
   /** Settings of the Python target (`generation.python`): the Connect protocol as a WSGI app (docs/09 §25). */
   python?: { connect: boolean; basePath: string };
   /**
@@ -192,6 +213,9 @@ interface Located {
   /** YAML path of the element; used to attach diagnostics. */
   path: Path;
 }
+
+// An element with expressions has `typed`: the checked form of each expression, under the key that holds its source.
+// `analyzeModel` sets it (not enumerable, so the IR stays plain data); an expression that does not check has none.
 
 export const SUBDOMAIN_KINDS = ["core", "supporting", "generic"] as const;
 export type SubdomainKind = (typeof SUBDOMAIN_KINDS)[number];
@@ -253,6 +277,18 @@ export interface FieldIR extends Located {
   required: boolean;
   description?: string;
   constraints: Constraints;
+  /** Protobuf field number on the wire; without it the field is numbered by declaration order (see `fieldNumbers`). */
+  number?: number;
+}
+
+/** Largest protobuf field number. */
+export const MAX_FIELD_NUMBER = 536_870_911;
+/** Field numbers protobuf keeps for its own implementation. */
+export const RESERVED_FIELD_NUMBERS = { from: 19_000, to: 19_999 } as const;
+
+/** The wire numbers of a message's fields: the declared `number`, else `first` + the declaration index. */
+export function fieldNumbers(fields: readonly FieldIR[], first = 1): number[] {
+  return fields.map((f, i) => f.number ?? first + i);
 }
 
 export type NormalizeStep = "strip" | "lower" | "upper";
@@ -288,19 +324,24 @@ export interface AggregateIR extends EntityIR {
 }
 
 export type CheckTiming = "construct" | "transition";
+/** When an invariant is checked unless `check_on` says otherwise. */
+export const DEFAULT_CHECK_ON = ["construct", "transition"] as const satisfies readonly CheckTiming[];
 
 export interface InvariantIR extends Located {
   name: string;
   description?: string;
   expression: string;
   error: string;
-  checkOn: CheckTiming[];
+  /** At least one timing. */
+  checkOn: [CheckTiming, ...CheckTiming[]];
+  typed?: { expression?: TExpr };
 }
 
 export interface ParameterIR extends Located {
   name: string;
   type: string;
   required: boolean;
+  description?: string;
 }
 
 export interface StateGuardIR extends Located {
@@ -309,14 +350,16 @@ export interface StateGuardIR extends Located {
   parameters: ParameterIR[];
   expression: string;
   error: string;
+  typed?: { expression?: TExpr };
 }
 
 export interface EventEmissionIR extends Located {
   name: string;
   /** Payload: `name` alone copies a parameter or (post-transition) field; `value` is an expression. */
-  fields: { name: string; value?: string; path: Path }[];
+  fields: { name: string; value?: string; path: Path; typed?: { value?: TExpr } }[];
   /** Optional condition expression; the event is emitted only when it holds. */
   when?: string;
+  typed?: { when?: TExpr };
 }
 
 export interface FactoryIR extends Located {
@@ -327,6 +370,7 @@ export interface FactoryIR extends Located {
   /** field name → expression */
   fields: Record<string, string>;
   emits: EventEmissionIR[];
+  typed?: { fields: Record<string, TExpr> };
 }
 
 export interface OperationIR extends Located {
@@ -338,6 +382,7 @@ export interface OperationIR extends Located {
   /** field name → expression evaluated against the pre-transition state. */
   changes: Record<string, string>;
   emits: EventEmissionIR[];
+  typed?: { require: (TExpr | undefined)[]; changes: Record<string, TExpr> };
 }
 
 export interface ExtensionPointIR extends Located {
@@ -377,6 +422,7 @@ export interface PolicyIR extends Located {
   run: string;
   /** Use case input name → expression (`event.<field>`, `clock.now`, `ids.new`, literals, enum values). */
   args: Record<string, string>;
+  typed?: { args: Record<string, TExpr> };
 }
 
 export const RELATIONSHIP_PATTERNS = [
@@ -401,16 +447,16 @@ export interface RelationshipIR extends Located {
 }
 
 export type StepIR =
-  | ({ kind: "load"; aggregate: string; by: string; as: string; notFound?: string } & Located)
-  | ({ kind: "create"; aggregate: string; factory: string; as: string; args: Record<string, string> } & Located)
-  | ({ kind: "invoke"; target: string; operation: string; args: Record<string, string> } & Located)
+  | ({ kind: "load"; aggregate: string; by: string; as: string; notFound?: string; typed?: { by?: TExpr } } & Located)
+  | ({ kind: "create"; aggregate: string; factory: string; as: string; args: Record<string, string>; typed?: { args: Record<string, TExpr> } } & Located)
+  | ({ kind: "invoke"; target: string; operation: string; args: Record<string, string>; typed?: { args: Record<string, TExpr> } } & Located)
   | ({ kind: "save"; target: string } & Located)
   | ({ kind: "publish"; event: string; afterCommit: boolean } & Located)
-  | ({ kind: "if"; condition: string; then: StepIR[]; else: StepIR[] } & Located)
+  | ({ kind: "if"; condition: string; then: StepIR[]; else: StepIR[]; typed?: { condition?: TExpr } } & Located)
   | ({ kind: "fail"; error: string } & Located)
-  | ({ kind: "return"; value: string } & Located)
+  | ({ kind: "return"; value: string; typed?: { value?: TExpr } } & Located)
   /** Names a computed value for later steps. Scoped like `as`: a value named inside an if-branch stays in that branch. */
-  | ({ kind: "let"; name: string; value: string } & Located);
+  | ({ kind: "let"; name: string; value: string; typed?: { value?: TExpr } } & Located);
 
 /** Literal scenario data as written in YAML (strings, numbers, booleans, nested maps). */
 export type ScenarioValue = unknown;
@@ -423,7 +469,7 @@ export interface AggregateScenarioIR extends Located {
     | { kind: "construct"; fields: Record<string, ScenarioValue>; path: Path }
     | { kind: "operation"; operation: string; args: Record<string, ScenarioValue>; path: Path }
     | { kind: "factory"; factory: string; args: Record<string, ScenarioValue>; path: Path };
-  then: ScenarioThenIR;
+  then: AggregateThenIR;
 }
 
 export interface UseCaseScenarioIR extends Located {
@@ -439,20 +485,33 @@ export interface UseCaseScenarioIR extends Located {
     path: Path;
   };
   when: { input: Record<string, ScenarioValue>; path: Path };
-  then: ScenarioThenIR;
+  then: UseCaseThenIR;
 }
 
-export interface ScenarioThenIR extends Located {
+interface ThenIR extends Located {
   raises?: string;
-  /** Aggregate scenarios: single state map. Use case scenarios: list of stored aggregates. */
-  state?: Record<string, ScenarioValue> | { aggregate: string; id: ScenarioValue; fields: Record<string, ScenarioValue>; path: Path }[];
   emits?: { event: string; fields: Record<string, ScenarioValue>; path: Path }[];
-  hasReturns: boolean;
-  returns?: ScenarioValue;
 }
 
-export interface ScenarioPrincipalIR extends Located {
-  anonymous: boolean;
+/** `then` of an aggregate scenario: the resulting state as one map. */
+export interface AggregateThenIR extends ThenIR {
+  state?: Record<string, ScenarioValue>;
+}
+
+/** `then` of a use case scenario: the stored aggregates, and the returned value. */
+export interface UseCaseThenIR extends ThenIR {
+  state?: { aggregate: string; id: ScenarioValue; fields: Record<string, ScenarioValue>; path: Path }[];
+  /** `returns:` as written (`null` included); absent when the scenario does not check the result. */
+  returns?: { value: ScenarioValue };
+}
+
+export type ScenarioThenIR = AggregateThenIR | UseCaseThenIR;
+
+/** Who runs a scenario: nobody (`principal: null`), or a principal with roles and claims. */
+export type ScenarioPrincipalIR = ({ anonymous: true } & Located) | KnownPrincipalIR;
+
+export interface KnownPrincipalIR extends Located {
+  anonymous: false;
   id?: ScenarioValue;
   roles: string[];
   claims: Record<string, ScenarioValue>;
@@ -460,4 +519,92 @@ export interface ScenarioPrincipalIR extends Located {
   tenant?: ScenarioValue;
   /** Platform roles (`platform_roles:`, with `security.tenancy`). */
   platformRoles?: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Queries: the read side of a context (`queries:`; docs/09 §19, docs/reference/dsl.md §10)
+// ---------------------------------------------------------------------------
+
+/** Comparison of a filter: `field <op> param` (or a literal `value`). */
+export const QUERY_OPS = ["eq", "ne", "lt", "lte", "gt", "gte"] as const;
+export type QueryOp = (typeof QUERY_OPS)[number];
+
+/** How the search parameter matches: pg_trgm similarity, case-insensitive prefix, or case-insensitive equality. */
+export const SEARCH_MODES = ["trigram", "prefix", "exact"] as const;
+export type SearchMode = (typeof SEARCH_MODES)[number];
+
+/** Pseudo field of `order_by`: the search score (trigram similarity), highest first. */
+export const RELEVANCE = "relevance";
+
+/** Defaults of `page:` and `search.min_similarity` (pg_trgm's default `similarity_threshold` is 0.3). */
+export const DEFAULT_PAGE_SIZE = 20;
+export const DEFAULT_MAX_PAGE_SIZE = 100;
+export const MAX_PAGE_SIZE_LIMIT = 1000;
+export const DEFAULT_MIN_SIMILARITY = 0.3;
+/** pg_trgm's default `pg_trgm.similarity_threshold`: the GIN index prefilter (`%`) is only exact at or above it. */
+export const PG_TRGM_DEFAULT_THRESHOLD = 0.3;
+/** Longest accepted search text (trigram extraction is linear, but there is no reason to accept megabytes). */
+export const SEARCH_MAX_LENGTH = 200;
+
+/** HTTP query-string names the generated API reserves next to the parameters. */
+export const RESERVED_QUERY_PARAMS = ["cursor", "limit"] as const;
+
+export interface QueryFilterIR extends Located {
+  /** Field path of the aggregate: `status`, `email.value` (through value objects). */
+  field: string;
+  op: QueryOp;
+  /** Parameter compared with; an optional parameter that is absent disables the filter. */
+  param?: string;
+  /** Literal compared with (instead of a parameter): the filter always applies. */
+  value?: unknown;
+  /**
+   * Member of the authenticated principal compared with (`id` or a declared claim, `security`): the filter always
+   * applies and scopes the rows to the caller (a missing optional claim is NotAuthorized, never "no filter").
+   */
+  principal?: string;
+}
+
+export interface QuerySearchIR extends Located {
+  /** Name of the (optional String) search parameter, e.g. `q`. */
+  param: string;
+  /** String field paths searched (a row matches when any of them matches). */
+  fields: string[];
+  mode: SearchMode;
+  /** trigram only: rows below this similarity (0 < x ≤ 1) do not match. */
+  minSimilarity: number;
+}
+
+export interface QueryOrderIR extends Located {
+  /** Field path, or `relevance`. */
+  field: string;
+  direction: "asc" | "desc";
+}
+
+export interface QueryScenarioIR extends Located {
+  name: string;
+  description?: string;
+  given: { aggregates: { type?: string; fields: Record<string, unknown>; path: Path }[]; principal?: ScenarioPrincipalIR; path: Path };
+  when: { params: Record<string, unknown>; limit?: number; pages: number; path: Path };
+  then: { items?: unknown[]; nextCursor?: "present" | "absent"; path: Path };
+}
+
+export interface QueryIR extends Located {
+  name: string;
+  description?: string;
+  /** Aggregate the query reads. */
+  from: string;
+  /** Typed parameters (optional unless `required: true`). */
+  params: FieldIR[];
+  where: QueryFilterIR[];
+  search?: QuerySearchIR;
+  /** Declared order; the identity is appended as the tie-breaker. */
+  orderBy: QueryOrderIR[];
+  page: { size: number; maxSize: number; path: Path };
+  /** Projection (top-level fields of the aggregate); undefined = every field. */
+  returns?: string[];
+  scenarios: QueryScenarioIR[];
+  /** Who may run it (`authorize`: public / authenticated / roles); required once `security` is declared. */
+  authorize?: AuthorizeIR;
+  /** Rate limit of its HTTP endpoint (`rate_limit`); `"none"` opts out of `security.rate_limits.default`. */
+  rateLimit?: RateLimitIR | "none";
 }

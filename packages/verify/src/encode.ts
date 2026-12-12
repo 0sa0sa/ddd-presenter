@@ -2,15 +2,37 @@
  * Symbolic values of the rule language for Z3 (docs/09 §29). A typed expression (`TExpr`) evaluates to a `V`: Z3 terms
  * shaped like the runtime value. Integer → Int, Decimal → Real (exact, as decimal.js / Python Decimal), DateTime /
  * Date / Duration → Int milliseconds (a Date is a whole day), String / UUID / Ref → an Int standing for the value (equal
- * or not) with an uninterpreted length, enums → Int index, optional → (null flag, value), value objects / entities →
- * records, lists → slots that are each present or not (every list function the language has is order-independent,
- * so a list is the set of its present slots; `append` adds a slot).
+ * or not) with an uninterpreted length and an uninterpreted "matches" per pattern (decided for literals), enums → Int
+ * index, optional → (null flag, value), value objects / entities → records, lists → slots that are each present or
+ * not (every list function the language has is order-independent, so a list is the set of its present slots; `append`
+ * adds a slot).
  *
  * Building a value object or an entity (and `with`) records the checks the generated code runs on it (its
  * constraints and invariants), each with the condition under which it runs.
  */
 import { rationalOf, type Smt, type T } from "./smt.ts";
-import { formatPath, type AggregateIR, type Constraints, type ContextAnalysis, type EntityIR, type FieldIR, type InvariantIR, type ProofSource, type TExpr, type Type, type ValueObjectIR } from "@ddd/core";
+import {
+  enforcedInvariants,
+  matchesPattern,
+  maxDigitsRule,
+  normalizeGrowth,
+  quotientErrorBound,
+  recordPlan,
+  SEMANTICS,
+  stringLength,
+  type AggregateIR,
+  type Constraints,
+  type ContextAnalysis,
+  type EntityIR,
+  type FieldIR,
+  type InvariantIR,
+  type NormalizeStep,
+  type Path,
+  type ProofSource,
+  type TExpr,
+  type Type,
+  type ValueObjectIR,
+} from "@ddd/core";
 
 export type Z3 = Smt;
 export type ZBool = T;
@@ -58,9 +80,12 @@ interface Env {
 }
 
 export interface Bounds {
-  /** Slots of a list field of the aggregate root, by field name. */
+  /** Slots of a list field (`owner` the aggregate, entity or value object) or of a list parameter (`owner` PARAM). */
   list(owner: string, field: string): number;
 }
+
+/** The owner `Bounds.list` is asked with for a factory's or operation's parameter. */
+export const PARAM = "(parameter)";
 
 export class Encoder {
   readonly z: Z3;
@@ -73,13 +98,19 @@ export class Encoder {
   private literals = new Map<string, number>();
   private counter = 0;
   private normalizers = new Map<string, Fn>();
+  /** Per `pattern` constraint: whether a string matches it (Bool). */
+  private patterns = new Map<string, Fn>();
   /** Set when a list bound limited what was checked. */
   usedLists = false;
+  /** The fewest slots any fresh list got: the bound a result over this encoding can claim. */
+  minSlots = Infinity;
 
   constructor(
     z: Z3,
     ca: ContextAnalysis,
     readonly bounds: Bounds,
+    /** The aggregate whose factory or operation is encoded (it owns the division checks). */
+    private aggregate: { name: string; path: Path },
   ) {
     this.z = z;
     this.ca = ca;
@@ -96,7 +127,8 @@ export class Encoder {
     if (id === undefined) {
       id = -(this.literals.size + 1);
       this.literals.set(s, id);
-      this.facts.push(this.strLen.call(this.z.Int.val(id)).eq([...s].length));
+      this.facts.push(this.strLen.call(this.z.Int.val(id)).eq(stringLength(s)));
+      for (const [p, f] of this.patterns) this.facts.push(this.literalMatch(f, id, p, s));
     }
     return this.z.Int.val(id);
   }
@@ -108,6 +140,22 @@ export class Encoder {
 
   len(e: ZArith): ZArith {
     return this.strLen.call(e) as ZArith;
+  }
+
+  /** Whether the string `e` matches `pattern`: decided for literals, the same for equal strings otherwise. */
+  matches(pattern: string, e: ZArith): ZBool {
+    let f = this.patterns.get(pattern);
+    if (!f) {
+      f = this.z.Function.declare(`pattern_${this.patterns.size}`, "Bool");
+      this.patterns.set(pattern, f);
+      for (const [s, id] of this.literals) this.facts.push(this.literalMatch(f, id, pattern, s));
+    }
+    return f.call(e);
+  }
+
+  private literalMatch(f: Fn, id: number, pattern: string, s: string): ZBool {
+    const m = f.call(this.z.Int.val(id));
+    return matchesPattern(pattern, s) ? m : this.z.Not(m);
   }
 
   // -------------------------------------------------------------------------
@@ -141,9 +189,9 @@ export class Encoder {
 
   /**
    * A fresh value of type `t`. With `valid`, it satisfies its own constraints and invariants (value objects and
-   * entities as the code builds them; `owner`/`field` give the field's constraints and list bound).
+   * entities as the code builds them). `slots` is the size of a list `t`; lists in records get `bounds.list`.
    */
-  fresh(t: Type, prefix: string, valid: boolean, slots = 2): V {
+  fresh(t: Type, prefix: string, valid: boolean, slots: number): V {
     const z = this.z;
     switch (t.k) {
       case "optional": {
@@ -154,8 +202,11 @@ export class Encoder {
         switch (t.name) {
           case "Boolean":
             return { k: "bool", e: z.Bool.const(this.name(prefix)) };
-          case "Integer":
-            return { k: "int", e: z.Int.const(this.name(prefix)) };
+          case "Integer": {
+            const v: V = { k: "int", e: z.Int.const(this.name(prefix)) };
+            this.facts.push(this.inRange(v));
+            return v;
+          }
           case "Decimal":
             return { k: "real", e: z.Real.const(this.name(prefix)) };
           case "DateTime":
@@ -188,22 +239,23 @@ export class Encoder {
       case "aggregate": {
         const types = this.fieldTypes(t.name);
         const fields = new Map<string, V>();
-        for (const f of this.ownerFields(t.name)) fields.set(f.name, this.fresh(types.get(f.name)!, `${prefix}.${f.name}`, valid, slots));
+        for (const f of this.ownerFields(t.name)) fields.set(f.name, this.fresh(types.get(f.name)!, `${prefix}.${f.name}`, valid, this.bounds.list(t.name, f.name)));
         const rec: V = { k: "rec", name: t.name, kind: t.k === "vo" ? "vo" : t.k === "entity" ? "entity" : "aggregate", fields };
         if (valid) this.assumeValid(rec);
         return rec;
       }
       case "list": {
         this.usedLists = true;
+        this.minSlots = Math.min(this.minSlots, slots);
         const out: Slot[] = [];
-        for (let i = 0; i < slots; i++) out.push({ present: z.Bool.const(this.name(`${prefix}#${i}?`)), v: this.fresh(t.item, `${prefix}#${i}`, valid, Math.min(slots, 2)) });
+        for (let i = 0; i < slots; i++) out.push({ present: z.Bool.const(this.name(`${prefix}#${i}?`)), v: this.fresh(t.item, `${prefix}#${i}`, valid, slots) });
         return { k: "list", item: t.item, slots: out };
       }
     }
     throw new Unsupported(`values of type ${t.k} are not encoded`);
   }
 
-  /** Facts: the record's field constraints and its invariants (all of them: construct and transition) hold. */
+  /** Facts: the record's field constraints and the invariants the generated code enforces on it hold. */
   assumeValid(rec: Extract<V, { k: "rec" }>): void {
     const owner = this.vo(rec.name) ?? this.entity(rec.name);
     if (!owner) return;
@@ -211,46 +263,104 @@ export class Encoder {
       const v = rec.fields.get(f.name);
       if (v) this.facts.push(this.constraint(f.constraints, v));
     }
-    for (const inv of owner.invariants) this.facts.push(this.invariant(owner, inv, rec));
+    const root = this.ca.ir.aggregates.some((a) => a.name === rec.name);
+    for (const inv of enforcedInvariants(owner, root)) this.facts.push(this.invariant(owner, inv, rec));
   }
 
-  /** The invariant's expression evaluated on `rec` (checks it records are dropped: invariants build nothing). */
+  /**
+   * The invariant's expression evaluated on `rec`. It builds nothing, but a division by zero in it raises instead of
+   * passing: the invariant holds only when its divisions are defined.
+   */
   invariant(owner: { name: string; fields: FieldIR[] }, inv: InvariantIR, rec: Extract<V, { k: "rec" }>): ZBool {
-    const e = this.ca.exprs.get(formatPath([...inv.path, "expression"]));
+    const e = inv.typed?.expression;
     if (!e) throw new Unsupported(`invariant ${owner.name}.${inv.name} did not type-check`);
     const saved = this.checks;
     this.checks = [];
     try {
-      return this.bool(this.ev(e, { self: rec, params: new Map(), items: [], when: this.z.Bool.val(true) }));
+      const holds = this.bool(this.ev(e, { self: rec, params: new Map(), items: [], when: this.z.Bool.val(true) }));
+      return this.z.And(holds, ...this.checks.filter((c) => c.source.kind === "division").map((c) => this.z.Implies(c.when, c.ok)));
     } finally {
       this.checks = saved;
     }
   }
 
-  /** The field constraints as a condition on `v` (true for an absent optional value). */
+  divisionSource(): ProofSource {
+    return { kind: "division", owner: this.aggregate.name, name: "division", error: "ConstraintViolation", expression: "割る数 ≠ 0", path: this.aggregate.path };
+  }
+
+  /** The field constraints as a condition on `v` (true for an absent optional value), with the Integer range. */
   constraint(c: Constraints, v: V): ZBool {
     const z = this.z;
     if (v.k === "opt") return z.Or(v.isNull, this.constraint(c, v.v));
-    const parts: ZBool[] = [];
-    if (v.k === "atom" && v.of === "string") {
-      if (c.min_length !== undefined) parts.push(this.len(v.e).ge(c.min_length));
-      if (c.max_length !== undefined) parts.push(this.len(v.e).le(c.max_length));
+    const parts = (Object.keys(c) as (keyof Constraints)[]).filter((k) => c[k] !== undefined).map((k) => this.constraintKind(k, c, v));
+    return z.And(...parts, this.inRange(v));
+  }
+
+  /** `SEMANTICS.integer` on an Integer, an optional one or the items of a list (true for any other value). */
+  inRange(v: V): ZBool {
+    const z = this.z;
+    switch (v.k) {
+      case "int":
+        return z.And(v.e.ge(z.Int.val(SEMANTICS.integer.min)), v.e.le(z.Int.val(SEMANTICS.integer.max)));
+      case "opt":
+        return z.Or(v.isNull, this.inRange(v.v));
+      case "list":
+        return z.And(...v.slots.map((s) => z.Implies(s.present, this.inRange(s.v))));
+      default:
+        return z.Bool.val(true);
     }
-    if (v.k === "int" || v.k === "real") {
-      const num = (n: number) => (v.k === "int" ? n : z.Real.val(String(n)));
-      if (c.min !== undefined) parts.push(v.e.ge(num(c.min) as never));
-      if (c.max !== undefined) parts.push(v.e.le(num(c.max) as never));
-      if (v.k === "real" && c.decimal_places !== undefined) {
+  }
+
+  /**
+   * One kind of constraint on a present value, as the generated code checks it. Every kind of `Constraints` has a case
+   * (the switch is exhaustive: a new kind does not compile until it is encoded here).
+   */
+  private constraintKind(k: keyof Constraints, c: Constraints, v: V): ZBool {
+    const z = this.z;
+    const str = (): ZArith => {
+      if (v.k !== "atom" || v.of !== "string") throw new Unsupported(`${k} on a ${v.k}`);
+      return v.e;
+    };
+    const num = (): ZArith => {
+      if (v.k !== "int" && v.k !== "real") throw new Unsupported(`${k} on a ${v.k}`);
+      return v.e;
+    };
+    // An Integer is at least 0.5 exactly when it is at least 1.
+    const bound = (n: number, round: (x: number) => number): ZArith => (v.k === "int" ? z.Int.val(round(n)) : z.Real.val(String(n)));
+    const dec = (): ZArith => {
+      if (v.k !== "real") throw new Unsupported(`${k} on a ${v.k}`);
+      return v.e;
+    };
+    const items = (): ZArith => {
+      if (v.k !== "list") throw new Unsupported(`${k} on a ${v.k}`);
+      return this.count(v);
+    };
+    switch (k) {
+      case "min_length":
+        return this.len(str()).ge(c.min_length!);
+      case "max_length":
+        return this.len(str()).le(c.max_length!);
+      case "pattern":
+        return this.matches(c.pattern!, str());
+      case "min":
+        return num().ge(bound(c.min!, Math.ceil));
+      case "max":
+        return num().le(bound(c.max!, Math.floor));
+      case "decimal_places":
         // A whole number of the smallest unit: x * 10^p is an integer (no fresh variable: the check may be negated).
-        parts.push(z.IsInt(v.e.mul(z.Real.val(String(10 ** c.decimal_places)))));
+        return z.IsInt(dec().mul(z.Real.val(pow10(c.decimal_places!))));
+      case "max_digits": {
+        const x = dec();
+        const rule = maxDigitsRule(c.max_digits!, c.decimal_places);
+        const abs = z.If(x.ge(z.Real.val("0")), x, x.neg());
+        const fits = z.Or(...rule.cases.map((r) => z.And(z.IsInt(x.mul(z.Real.val(pow10(r.places)))), abs.lt(z.Real.val(pow10(r.wholeDigits))))));
+        return rule.zero ? fits : z.And(z.Not(x.eq(z.Real.val("0"))), fits);
       }
+      case "min_items":
+        return items().ge(c.min_items!);
+      case "max_items":
+        return items().le(c.max_items!);
     }
-    if (v.k === "list") {
-      const n = this.count(v);
-      if (c.min_items !== undefined) parts.push(n.ge(c.min_items));
-      if (c.max_items !== undefined) parts.push(n.le(c.max_items));
-    }
-    return parts.length ? z.And(...parts) : z.Bool.val(true);
   }
 
   count(l: Extract<V, { k: "list" }>, pred?: (s: Slot) => ZBool): ZArith {
@@ -315,7 +425,7 @@ export class Encoder {
         const ag = env.self && this.ca.ir.aggregates.find((a) => a.name === e.aggregate);
         if (e.receiver || !ag || env.self!.name !== ag.name) throw new Unsupported(`guard ${e.guard} on another value`);
         const g = ag.stateGuards.find((x) => x.name === e.guard);
-        const body = g && this.ca.exprs.get(formatPath([...g.path, "expression"]));
+        const body = g?.typed?.expression;
         if (!g || !body) throw new Unsupported(`guard ${e.guard} did not type-check`);
         const params = new Map<string, V>();
         g.parameters.forEach((p, i) => {
@@ -368,30 +478,24 @@ export class Encoder {
 
   /** Records the checks of building `rec` (normalization, constraints, invariants) and returns the built value. */
   built(rec: Extract<V, { k: "rec" }>, when: ZBool): V {
-    const vo = this.vo(rec.name);
-    const owner = vo ?? this.entity(rec.name);
+    const owner = this.vo(rec.name) ?? this.entity(rec.name);
     if (!owner) throw new Unsupported(`unknown type ${rec.name}`);
-    if (vo) {
-      for (const [field, steps] of Object.entries(vo.normalize)) {
-        const v = rec.fields.get(field);
-        if (v) rec.fields.set(field, this.normalized(v, steps));
-      }
+    const plan = recordPlan(owner, false);
+    for (const [field, steps] of Object.entries(plan.normalize)) {
+      const v = rec.fields.get(field);
+      if (v) rec.fields.set(field, this.normalized(v, steps));
     }
-    const kind = vo ? "vo-invariant" : "entity-invariant";
-    for (const f of owner.fields) {
-      const v = rec.fields.get(f.name);
-      if (!v || !hasConstraints(f.constraints)) continue;
-      this.checks.push({ source: constraintSource(owner.name, f), ok: this.constraint(f.constraints, v), when });
-    }
-    for (const inv of owner.invariants) {
-      if (!vo && !inv.checkOn.includes("construct")) continue;
-      this.checks.push({ source: invariantSource(owner.name, inv, kind), ok: this.invariant(owner, inv, rec), when });
+    for (const c of plan.checks) {
+      if (c.phase === "field-constraint") {
+        const v = rec.fields.get(c.field.name);
+        if (v) this.checks.push({ source: c.source, ok: this.constraint(c.field.constraints, v), when });
+      } else this.checks.push({ source: c.source, ok: this.invariant(owner, c.invariant, rec), when });
     }
     return rec;
   }
 
-  /** A normalized string (strip / lower / upper): another string; stripping never makes it longer. */
-  normalized(v: V, steps: string[]): V {
+  /** A normalized string (strip / lower / upper): another string, at most `normalizeGrowth(steps)` times as long. */
+  normalized(v: V, steps: NormalizeStep[]): V {
     if (v.k === "opt") return { ...v, v: this.normalized(v.v, steps) };
     if (v.k !== "atom" || v.of !== "string") return v;
     const key = steps.join("+");
@@ -401,7 +505,8 @@ export class Encoder {
       this.normalizers.set(key, f);
     }
     const out = f.call(v.e) as ZArith;
-    this.facts.push(steps.includes("strip") ? this.len(out).le(this.len(v.e)) : this.len(out).eq(this.len(v.e)));
+    const growth = normalizeGrowth(steps);
+    this.facts.push(this.len(out).le(growth === 1 ? this.len(v.e) : this.len(v.e).mul(growth)));
     this.facts.push(this.len(out).ge(0));
     return { k: "atom", e: out, of: "string" };
   }
@@ -451,7 +556,16 @@ export class Encoder {
     }
     if (e.op === "/") {
       const [x, y] = [this.real(a), this.real(b)];
-      return { k: "real", e: x.div(y) };
+      this.checks.push({ source: this.divisionSource(), ok: z.Not(y.eq(z.Real.val("0"))), when: env.when });
+      const exact = x.div(y);
+      if (terminates(e.right)) return { k: "real", e: exact };
+      // A quotient that does not terminate is rounded to SEMANTICS.decimal.precision significant digits: any value
+      // within half a unit in the last digit.
+      const q = z.Real.const(this.name("quotient"));
+      const bound = quotientErrorBound();
+      const slack = z.If(exact.ge(z.Real.val("0")), exact, exact.neg()).mul(z.Real.val(`${bound.num}/${bound.den}`));
+      this.facts.push(q.sub(exact).le(slack), exact.sub(q).le(slack));
+      return { k: "real", e: q };
     }
     if (a.k === "int" && b.k === "int") {
       return { k: "int", e: e.op === "+" ? a.e.add(b.e) : e.op === "-" ? a.e.sub(b.e) : a.e.mul(b.e) };
@@ -513,7 +627,8 @@ export class Encoder {
       case "is_empty":
       case "length": {
         const v = arg(0);
-        const n = v.k === "list" ? this.count(v) : v.k === "atom" && v.of === "string" ? this.len(v.e) : undefined;
+        const str = v.k === "atom" && v.of === "string";
+        const n = v.k === "list" ? this.count(v) : str ? this.len(v.e) : undefined;
         if (!n) throw new Unsupported(`${e.fn}() of ${v.k}`);
         return e.fn === "length" ? { k: "int", e: n } : { k: "bool", e: n.eq(0) };
       }
@@ -717,6 +832,18 @@ export class Encoder {
   }
 }
 
+/** A divisor that is a literal whose quotients terminate (`/ 100`, `/ 4`, `/ 0.5`): the division is exact. */
+export function terminates(e: TExpr): boolean {
+  const lit = e.t === "neg" ? e.operand : e;
+  if (lit.t !== "lit" || (lit.kind !== "integer" && lit.kind !== "decimal")) return false;
+  const [w, f = ""] = String(lit.value).replace(/^-/, "").split(".");
+  let num = BigInt(`${w}${f}`);
+  if (num === 0n) return false;
+  // x / (num / 10^k) = x * 10^k / num: it terminates when num has no prime factor but 2 and 5.
+  for (const p of [2n, 5n]) while (num % p === 0n) num /= p;
+  return num === 1n;
+}
+
 /** Instants are milliseconds from 2026-01-01T00:00:00Z (a readable origin for counterexamples). */
 const BASE = Date.UTC(2026, 0, 1);
 
@@ -724,23 +851,9 @@ export function unwrap(v: V): V {
   return v.k === "opt" ? v.v : v;
 }
 
-export function hasConstraints(c: Constraints): boolean {
-  return Object.values(c).some((x) => x !== undefined && typeof x !== "string");
-}
-
-export function constraintText(c: Constraints): string {
-  return Object.entries(c)
-    .filter(([k, x]) => x !== undefined && k !== "pattern")
-    .map(([k, x]) => `${k}: ${x}`)
-    .join(", ");
-}
-
-export function constraintSource(owner: string, f: FieldIR): ProofSource {
-  return { kind: "constraint", owner, name: f.name, error: "ConstraintViolation", expression: constraintText(f.constraints), path: f.path };
-}
-
-export function invariantSource(owner: string, inv: InvariantIR, kind: ProofSource["kind"]): ProofSource {
-  return { kind, owner, name: inv.name, error: inv.error, ...(inv.description ? { description: inv.description } : {}), expression: inv.expression, path: inv.path };
+/** 10^k as a decimal string (exact for any k). */
+function pow10(k: number): string {
+  return `1${"0".repeat(k)}`;
 }
 
 /** A rational as a decimal string: exact when it terminates ("3.5"), else 10 places. */

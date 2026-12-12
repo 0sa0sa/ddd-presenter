@@ -7,15 +7,15 @@
  * `rls: on` and `off`, and on PGlite as a non-superuser role: a raw SELECT sees one tenant, writes of another fail.
  */
 import { describe, expect, test } from "bun:test";
-import { validateModelText } from "@ddd/core";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { validateModelText, tableOf } from "@ddd/core";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { generatePython, generateTypeScript, type GenerationOutput } from "../src/index.ts";
 import { psycopgText, queryStatements, repositorySql } from "../src/sql.ts";
 import { TS_API_DEPENDENCIES, TS_DEPENDENCIES, TS_SECURITY_DEPENDENCIES } from "../src/typescript/index.ts";
-import { planQuery, tableOf } from "@ddd/core";
+import { planQuery } from "../src/query-plan.ts";
+import { installDependencies, run, writeProject as writeFiles } from "./ts-project.ts";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", name), "utf8");
 const TENANCY = fixture("tenancy.ddd.yaml");
@@ -133,7 +133,7 @@ describe("tenancy and RBAC: PostgreSQL and Python emission", () => {
   test("DDL: tenant_id, uniqueness and indexes per tenant, row level security that fails closed (rls: on only)", () => {
     const ddl = file(ts(), "sql/hiring.sql");
     has(ddl, "  tenant_id uuid NOT NULL,");
-    has(ddl, "  UNIQUE (tenant_id, id)");
+    has(ddl, "  PRIMARY KEY (tenant_id, id)");
     has(ddl, "ALTER TABLE hiring.invitation ENABLE ROW LEVEL SECURITY;");
     has(ddl, "ALTER TABLE hiring.invitation FORCE ROW LEVEL SECURITY;");
     has(ddl, "CREATE POLICY tenant_isolation ON hiring.invitation\n  USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)\n  WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);");
@@ -171,8 +171,8 @@ describe("tenancy and RBAC: PostgreSQL and Python emission", () => {
     has(sec, 'raise Unauthenticated(action=action, error="missing_tenant")');
     const uc = file(out, "hiring/application/use_cases.py");
     has(uc, 'principal, tenant = authorize_in_tenant(principal, "issue_invitation", permissions=("invitation.issue",)');
-    has(uc, 'key = f"{tenant}:{principal.id}:{command.request_id}"');
-    has(uc, "self._invitation_repository.save(tenant, invitation)");
+    has(uc, "key = idempotency_key(tenant, principal.id, command.request_id)");
+    has(uc, "uow.invitation_repository.save(tenant, invitation)");
     has(file(out, "hiring/application/ports.py"), "def get(self, tenant: TenantId, id: UUID) -> Invitation | None: ...");
     has(file(out, "staffing/application/policies.py"), "self._use_case.execute(command, TenantContext(tenant_id=event.tenant_id))");
     has(file(out, "generated/_persistence.py"), "SET_TENANT = \"SELECT set_config('app.tenant_id', %(p1)s::text, true)\"");
@@ -194,30 +194,11 @@ describe("models without tenancy and with list-form roles are unchanged", () => 
 // The generated code runs
 // ---------------------------------------------------------------------------
 
-/** Dependencies installed once into a cache directory keyed by their versions. */
-function install(deps: Record<string, string>, prefix: string): { dir?: string; reason?: string } {
-  if (process.env.DDD_SKIP_TS_RUN) return { reason: "DDD_SKIP_TS_RUN is set" };
-  const dir = join(tmpdir(), `${prefix}-${createHash("sha256").update(JSON.stringify(deps)).digest("hex").slice(0, 12)}`);
-  const ready = join(dir, "node_modules/.ddd-ready");
-  if (existsSync(ready)) return { dir };
-  mkdirSync(dir, { recursive: true });
-  const { zod, "decimal.js": decimal, ...dev } = deps;
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: prefix, private: true, type: "module", dependencies: { zod, "decimal.js": decimal }, devDependencies: dev }, null, 2));
-  try {
-    const r = Bun.spawnSync(["bun", "install"], { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 240_000 });
-    if (r.exitCode !== 0) return { reason: `bun install failed (exit ${r.exitCode}): ${r.stderr.toString().trim().split("\n").slice(-3).join(" ")}` };
-  } catch (e) {
-    return { reason: `bun install could not run: ${(e as Error).message}` };
-  }
-  writeFileSync(ready, "");
-  return { dir };
-}
-
-const DEPS = install({ ...TS_DEPENDENCIES, ...TS_API_DEPENDENCIES, ...TS_SECURITY_DEPENDENCIES, "@electric-sql/pglite": "^0.5.8" }, "ddd-ts-tenancy");
+const DEPS = installDependencies({ ...TS_DEPENDENCIES, ...TS_API_DEPENDENCIES, ...TS_SECURITY_DEPENDENCIES, "@electric-sql/pglite": "^0.5.8" }, "ddd-ts-tenancy");
 if (!DEPS.dir) console.warn(`skipping the TypeScript runs of the tenancy fixture: ${DEPS.reason}`);
 const LINT = !DEPS.dir || process.env.DDD_SKIP_TS_LINT
   ? { reason: DEPS.reason ?? "DDD_SKIP_TS_LINT is set" }
-  : install(
+  : installDependencies(
       {
         zod: TS_DEPENDENCIES.zod,
         "decimal.js": TS_DEPENDENCIES["decimal.js"],
@@ -233,19 +214,8 @@ const LINT = !DEPS.dir || process.env.DDD_SKIP_TS_LINT
       "ddd-ts-tenancy-lint",
     );
 
-const run = (cmd: string[], cwd: string, env: Record<string, string> = {}) => {
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", ...env } });
-  return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
-};
-
 function writeProject(out: GenerationOutput, modules: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "ddd-tenancy-"));
-  for (const f of out.files) {
-    mkdirSync(dirname(join(dir, f.path)), { recursive: true });
-    writeFileSync(join(dir, f.path), f.content);
-  }
-  symlinkSync(join(modules, "node_modules"), join(dir, "node_modules"));
-  return dir;
+  return writeFiles(out.files, modules, "ddd-tenancy-");
 }
 
 const ESLINT_CONFIG = `import tseslint from "typescript-eslint";

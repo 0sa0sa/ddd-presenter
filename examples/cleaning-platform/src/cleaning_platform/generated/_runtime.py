@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Generic, Self, TypeAlias, TypeVar
+from decimal import Decimal
+from typing import Annotated, Any, ClassVar, Generic, Self, TypeAlias, TypeVar
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     ModelWrapValidatorHandler,
@@ -28,10 +32,15 @@ __all__ = [
     "DomainModel",
     "Entity",
     "EventHandler",
+    "IdempotencyKeyReused",
+    "Integer",
     "StateGuard",
     "Transition",
     "ValueObject",
+    "command_sha256",
     "dispatch",
+    "divide",
+    "idempotency_key",
     "parse_with",
 ]
 
@@ -75,8 +84,48 @@ class AggregateNotFound(DomainError):
     default_message = "The requested aggregate does not exist"
 
 
+class IdempotencyKeyReused(DomainError):
+    """An idempotency key that already succeeded came back with another command."""
+
+    code = "idempotency_key_reused"
+    default_message = "This idempotency key was already used for another request"
+
+
+def idempotency_key(*parts: object) -> str:
+    """The key an idempotent use case records under: its scope (e.g. the caller) and the
+    command's key, JSON-encoded so that no separator inside a part can make two keys equal."""
+    return json.dumps([str(part) for part in parts], ensure_ascii=False)
+
+
+def command_sha256(command: BaseModel) -> str:
+    """What a recorded result is bound to: a repeated key must come with the same command."""
+    return hashlib.sha256(command.model_dump_json().encode()).hexdigest()
+
+
+_INTEGER_MAX = 9007199254740991
+
+
+def _safe_integer(value: int) -> int:
+    if not -_INTEGER_MAX <= value <= _INTEGER_MAX:
+        raise ValueError(f"Input should be between -{_INTEGER_MAX} and {_INTEGER_MAX}")
+    return value
+
+
+Integer: TypeAlias = Annotated[int, AfterValidator(_safe_integer)]
+"""The model's Integer: a safe integer, ±(2^53 - 1), the values JavaScript numbers hold exactly
+(the TypeScript target refuses the others too)."""
+
+
+def divide(dividend: Decimal | int, divisor: Decimal | int) -> Decimal:
+    """The model's `/`: a Decimal quotient. Dividing by zero is a ConstraintViolation (the proofs
+    treat it as one), not Python's undeclared DivisionByZero or InvalidOperation."""
+    if divisor == 0:
+        raise ConstraintViolation("Division by zero")
+    return Decimal(dividend) / divisor
+
+
 def _constraint_violation(subject: str, exc: ValidationError) -> ConstraintViolation:
-    errors = exc.errors(include_url=False)
+    errors = exc.errors(include_url=False, include_input=False)
     return ConstraintViolation(f"{subject}: {_describe(errors)}", model=subject, errors=errors)
 
 

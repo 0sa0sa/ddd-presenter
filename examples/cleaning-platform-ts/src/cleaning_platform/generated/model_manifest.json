@@ -1,13 +1,13 @@
 {
   "generator": "ddd-presenter",
-  "generator_version": "0.1.0",
+  "generator_version": "0.3.4",
   "schema_version": 1,
   "project": "cleaning-platform",
-  "model_sha256": "fbc87f1da064b2a7cb65a8ebc00a4c5230f408f8faa1acd24c9715e83efe2d68",
+  "model_sha256": "fd959b4bfb864dbc6ad16404b240ef99751fe12284f16283ddad46a1280224c6",
   "files": [
     {
       "path": "sql/cleaning_staff.sql",
-      "sha256": "a7dc7cfb544dce2e10b0113e2ad42fa9df77b1d7892b2d06ff47705a96022b30"
+      "sha256": "971c398fe5470aa24ae2c6e29a25c3d77e430cd82718bedab37706c43b3c2cd1"
     },
     {
       "path": "src/cleaning_platform/generated/adapters.ts",
@@ -15,7 +15,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/api/authentication.ts",
-      "sha256": "1d420f28a610b99efd73de4af3cb408c74aa2a5941dc2b66b59fcea954adc6db"
+      "sha256": "a3ff20e7fb94851cb5ecf9bb37dd8d56b46a15e97846d05eb962e4362b291401"
     },
     {
       "path": "src/cleaning_platform/generated/api/client.ts",
@@ -27,7 +27,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/api/connect-runtime.ts",
-      "sha256": "c5e74f24a78e620280a2234b23ef1853d2014dde57ba9ea3ce85ee42aaab1240"
+      "sha256": "40a4dc928700e41a213b634ab927e75521bada6bcc51b2963a1cd8a0d70750e2"
     },
     {
       "path": "src/cleaning_platform/generated/api/connect-schema.ts",
@@ -35,7 +35,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/api/connect.ts",
-      "sha256": "96d79b64d816b35a9eb25e5d88aaad90b133b29c48c03914fc982654d5be6d1a"
+      "sha256": "cc5b29cf746f7a00fa1e98d6d75675d1f292e6d6d2b76d3eb97b7581d674a720"
     },
     {
       "path": "src/cleaning_platform/generated/api/contract.ts",
@@ -43,15 +43,15 @@
     },
     {
       "path": "src/cleaning_platform/generated/api/queries.ts",
-      "sha256": "33fba964656131d56c912f0f0df2a473d3168a8b1bb13c5951b368cd5f204de4"
+      "sha256": "7dcca4e1756068543245ce56d7d8bb8d7e4c1b5d917f45e5b5b91b57af1a9b81"
     },
     {
       "path": "src/cleaning_platform/generated/api/query-runtime.ts",
-      "sha256": "7ee3e8ae73b892eb6a99d65269fc4c64bfcfd1d1c556f06eb6a9a737b7c12f5f"
+      "sha256": "7bd4b6e21ce9341c84c33b86d25327c58401804d94f96b03230c82c8f7db4d0c"
     },
     {
       "path": "src/cleaning_platform/generated/api/rate-limit.ts",
-      "sha256": "328a0b38663a3c623d6b5ee9f027495c2095365385a6b9831a1b94e0457f8e91"
+      "sha256": "f8d27d00250a000b9ae05f5c7e54b89150c97663218cbd77a8ad0c1270560c16"
     },
     {
       "path": "src/cleaning_platform/generated/api/register.ts",
@@ -59,7 +59,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/api/runtime.ts",
-      "sha256": "ca6e56db6ddc80797319e95dab2e0846af717e34e370b0f84ef9277efccc2a86"
+      "sha256": "66f76f914cb92736a81a45326d65a504d2c6f9fa18bfb952807330c44e0f6ef6"
     },
     {
       "path": "src/cleaning_platform/generated/api/server.ts",
@@ -131,7 +131,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/cleaning-staff/persistence/postgres.ts",
-      "sha256": "d345387c36028c69af514aa6e45a78242e060ba5c09c1d12f507004dc0392358"
+      "sha256": "d029ccf9f986aa6f7f067cdc3da461d591128f544e986f5a22ca2cdb6ab3f16e"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning-staff/persistence/rows.ts",
@@ -163,7 +163,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/proto/ddd/v1/options.proto",
-      "sha256": "1b25855b6e993594855ce835bfd15f20017560f131e2b75fab289d89e8a37c4b"
+      "sha256": "a268420de788357a58ca03c9fee828d2b1ddcccfb9dc3733ff1e913fdf58b22a"
     },
     {
       "path": "src/cleaning_platform/generated/proto/staffing/v1/staffing.proto",
@@ -171,11 +171,11 @@
     },
     {
       "path": "src/cleaning_platform/generated/runtime.ts",
-      "sha256": "4708b10c54e1e7f3ccfaf050ebeeb74b6b09dcecbed45cbf9389d71513b87179"
+      "sha256": "9870294b606dee7670a4735834ad736324124ac98ee15094c83fd977e94e1855"
     },
     {
       "path": "src/cleaning_platform/generated/security.ts",
-      "sha256": "e4e23b431c9e92f12950231710e769f7ce39acb00c2f0b5dc35d979ee7703490"
+      "sha256": "fcef016e76caaf12fda61d4bf804c03c57ceb6724e6aa21442b61c8ad55ac885"
     },
     {
       "path": "src/cleaning_platform/generated/staffing/api/contract.ts",
@@ -247,15 +247,15 @@
     },
     {
       "path": "src/cleaning_platform/generated/testing.ts",
-      "sha256": "77c9e6d099967debb3f73f0b690db9b8275079a0e28a180873e8ab8b84ec8437"
+      "sha256": "4fa147e3fa0c7326160d2d9c7f0b5599571fa9bc6b3b88e6b1ac4183c3d473d9"
     },
     {
       "path": "tests/generated/cleaning-staff-accept-invitation.test.ts",
-      "sha256": "f1a9f64fc8e1748441240f8682306e35ba052cd6b97a44c51c28c34de1e0d69d"
+      "sha256": "55fda86fc3e2b3778879be505032ef857ff9f46b373d284a5af4395b79a72064"
     },
     {
       "path": "tests/generated/cleaning-staff-api.test.ts",
-      "sha256": "508e5e0912fff0f0a7bdf136f15f9d1ae5e3ecfe290f90f1b9fc3bbbe54e1fbc"
+      "sha256": "f36a042abcfb106f8986f7561d382b4ab5632bf7adece00b8cfbd7a557e2efcd"
     },
     {
       "path": "tests/generated/cleaning-staff-cleaning-staff-invitation.test.ts",
@@ -283,7 +283,7 @@
     },
     {
       "path": "tests/generated/cleaning-staff-revoke-invitation.test.ts",
-      "sha256": "57009a7bb9bc0fbd1b27b039e6dc99107db0ecd763c912e1c0f3e2badb230ed7"
+      "sha256": "4a051ebd5b617533f0af59e2dcd0e695dda4e8522c4ce7fbbd0cb6afacf1101b"
     },
     {
       "path": "tests/generated/cleaning-staff-search-invitations.test.ts",
@@ -291,7 +291,7 @@
     },
     {
       "path": "tests/generated/connect.test.ts",
-      "sha256": "493d43801465d5814176ac39daee6bfe71a4c8c01e637b20e16783ba11f7cd4d"
+      "sha256": "77d36ec095b42906da4e8b3b334321880117a21afe3435a6a22331ee55805ebb"
     },
     {
       "path": "tests/generated/rbac.test.ts",
@@ -299,7 +299,7 @@
     },
     {
       "path": "tests/generated/security.test.ts",
-      "sha256": "38d5b2dda470cf2f67c8dfbe23cc9f33271ca97def96c09cab4353dbd1ffb931"
+      "sha256": "ae00c36f48b19c38a0b0df88260dca1d30563ed8776203b22672aa519ea96a67"
     },
     {
       "path": "tests/generated/staffing-api.test.ts",

@@ -1,26 +1,14 @@
-import {
-  applyEdits,
-  exampleText,
-  formatPath,
-  proofScenario,
-  proofSourceText,
-  proofsMarkdown,
-  validateModelText,
-  type ModelIR,
-  type Path,
-  type ProofReport,
-  type ProofResult,
-  type ReviewQuestion,
-  type ReviewVerdict,
-} from "@ddd/core";
+import { applyEdits, formatPath, proofScenario, validateModelText, type ModelIR, type Path, type ProofReport, type ProofResult } from "@ddd/core";
+import { exampleText, proofSourceText, proofsMarkdown, type ReviewQuestion, type ReviewVerdict } from "@ddd/review";
 import { useMemo, useState } from "react";
+import type { ProofReason } from "../api.ts";
 import { downloadBlob, safeFileName } from "../lib/download.ts";
 import type { StoredAnswer } from "../lib/review.ts";
 
 const OUTCOME = { proven: "証明", counterexample: "反例", unknown: "不明" } as const;
 
 /**
- * The proofs of the saved model (docs/11 §13): for every factory and operation, whether each check that can reject it
+ * The proofs of the saved model (docs/reference/discovery-and-editing.md §13): for every factory and operation, whether each check that can reject it
  * can fail once its guards hold. A counterexample comes with the values, the steps that reach it (when found), the
  * question "is it right to refuse here?", and a button that adds it to the model as a scenario.
  */
@@ -40,7 +28,7 @@ export function ProofView({
 }: {
   projectName: string;
   savedVersion: number;
-  proofs: { loading: boolean; report?: ProofReport | null; reason?: string; error?: string };
+  proofs: { loading: boolean; report?: ProofReport | null; reason?: ProofReason; error?: string };
   questions: ReviewQuestion[];
   stored: Record<string, StoredAnswer>;
   canEdit: boolean;
@@ -110,7 +98,15 @@ export function ProofView({
         </p>
       )}
       {!proofs.loading && !proofs.error && proofs.report === null && (
-        <p className="error-banner">{proofs.reason === "invalid" ? `保存されたモデル（v${savedVersion}）にエラーがあるため、証明できません。` : proofs.reason === "off" ? "このサーバーでは証明が無効です（DDD_PROOFS=off）。" : "証明に失敗しました。"}</p>
+        <p className="error-banner">
+          {proofs.reason === "invalid"
+            ? `保存されたモデル（v${savedVersion}）にエラーがあるため、証明できません。`
+            : proofs.reason === "off"
+              ? "このサーバーでは証明が無効です（DDD_PROOFS=off）。"
+              : proofs.reason === "timeout"
+                ? "証明が時間内に終わりませんでした（DDD_PROOF_BUDGET_MS）。"
+                : "証明に失敗しました。"}
+        </p>
       )}
       {message && (
         <p className="small review-finding" role="status">
@@ -119,6 +115,11 @@ export function ProofView({
       )}
       {report && (
         <>
+          {report.partial && (
+            <p className="small sev-warning" role="status">
+              ▲ 証明の時間（DDD_PROOF_BUDGET_MS）を使い切ったため、残りのチェックは「不明」です。この結果は覚えていないので、開き直すともう一度証明します。
+            </p>
+          )}
           <div className="review-bar">
             <span>
               {report.solver}・証明 <strong>{count("proven")}</strong>・反例 <strong>{count("counterexample")}</strong>・不明 {count("unknown")}（v{savedVersion}、{(report.elapsedMs / 1000).toFixed(1)} 秒）

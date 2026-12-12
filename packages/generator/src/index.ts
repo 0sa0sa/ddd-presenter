@@ -1,24 +1,24 @@
-import { architectureMarkdown, deriveArchitecture, protoFiles, type Analysis, type GenerationTarget } from "@ddd/core";
-import { connectPlan } from "./connect-plan.ts";
+import { architectureMarkdown, deriveArchitecture, generationFeatures, protoFiles, type Analysis, type GenerationTarget } from "@ddd/core";
+import { servicePlan } from "./service-plan.ts";
 import { pyConnectFiles, pyConnectTestFile } from "./python/connect.ts";
 import { portsFile, resolveReturn, useCasesFile } from "./python/application.ts";
 import { contextReadme } from "./python/docs.ts";
-import { aggregatesFile, commandsFile, entitiesFile, enumsFile, errorsFile, eventsFile, paramTypes, rulesFile, valueObjectsFile } from "./python/domain.ts";
+import { aggregatesFile, commandsFile, entitiesFile, enumsFile, errorsFile, eventsFile, rulesFile, valueObjectsFile } from "./python/domain.ts";
 import { assemble, header, Layout, ModuleImports } from "./python/layout.ts";
 import { policiesFile, policyTestFile, translatorScaffolds } from "./python/policies.ts";
 import { ADAPTERS_PY, RUNTIME_PY } from "./python/runtime.ts";
-import { Code, docstringLines, GENERATOR_NAME, GENERATOR_VERSION, pyType } from "./python/support.ts";
+import { Code, docstringLines, pyType } from "./python/support.ts";
 import { aggregateTestFile, invariantTestFile, testingFile, useCaseTestFile } from "./python/tests.ts";
 import { propertyTestFile } from "./python/properties.ts";
 import { readAccessFile, securityFiles, servedOverHttp } from "./python/security.ts";
 import { securityTestFile } from "./python/security-tests.ts";
-import { modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "./output.ts";
+import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "./output.ts";
 import { generateTypeScript } from "./typescript/index.ts";
 import { persistenceRuntime } from "./python/persistence.ts";
-import { pyContextPlans, pyHasQueries, pyPersistenceTestFile, pyPostgresFile, pyQueriesFile, pyQueryTestFile, pyRowsFile } from "./python/queries.ts";
+import { pyPersistenceTestFile, pyPostgresFile, pyQueriesFile, pyQueryTestFile, pyRowsFile } from "./python/queries.ts";
+import { contextQueryPlans, hasQueries, paramTypes } from "./shared.ts";
 import { contextSqlFile } from "./sql.ts";
 
-export { GENERATOR_NAME, GENERATOR_VERSION };
 export * from "./plan.ts";
 export * from "./output.ts";
 export { generateTypeScript } from "./typescript/index.ts";
@@ -43,7 +43,7 @@ export function generatePython(analysis: Analysis, modelText: string): Generatio
   scaffold(`${src}/${pkg}/py.typed`, "");
   gen(`${src}/${pkg}/generated/__init__.py`,initPy(`Code generated from model "${model.project}". Do not edit; regenerate instead.`));
   gen(`${src}/${pkg}/generated/_runtime.py`, `${header(model)}\n\n"""Base classes shared by the generated domain code (Pydantic v2 + stdlib only)."""\n\n${RUNTIME_PY}`);
-  // Architecture (C4-style levels as Mermaid) of what this run generates (docs/05 §10).
+  // Architecture (C4-style levels as Mermaid) of what this run generates (docs/product/05-generation-and-architecture.md §10).
   gen(`${src}/${pkg}/generated/ARCHITECTURE.md`, architectureMarkdown(deriveArchitecture(model, analysis, { target: "python" })));
   gen(`${src}/${pkg}/generated/adapters.py`, `${header(model)}\n\n"""Reference adapters for the clock and id ports (structurally typed; usable in every context)."""\n\n${ADAPTERS_PY}`);
   if (model.security) {
@@ -107,19 +107,19 @@ export function generatePython(analysis: Analysis, modelText: string): Generatio
       scaffold(`${src}/${pkg}/extensions/${L.ctxModule}/extensions.py`, extensionsScaffold(L));
     }
     // Read side and PostgreSQL persistence: only for contexts that declare queries (docs/09 §19).
-    if (pyHasQueries(L)) {
+    if (hasQueries(L)) {
       gen(`${dir}/persistence/__init__.py`, initPy(`PostgreSQL adapters of ${ca.ir.name} (repositories with optimistic locking, query readers).`));
-      for (const f of [pyQueriesFile(L), pyRowsFile(L), pyPostgresFile(L), pyPersistenceTestFile(L), ...pyContextPlans(L).map((p) => pyQueryTestFile(L, p))]) gen(f.path, f.content);
+      for (const f of [pyQueriesFile(L), pyRowsFile(L), pyPostgresFile(L), pyPersistenceTestFile(L), ...contextQueryPlans(L).map((p) => pyQueryTestFile(L, p))]) gen(f.path, f.content);
       const sql = contextSqlFile(model, ca);
       if (sql) gen(sql.path, sql.content);
       withQueries = true;
     }
   }
-  if (model.generation.python?.connect) {
+  if (generationFeatures(model, "python").pythonConnect) {
     // The Connect protocol as a WSGI application, and the protobuf contract it serves (docs/09 §25).
-    const cplan = connectPlan(analysis);
-    for (const f of pyConnectFiles(model, cplan)) gen(f.path, f.content);
-    const t = pyConnectTestFile(model, cplan);
+    const services = servicePlan(analysis);
+    for (const f of pyConnectFiles(model, services)) gen(f.path, f.content);
+    const t = pyConnectTestFile(model, services);
     gen(t.path, t.content);
     const head = header(model);
     for (const [path, content] of Object.entries(protoFiles(model, analysis))) {

@@ -407,4 +407,32 @@ describe("accept_invitation", () => {
     expect(unitOfWork.committed).toBe(false);
     expect(eventPublisher.published).toEqual([]);
   });
+
+  /**
+   * Rows are keyed by (tenant, id): another tenant may store a CleaningStaffInvitation with the
+   * same id, and each tenant reads its own.
+   */
+  test("tenancy: two tenants may use the same CleaningStaffInvitation id", () => {
+    const repository = new InMemoryCleaningStaffInvitationRepository();
+    const mine = CleaningStaffInvitation.from({
+      tenantId: "00000000-0000-4000-8000-0000000000a1",
+      id: "00000000-0000-0000-0000-000000000001",
+      email: { value: "staff@example.com" },
+      status: "pending",
+      createdAt: "2026-01-01T10:00:00+00:00",
+      expiresAt: "2026-01-08T10:00:00+00:00",
+    });
+    const theirs = CleaningStaffInvitation.from({
+      tenantId: "00000000-0000-4000-8000-0000000000b2",
+      id: "00000000-0000-0000-0000-000000000001",
+      email: { value: "staff@example.com" },
+      status: "pending",
+      createdAt: "2026-01-01T10:00:00+00:00",
+      expiresAt: "2026-01-08T10:00:00+00:00",
+    });
+    repository.seed(mine);
+    repository.save(theirs.tenantId, theirs);
+    expect(repository.get(mine.tenantId, mine.id)).toBe(mine);
+    expect(repository.get(theirs.tenantId, mine.id)).toBe(theirs);
+  });
 });

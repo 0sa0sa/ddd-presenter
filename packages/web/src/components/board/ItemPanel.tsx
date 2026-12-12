@@ -1,4 +1,4 @@
-import { STICKY_KINDS, SUBDOMAIN_LABEL, suggestCodeName, type Board, type BoardItem, type StickyKind, type Subdomain } from "@ddd/core";
+import { STICKY_KINDS, SUBDOMAIN_LABEL, suggestCodeName, type Board, type BoardItem, type StickyKind, type Subdomain } from "@ddd/board";
 import { useEffect, useState } from "react";
 import { addComment, newId, removeComment, removeIds, updateConnector, updateFrame, updateItem, updateLane } from "../../lib/boardOps.ts";
 import { STICKY_GLYPH } from "./nodes.tsx";

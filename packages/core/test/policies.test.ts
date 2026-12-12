@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyEdits, complete, definition, hover, validateModelText } from "../src/index.ts";
+import { applyEdits, complete, definition, hover, symbolId, validateModelText } from "../src/index.ts";
 
 /** Two contexts: Hiring publishes CandidateAccepted; Staffing reacts to it (policy) and to its own event. */
 export const CONTEXT_MAP_MODEL = `schema_version: 1
@@ -235,13 +235,13 @@ describe("language service: policies and relationships", () => {
   });
 
   test("renaming an event updates policies and contracts in other contexts", () => {
-    const r = applyEdits(BASE, [{ op: "renameType", context: "Hiring", from: "CandidateAccepted", to: "CandidateHired" }]);
+    const r = applyEdits(BASE, [{ op: "rename", symbol: symbolId("Hiring", "event", "CandidateAccepted"), to: "CandidateHired" }]);
     expect(r.ok).toBe(true);
     const text = (r as { text: string }).text;
     expect(text).toContain("when: Hiring.CandidateHired");
     expect(text).toContain("events: [CandidateHired]");
     expect(validateModelText(text).ok).toBe(true);
-    const own = applyEdits(BASE, [{ op: "renameType", context: "Staffing", from: "StaffRegistered", to: "StaffJoined" }]);
+    const own = applyEdits(BASE, [{ op: "rename", symbol: symbolId("Staffing", "event", "StaffRegistered"), to: "StaffJoined" }]);
     expect((own as { text: string }).text).toContain("when: StaffJoined");
     expect(validateModelText((own as { text: string }).text).ok).toBe(true);
   });

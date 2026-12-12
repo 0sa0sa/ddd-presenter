@@ -1,0 +1,36 @@
+schema_version: 1
+project: entinv
+generation:
+  package: entinv
+contexts:
+  - name: E
+    errors:
+      - { name: Bad, code: bad, message: bad }
+      - { name: LineBad, code: line_bad, message: line bad }
+    aggregates:
+      - name: Cart
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: lines, type: "List[Line]" }
+        entities:
+          - name: Line
+            identity: line_id
+            fields:
+              - { name: line_id, type: Integer }
+              - { name: qty, type: Integer }
+            invariants:
+              - { name: small_qty, expression: qty <= 5, error: LineBad, check_on: [transition] }
+        invariants:
+          - { name: all_le_7, expression: "all(lines, item.qty <= 7)", error: Bad }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }]
+            fields: { id: id, lines: [] }
+        operations:
+          - name: add
+            parameters: [{ name: line_id, type: Integer }, { name: qty, type: Integer }]
+            changes: { lines: "append(lines, Line(line_id=line_id, qty=qty))" }
+          - name: bump
+            parameters: [{ name: line_id, type: Integer }]
+            changes: { lines: "replace_where(lines, item.line_id == line_id, with(item, qty=item.qty + 2))" }

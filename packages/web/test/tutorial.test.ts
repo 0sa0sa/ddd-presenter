@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { boardToModel, emptyBoard, sampleBoard, validateModelText } from "@ddd/core";
+import { boardToModel, emptyBoard, sampleBoard } from "@ddd/board";
+import { validateModelText } from "@ddd/core";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { nextStep, TUTORIAL_STEPS, tutorialProgress, type ProgressInput } from "../src/lib/tutorial.ts";

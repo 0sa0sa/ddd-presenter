@@ -1,0 +1,12 @@
+{
+  "name": "@ddd/board",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "sideEffects": false,
+  "dependencies": {
+    "@ddd/core": "workspace:*",
+    "fflate": "^0.8.3",
+    "yaml": "2"
+  }
+}

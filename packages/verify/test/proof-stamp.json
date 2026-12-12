@@ -1,0 +1,22 @@
+{
+  "version": "0.1.3",
+  "reports": {
+    "examples/cleaning-platform": "35df3dc41fd9b6cfc2d1402ab6c830d45db0d4713d9800cf7e7caea13be24c81",
+    "fixtures/context-map.ddd.yaml": "82efe48087f325634cfbf327b9809061083974f64ca06c107c7b9298355dc5f5",
+    "fixtures/division.ddd.yaml": "0da50a2dd8d8934c660dda541f2efea0ed9b6f1b56fe9526e860bfb396db5402",
+    "fixtures/identities.ddd.yaml": "5d48fa79e0864e1040854b2c6ccbd0519a5dfa768d36b58989e9ab14e98a75bd",
+    "fixtures/kitchen-sink.ddd.yaml": "addd475477ed8ba62af7c9ebd3861ff7cd573ca64627f050327596356bd94f45",
+    "fixtures/long-rules.ddd.yaml": "f9116dc2e8429179a2d23439703f4d769059b02966a7bb3236433c32266b0afc",
+    "fixtures/queries.ddd.yaml": "2a02ca716b8accb9dad14beeabb8f81a2a0b55c680e2752967b44b6f7aa28b62",
+    "fixtures/secure-queries.ddd.yaml": "318d8ad1ba97a60d9ed490396412cdcf525f36306c54b3b25c1864042bbc50d0",
+    "fixtures/security.ddd.yaml": "6ae16c669e560645de319e0a1438ec7a9a7ae7d41dbc5357a0d62f3784c1b9a2",
+    "fixtures/tenancy.ddd.yaml": "1cd44bcf91b408331b6abf5463e519419fa285d0c1e5c191acdd5b6cf5780cea",
+    "verify-fixtures/digits.ddd.yaml": "b71c9fa9c5d8a4d6cdac3bf794cfae31d4545c20579eb8a3fc3f7e010e2b5f18",
+    "verify-fixtures/integers.ddd.yaml": "0f8c5fd4a83456bdbf4c11206ae7384a7df6e1beb4a480a074352e7dec8792e6",
+    "verify-fixtures/len.ddd.yaml": "af3806afeddb48687dba806fbf80df2c07446d7ad858767c1ddf10361eeb2378",
+    "verify-fixtures/limits.ddd.yaml": "8b27ad92af33a79fcebb3a44af86e39db74a0c190d313de18f79973747cf6eb3",
+    "verify-fixtures/order.ddd.yaml": "758d79c348a0d92ae7670cc13939c0eae0e20e8879fe7991bd7c44fa072ef857",
+    "verify-fixtures/pattern.ddd.yaml": "90548ba0d0da803e07b5bf4a894f98e9ab93f5fa30c042d800c293ced4b6f900",
+    "verify-fixtures/sound.ddd.yaml": "6f9e2ea1676fc02303f862ed6bad50689cd6b6a20a96914078dea872c456995b"
+  }
+}

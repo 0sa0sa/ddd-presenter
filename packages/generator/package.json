@@ -1,12 +1,13 @@
 {
   "name": "@ddd/generator",
-  "version": "0.1.0",
+  "version": "0.3.4",
   "type": "module",
   "main": "src/index.ts",
   "dependencies": {
     "@ddd/core": "workspace:*"
   },
   "devDependencies": {
+    "@ddd/board": "workspace:*",
     "@ddd/verify": "workspace:*"
   }
 }

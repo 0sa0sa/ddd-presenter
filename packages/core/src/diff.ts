@@ -37,6 +37,8 @@ export function unifiedDiff(path: string, before: string | undefined, after: str
   return [...header, ...hunks].join("\n") + "\n";
 }
 
+const MAX_LCS_CELLS = 1 << 22;
+
 type Op = { t: "=" | "-" | "+"; line: string; ai: number; bi: number };
 
 function diffLines(a: string[], b: string[]): Op[] {
@@ -49,10 +51,17 @@ function diffLines(a: string[], b: string[]): Op[] {
   const B = b.slice(pre, b.length - suf);
   const n = A.length;
   const m = B.length;
-  const dp: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i]![j] = A[i] === B[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
   const ops: Op[] = [];
   for (let k = 0; k < pre; k++) ops.push({ t: "=", line: a[k]!, ai: k, bi: k });
+  if (n * m > MAX_LCS_CELLS) {
+    // The LCS table would take n×m×4 bytes; past ~16 MB report the middle as replaced instead.
+    A.forEach((line, i) => ops.push({ t: "-", line, ai: pre + i, bi: pre }));
+    B.forEach((line, j) => ops.push({ t: "+", line, ai: pre + n, bi: pre + j }));
+    for (let k = 0; k < suf; k++) ops.push({ t: "=", line: a[a.length - suf + k]!, ai: a.length - suf + k, bi: b.length - suf + k });
+    return ops;
+  }
+  const dp: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i]![j] = A[i] === B[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
   let i = 0;
   let j = 0;
   while (i < n || j < m) {

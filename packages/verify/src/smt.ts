@@ -138,14 +138,14 @@ export class Smt {
   };
 
   readonly Function = {
-    /** An uninterpreted function `name: Int → Int`. */
-    declare: (name: string) => {
+    /** An uninterpreted function `name: Int → range`. */
+    declare: (name: string, range: Sort = "Int") => {
       const sym = symbol(name);
       if (!this.declared.has(sym)) {
         this.declared.add(sym);
-        this.lines.push(`(declare-fun ${sym} (Int) Int)`);
+        this.lines.push(`(declare-fun ${sym} (Int) ${range})`);
       }
-      return { call: (x: T) => new T(this, `(${sym} ${x.s})`, "Int") };
+      return { call: (x: T) => new T(this, `(${sym} ${x.s})`, range) };
     },
   };
 
@@ -239,6 +239,14 @@ function serial<R>(fn: () => Promise<R>): Promise<R> {
 
 export type Status = "sat" | "unsat" | "unknown";
 
+/** Z3 rejected a command of the script. */
+export class SmtError extends Error {}
+
+/** The script of one query: everything `smt` holds plus `extra` and `(check-sat)` (standalone SMT-LIB). */
+export function standaloneScript(smt: Smt, extra: T[]): string {
+  return `(set-logic ALL)\n${smt.script()}\n${extra.filter((x) => x.s !== "true").map((x) => `(assert ${x.s})`).join("\n")}\n(check-sat)\n(get-model)\n`;
+}
+
 /** One Z3 context fed with the text of an `Smt` (incrementally); queries are push / assert / check-sat / pop. */
 export class Session {
   private ctx: unknown;
@@ -260,9 +268,13 @@ export class Session {
     return s;
   }
 
-  private eval(text: string): Promise<string> {
+  /** Sends `text`; Z3 reports a command it rejects (an ill-sorted term, an unknown name) as `(error …)` and goes on. */
+  private async eval(text: string): Promise<string> {
     if (this.closed) throw new Error("session closed");
-    return serial(() => this.api.Z3.eval_smtlib2_string(this.ctx as never, text));
+    const out = await serial(() => this.api.Z3.eval_smtlib2_string(this.ctx as never, text));
+    const error = /\(error "((?:[^"\\]|\\.)*)"\)/.exec(out);
+    if (error) throw new SmtError(error[1]!);
+    return out;
   }
 
   /**
@@ -294,11 +306,6 @@ export class Session {
     }
     await this.eval("(pop 1)");
     return { status, ...(values ? { values } : {}) };
-  }
-
-  /** The script of one query: everything so far plus `extra` and `(check-sat)` (standalone SMT-LIB). */
-  standalone(extra: T[]): string {
-    return `(set-logic ALL)\n${this.smt.script()}\n${extra.map((x) => `(assert ${x.s})`).join("\n")}\n(check-sat)\n(get-model)\n`;
   }
 
   close(): void {

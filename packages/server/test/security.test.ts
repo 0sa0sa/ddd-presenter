@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { AiBusyError, cliEnv, codexCompleter, limiter, type ModelAssistant, type Runner } from "../src/ai.ts";
+import { cliEnv, codexCompleter, type ModelAssistant, type Runner } from "../src/ai.ts";
+import { BusyError, limiter } from "../src/jobs.ts";
 import { createApp, purgeExpiredSessions, zipEntryName, type AppOptions } from "../src/app.ts";
 import { runAdmin } from "../src/admin.ts";
 import { configFromEnv } from "../src/config.ts";
@@ -141,7 +142,7 @@ describe("dev login (local first run)", () => {
   });
 
   test("auto is off for requests relayed by a reverse proxy, and the loopback AI default does not apply to them", async () => {
-    const app = createApp(openDatabase(":memory:"), { devLogin: "auto", loopback: true, assistant: { model: "m", inline: async () => "", propose: async () => undefined, board: async () => [], facilitate: async () => undefined } });
+    const app = createApp(openDatabase(":memory:"), { devLogin: "auto", loopback: true, assistants: { api: { model: "m", inline: async () => "", propose: async () => undefined, board: async () => [], facilitate: async () => undefined } } });
     const proxied = { "x-forwarded-for": "203.0.113.9" };
     expect((await post(app, "/api/login", { username: "eve" }, proxied)).status).toBe(400);
     expect(((await (await app.request("/api/auth/config", { headers: proxied })).json()) as any).dev_login).toBe(false);
@@ -212,6 +213,8 @@ describe("request hardening", () => {
     for (const res of [await app.request("/api/health"), await app.request("/api/me"), await app.request("/nope")]) {
       expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
       expect(res.headers.get("content-security-policy")).toContain("script-src 'self'");
+      // The UI bundles its fonts: nothing is loaded from another origin.
+      expect(res.headers.get("content-security-policy")).not.toMatch(/https?:/);
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(res.headers.get("x-frame-options")).toBe("DENY");
       expect(res.headers.get("referrer-policy")).toBe("no-referrer");
@@ -263,9 +266,9 @@ describe("limits", () => {
     const notJson = `{"yaml": "${"x".repeat(1_400_000)}`; // too large AND malformed: the size wins
     const r = await app.request("/api/validate", { method: "POST", headers: { cookie: s.cookie, origin: ORIGIN, "content-type": "application/json" }, body: notJson });
     expect(r.status).toBe(413);
-    const declared = await app.request(`/api/projects/${id}/layout`, { method: "PUT", headers: { cookie: s.cookie, origin: ORIGIN, "content-type": "application/json", "content-length": String(29_000_000) }, body: "{}" });
+    const declared = await app.request(`/api/projects/${id}/architecture-layout`, { method: "PUT", headers: { cookie: s.cookie, origin: ORIGIN, "content-type": "application/json", "content-length": String(29_000_000) }, body: "{}" });
     expect(declared.status).toBe(413);
-    expect((await s.json("PUT", `/api/projects/${id}/layout`, { positions: { a: { x: 1, y: 2 }, pad: "x".repeat(1_100_000) } })).status).toBe(413);
+    expect((await s.json("PUT", `/api/projects/${id}/architecture-layout`, { level: "domain", base_version: 0, positions: { a: { x: 1, y: 2 }, pad: "x".repeat(1_100_000) } })).status).toBe(413);
     expect((await s.json("POST", "/api/workspaces", { name: "x".repeat(70_000) })).status).toBe(413);
     expect((await s.json("POST", "/api/workspaces", [1, 2])).status).toBe(400);
   });
@@ -274,9 +277,10 @@ describe("limits", () => {
     const app = createApp(openDatabase(":memory:"), { devLogin: true });
     const { s, id } = await project(app);
     const many = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => [`k${i}`, { x: 1, y: 1 }]));
-    expect((await s.json("PUT", `/api/projects/${id}/layout`, { positions: many })).status).toBe(413);
-    await s.json("PUT", `/api/projects/${id}/layout`, { positions: { a: { x: 1.4, y: 2, extra: "x".repeat(1000) }, b: { x: "1", y: 2 }, c: { x: 1e12, y: 0 }, d: null } });
-    expect((await s.json("GET", `/api/projects/${id}/layout`)).body.positions).toEqual({ a: { x: 1, y: 2 } });
+    const url = `/api/projects/${id}/architecture-layout`;
+    expect((await s.json("PUT", url, { level: "domain", base_version: 0, positions: many })).status).toBe(413);
+    await s.json("PUT", url, { level: "domain", base_version: 0, positions: { a: { x: 1.4, y: 2, extra: "x".repeat(1000) }, b: { x: "1", y: 2 }, c: { x: 1e12, y: 0 }, d: null } });
+    expect((await s.json("GET", url)).body.levels.domain.positions).toEqual({ a: { x: 1, y: 2 } });
   });
 
   test("the board assistant has the board limits and stays fast on a full row", async () => {
@@ -334,10 +338,11 @@ describe("AI gate, rate limits and queue", () => {
       if (this.error) throw this.error;
       return undefined;
     }
+    proposal?: Awaited<ReturnType<ModelAssistant["propose"]>>;
     async propose() {
       this.calls++;
       if (this.error) throw this.error;
-      return undefined;
+      return this.proposal;
     }
     async board() {
       this.calls++;
@@ -348,7 +353,7 @@ describe("AI gate, rate limits and queue", () => {
   async function setup(options: AppOptions, users = ["first", "second"]) {
     const db = openDatabase(":memory:");
     const fake = new Fake();
-    const app = createApp(db, { assistant: fake, devLogin: true, ...options });
+    const app = createApp(db, { assistants: { api: fake }, devLogin: true, ...options });
     const sessions = [];
     for (const u of users) {
       const s = await devLogin(app, u);
@@ -386,7 +391,7 @@ describe("AI gate, rate limits and queue", () => {
     expect((await admin!.json("PATCH", `/api/workspaces/${admin!.ws}/settings`, { ai_enabled: true })).status).toBe(200);
     expect((await admin!.json("GET", `/api/projects/${admin!.project}/assist`)).body.active).toBe(true);
     // Same database, server restarted without "admin" in DDD_AI_ADMINS.
-    const restarted = createApp(db, { assistant: fake, devLogin: true, aiAdmins: [] });
+    const restarted = createApp(db, { assistants: { api: fake }, devLogin: true, aiAdmins: [] });
     const again = client(restarted, admin!.cookie);
     expect((await again.json("GET", `/api/projects/${admin!.project}/assist`)).body.active).toBe(false);
     expect((await again.json("POST", `/api/projects/${admin!.project}/assist/inline`, { yaml: SAMPLE, offset: 1 })).status).toBe(403);
@@ -411,9 +416,21 @@ describe("AI gate, rate limits and queue", () => {
     expect((await propose({ instruction: "x".repeat(2001) })).status).toBe(413);
     expect((await propose({ context: "x".repeat(201) })).status).toBe(413);
     expect((await t.json("POST", `/api/projects/${t.project}/assist/board`, { board: { version: 1, items: [], frames: [], connectors: [] }, llm: true, instruction: "x".repeat(501) })).status).toBe(413);
-    f2.error = new AiBusyError();
+    f2.error = new BusyError();
     expect((await propose({ instruction: "ok" })).status).toBe(429);
     expect((await t.json("POST", `/api/projects/${t.project}/assist/inline`, { yaml: SAMPLE, offset: 1 })).status).toBe(429);
+  });
+
+  test("the repair round of a proposal is a second AI call and spends a second token", async () => {
+    const { fake, sessions } = await setup({ loopback: true, aiRate: { perMinute: 1, burst: 1 } }, ["first"]);
+    const s = sessions[0]!;
+    await s.json("PATCH", `/api/workspaces/${s.ws}/settings`, { ai_enabled: true });
+    fake.proposal = { yaml: "not: [a model", summary: [], facts: [], assumptions: [], questions: [] };
+    const r = await s.json("POST", `/api/projects/${s.project}/assist/propose`, { yaml: SAMPLE, context: "CleaningStaff", kind: "custom", instruction: "x" });
+    expect(r.status).toBe(200);
+    expect(fake.calls).toBe(1);
+    expect(r.body.proposal.yaml).toBe("not: [a model");
+    expect(r.body.diagnostics.length).toBeGreaterThan(0);
   });
 
   test("the CLI queue is bounded", async () => {
@@ -421,7 +438,7 @@ describe("AI gate, rate limits and queue", () => {
     let release!: () => void;
     const first = run(() => new Promise<void>((r) => (release = r)));
     const second = run(async () => "queued");
-    await expect(run(async () => "third")).rejects.toBeInstanceOf(AiBusyError);
+    await expect(run(async () => "third")).rejects.toBeInstanceOf(BusyError);
     release();
     await first;
     expect(await second).toBe("queued");
@@ -506,5 +523,122 @@ describe("server configuration", () => {
     expect(hostnameOf("[::1]:4870")).toBe("[::1]");
     expect(["127.0.0.1", "127.1.2.3", "localhost", "::1", "[::1]"].every(isLoopback)).toBe(true);
     expect(["0.0.0.0", "::", "192.168.1.5", "example.com"].some(isLoopback)).toBe(false);
+  });
+});
+
+describe("sign-in throttling per client", () => {
+  const from = (address: string) => ({ "x-forwarded-for": address });
+
+  test("another client's failures do not lock the account owner out", async () => {
+    const app = createApp(openDatabase(":memory:"), { trustProxy: true });
+    await register(app, "bob");
+    for (let i = 0; i < 10; i++) expect((await post(app, "/api/login", { username: "bob", password: `guess-${i}xx` }, from("203.0.113.9"))).status).toBe(401);
+    expect((await post(app, "/api/login", { username: "bob", password: "correct horse" }, from("203.0.113.9"))).status).toBe(429);
+    expect((await post(app, "/api/login", { username: "bob", password: "correct horse" }, from("198.51.100.4"))).status).toBe(200);
+  });
+
+  test("forwarded addresses are ignored unless the proxy is trusted", async () => {
+    const app = createApp(openDatabase(":memory:"));
+    await register(app, "bob");
+    for (let i = 0; i < 10; i++) await post(app, "/api/login", { username: "bob", password: `guess-${i}xx` }, from(`203.0.113.${i}`));
+    expect((await post(app, "/api/login", { username: "bob", password: "correct horse" }, from("198.51.100.4"))).status).toBe(429);
+  });
+
+  test("one client cannot sign up or try passwords without limit", async () => {
+    const app = createApp(openDatabase(":memory:"), { trustProxy: true, authRate: { perMinute: 1, burst: 3 } });
+    const statuses = [];
+    for (let i = 0; i < 4; i++) statuses.push((await post(app, "/api/register", { username: `u${i}`, password: "correct horse" }, from("203.0.113.9"))).status);
+    expect(statuses).toEqual([201, 201, 201, 429]);
+    expect((await post(app, "/api/login", { username: "u0", password: "correct horse" }, from("203.0.113.9"))).status).toBe(429);
+    expect((await post(app, "/api/login", { username: "u0", password: "correct horse" }, from("198.51.100.4"))).status).toBe(200);
+  });
+
+  test("registration defaults to closed on a network address", () => {
+    expect(configFromEnv({}).app.registration).toBe("open");
+    const network = configFromEnv({ DDD_HOST: "0.0.0.0" });
+    expect(network.app.registration).toBe("closed");
+    expect(network.warnings.join("\n")).toContain("DDD_REGISTRATION=open");
+    expect(configFromEnv({ DDD_HOST: "0.0.0.0", DDD_REGISTRATION: "open" }).app.registration).toBe("open");
+  });
+});
+
+describe("account names", () => {
+  test("an account created by the admin command with an e-mail address as its name can sign in", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ddd-admin-"));
+    try {
+      const file = join(dir, "db.sqlite");
+      expect((await runAdmin(["set-password", "alice@example.com"], async () => "alice password", file)).code).toBe(0);
+      const db = openDatabase(file);
+      const app = createApp(db, { registration: "closed" });
+      expect((await post(app, "/api/login", { username: "alice@example.com", password: "alice password" })).status).toBe(200);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a proxy user with an e-mail address as its name can set a password and sign in with it", async () => {
+    const app = createApp(openDatabase(":memory:"), { trustedUserHeader: "X-Forwarded-User" });
+    const res = await app.request("/api/account/password", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN, "x-forwarded-user": "carol+dev@example.com" },
+      body: JSON.stringify({ new_password: "carol password" }),
+    });
+    expect(res.status).toBe(200);
+    expect((await post(app, "/api/login", { username: "carol+dev@example.com", password: "carol password" })).status).toBe(200);
+    expect((await post(app, "/api/register", { username: "dave@example.com", password: "dave password" })).status).toBe(201);
+    expect((await post(app, "/api/register", { username: "no spaces", password: "dave password" })).status).toBe(400);
+  });
+});
+
+describe("session storage", () => {
+  test("the database holds no usable session token", async () => {
+    const db = openDatabase(":memory:");
+    const app = createApp(db);
+    const alice = await register(app, "alice");
+    const rows = db.query("SELECT token FROM sessions").all() as { token: string }[];
+    expect(rows).toHaveLength(1);
+    expect(`ddd_session=${rows[0]!.token}`).not.toBe(alice.cookie);
+    expect((await client(app, `ddd_session=${rows[0]!.token}`).call("GET", "/api/me")).status).toBe(401);
+    expect((await alice.call("GET", "/api/me")).status).toBe(200);
+    expect((await alice.call("POST", "/api/logout", {})).status).toBe(200);
+    expect((await alice.call("GET", "/api/me")).status).toBe(401);
+  });
+
+  test("a writer waits for another connection's write transaction instead of failing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ddd-busy-"));
+    try {
+      const file = join(dir, "db.sqlite");
+      openDatabase(file).close();
+      const holder = Bun.spawn(
+        ["bun", "-e", `const { Database } = require("bun:sqlite"); const db = new Database(${JSON.stringify(file)}); db.exec("BEGIN IMMEDIATE"); console.log("locked"); Bun.sleepSync(500); db.exec("COMMIT");`],
+        { stdout: "pipe" },
+      );
+      const reader = holder.stdout.getReader();
+      await reader.read();
+      const db = openDatabase(file);
+      db.query("INSERT INTO users (id, username, created_at) VALUES ('1', 'a', 'now')").run();
+      expect((db.query("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n).toBe(1);
+      db.close();
+      await holder.exited;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("AI provider choice", () => {
+  test("an owner who may not enable AI cannot move an enabled workspace to another provider", async () => {
+    const fake: ModelAssistant = { model: "fake", inline: async () => "", propose: async () => undefined, board: async () => [], facilitate: async () => undefined };
+    const app = createApp(openDatabase(":memory:"), { assistants: { api: fake, codex: fake }, devLogin: true, loopback: false, aiAdmins: ["admin"] });
+    const admin = await devLogin(app, "admin");
+    const other = await devLogin(app, "other");
+    const ws = (await admin.json("GET", "/api/me")).body.workspaces[0].id as string;
+    await admin.json("POST", `/api/workspaces/${ws}/members`, { username: "other", role: "owner" });
+    expect((await admin.json("PATCH", `/api/workspaces/${ws}/settings`, { ai_enabled: true, ai_provider: "api" })).status).toBe(200);
+    expect((await other.json("PATCH", `/api/workspaces/${ws}/settings`, { ai_provider: "codex" })).status).toBe(403);
+    expect((await admin.json("GET", `/api/workspaces/${ws}`)).body.workspace.ai_provider).toBe("api");
+    expect((await other.json("PATCH", `/api/workspaces/${ws}/settings`, { ai_enabled: false })).status).toBe(200);
+    expect((await other.json("PATCH", `/api/workspaces/${ws}/settings`, { ai_provider: "codex" })).status).toBe(200);
   });
 });

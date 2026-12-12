@@ -5,13 +5,15 @@
  * (scheme bearer_jwt) and each context's read access.
  */
 import {
+  roleNames,
+  tenantIdType,
   aggregateScope,
   allPermissions,
   claimType,
   effectiveRateLimit,
-  formatPath,
+  generationFeatures,
+  principalAuthorize,
   rateLimitKey,
-  requiresPrincipal,
   roleIncludes,
   rolePermissions,
   servedOverHttp,
@@ -21,15 +23,15 @@ import {
   type AccessScope,
   type AggregateIR,
   type ModelIR,
+  type PrincipalClaimIR,
   type RateLimitIR,
   type UseCaseIR,
 } from "@ddd/core";
 import type { PyFile } from "./domain.ts";
 import { assemble, header, ModuleImports, type Layout } from "./layout.ts";
 import { Code, docstringLines, emitExpr, MAX_LINE, pyString, pyType, toSnake } from "./support.ts";
-
-import AUTHENTICATION_PY from "./templates/authentication.py.txt" with { type: "text" };
-import RATE_LIMIT_PY from "./templates/rate_limit.py.txt" with { type: "text" };
+import { authenticationPy, rateLimitPy } from "./runtime.ts";
+import { protectedAggregates, requirementText } from "../shared.ts";
 
 export function securityModule(model: ModelIR): string {
   return `${model.generation.package}.generated.security`;
@@ -42,19 +44,6 @@ export function authenticationModule(model: ModelIR): string {
 }
 function modulePath(model: ModelIR, module: string): string {
   return `${model.generation.srcDir}/${module.replace(/\./g, "/")}.py`;
-}
-
-/** "one of the roles admin, staff" / "the role admin" / "any authenticated principal". */
-export function rolesText(roles: string[]): string {
-  if (!roles.length) return "any authenticated principal";
-  return roles.length === 1 ? `the role ${roles[0]}` : `one of the roles ${roles.join(", ")}`;
-}
-
-/** rolesText, with the permissions that also admit: "the role admin or the permission invitation.read". */
-export function requirementText(roles: string[], permissions: string[]): string {
-  if (!permissions.length) return rolesText(roles);
-  const p = permissions.length === 1 ? `the permission ${permissions[0]}` : `one of the permissions ${permissions.join(", ")}`;
-  return roles.length ? `${rolesText(roles)} or ${p}` : p;
 }
 
 /** `, roles=("admin",), permissions=("invitation.read",)`: the keyword arguments of the authorize checks. */
@@ -93,8 +82,8 @@ export function securityFiles(model: ModelIR, served: { useCases: UseCaseIR[]; a
     return [...securityTail(model, served, c, imp, mod)];
   }
   c.line().line();
-  c.line(`Role = Literal[${sec.roles.map(pyString).join(", ")}]`);
-  c.line(`ROLES: Final[tuple[Role, ...]] = ${rolesTuple(sec.roles)}`);
+  c.line(`Role = Literal[${roleNames(sec).map(pyString).join(", ")}]`);
+  c.line(`ROLES: Final[tuple[Role, ...]] = ${rolesTuple(roleNames(sec))}`);
   c.line().line();
   c.line("class Principal(DomainModel):");
   c.indent(() => {
@@ -175,8 +164,10 @@ export function securityFiles(model: ModelIR, served: { useCases: UseCaseIR[]; a
           "The principal a verified token stands for, or None when the claims do not fit.",
           "",
           `\`sub\` is the id, \`${auth.rolesClaim}\` the roles (a list, or one space-separated string; roles the model does not declare are dropped)${sec.principal.claims.length ? `, ${sec.principal.claims.map((cl) => `\`${cl.claim ?? cl.name}\` ${cl.name}`).join(", ")}` : ""}.`,
+          ...emailNote(sec.principal.claims),
         ].join("\n"),
       );
+      verifiedEmail(c, sec.principal.claims);
       c.line("raw = claims.get(JWT_ROLES_CLAIM)");
       c.line("listed = raw.split(\" \") if isinstance(raw, str) else raw if isinstance(raw, list) else []");
       c.line("try:");
@@ -187,7 +178,7 @@ export function securityFiles(model: ModelIR, served: { useCases: UseCaseIR[]; a
           c.indent(() => {
             c.line('"id": claims.get("sub"),');
             c.line('"roles": tuple(role for role in ROLES if role in listed),');
-            for (const cl of sec.principal.claims) c.line(`${pyString(cl.name)}: claims.get(${pyString(cl.claim ?? cl.name)}),`);
+            for (const cl of sec.principal.claims) c.line(`${pyString(cl.name)}: ${claimValue(cl)},`);
           });
           c.line("}");
         });
@@ -200,14 +191,31 @@ export function securityFiles(model: ModelIR, served: { useCases: UseCaseIR[]; a
   return securityTail(model, served, c, imp, mod);
 }
 
+const fromEmail = (cl: PrincipalClaimIR) => (cl.claim ?? cl.name) === "email";
+
+/** The Python value of a principal attribute in `principal_from_claims`. */
+function claimValue(cl: PrincipalClaimIR): string {
+  return fromEmail(cl) ? "verified_email" : `claims.get(${pyString(cl.claim ?? cl.name)})`;
+}
+
+/** OpenID Connect's `email` is only an identity when the provider verified it (`email_verified`). */
+function verifiedEmail(c: Code, claims: PrincipalClaimIR[]): void {
+  if (!claims.some(fromEmail)) return;
+  c.line('verified_email = claims.get("email") if claims.get("email_verified", True) is True else None');
+}
+
+function emailNote(claims: PrincipalClaimIR[]): string[] {
+  if (!claims.some(fromEmail)) return [];
+  return ["", "`email` is dropped when the token carries `email_verified` and it is not true: an unverified address must not pass an `allow_if` that compares it."];
+}
+
 /** RATE_LIMITS and the files: security.py, rate_limit.py and (bearer_jwt) authentication.py. */
 function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregates: AggregateIR[] }, c: Code, imp: ModuleImports, mod: string): PyFile[] {
   const sec = model.security!;
-  const auth = sec.authentication;
   // The endpoints' rate limits, for a web framework's middleware or dependency. With tenancy, `by: tenant` counts per
   // tenant only where there is one (else per principal, or per IP without a principal).
   const by = (l: RateLimitIR, scope: AccessScope, principal: boolean) => (sec.tenancy ? rateLimitKey(l, scope, principal) : l.by);
-  const limits: { name: string; text: string }[] = [];
+  const limits: { name: string; text: string; read?: true }[] = [];
   for (const uc of served.useCases) {
     const l = effectiveRateLimit(model, uc);
     const ctx = model.contexts.find((x) => x.useCases.includes(uc))!;
@@ -216,7 +224,7 @@ function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregate
   for (const ag of served.aggregates) {
     const l = effectiveRateLimit(model, ag);
     const name = `read_${toSnake(ag.name)}`;
-    if (l) limits.push({ name, text: `RateLimit(${pyString(name)}, ${l.requests}, ${windowSeconds(l)}, ${pyString(by(l, aggregateScope(sec, ag), ag.authorize?.kind === "principal"))})` });
+    if (l) limits.push({ name, read: true, text: `RateLimit(${pyString(name)}, ${l.requests}, ${windowSeconds(l)}, ${pyString(by(l, aggregateScope(sec, ag), ag.authorize?.kind === "principal"))})` });
   }
   for (const ctx of model.contexts) {
     for (const q of ctx.queries ?? []) {
@@ -236,6 +244,11 @@ function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregate
   c.line(`\"\"\"Rate limit per endpoint (use case name, ${model.contexts.some((ctx) => ctx.queries?.length) ? "read_<aggregate> or query name" : "or read_<aggregate>"}), for your web layer.`);
   c.line();
   c.line("Use it as `RateLimiter().consume(RATE_LIMITS[name], subject)` (see rate_limit.py).");
+  if (limits.some((l) => l.read)) {
+    c.line();
+    c.line("The `read_<aggregate>` entries are for reads your own web layer serves: the generated");
+    c.line("Connect app serves use cases and queries only, so nothing generated applies them.");
+  }
   c.line('\"\"\"');
   const doc =
     usesPermissions(sec) || sec.tenancy
@@ -245,13 +258,13 @@ function securityTail(model: ModelIR, served: { useCases: UseCaseIR[]; aggregate
     { path: modulePath(model, mod), content: assemble(model, doc, imp, c.toString()) },
     {
       path: modulePath(model, rateLimitModule(model)),
-      content: `${header(model)}\n\n${docstringLines("Rate limiting for any web framework: token buckets, a pluggable store and the IETF RateLimit header fields (stdlib only).", "").join("\n")}\n\n${RATE_LIMIT_PY.replace("__TENANT_KEY__", model.security?.tenancy ? ', "tenant"' : "").trimEnd()}\n`,
+      content: `${header(model)}\n\n${docstringLines("Rate limiting for any web framework: token buckets, a pluggable store and the IETF RateLimit header fields (stdlib only).", "").join("\n")}\n\n${rateLimitPy(!!model.security?.tenancy).trimEnd()}\n`,
     },
   ];
-  if (auth?.scheme === "bearer_jwt") {
+  if (generationFeatures(model, "python").jwt) {
     files.push({
       path: modulePath(model, authenticationModule(model)),
-      content: `${header(model)}\n\n${docstringLines("Bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725) with PyJWT, for any web framework.", "").join("\n")}\n\n${AUTHENTICATION_PY.replace(/__PKG__/g, model.generation.package).trimEnd()}\n`,
+      content: `${header(model)}\n\n${docstringLines("Bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725) with PyJWT, for any web framework.", "").join("\n")}\n\n${authenticationPy(model.generation.package).trimEnd()}\n`,
     });
   }
   return files;
@@ -308,8 +321,8 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
     }
   };
   c.line().line();
-  literal("Role", sec.roles);
-  tupleLine("ROLES: Final[tuple[Role, ...]]", sec.roles);
+  literal("Role", roleNames(sec));
+  tupleLine("ROLES: Final[tuple[Role, ...]]", roleNames(sec));
   if (platform.length) {
     c.line();
     literal("PlatformRole", platform);
@@ -330,9 +343,9 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
   }
   if (tenancy) {
     imp.from("typing", "NewType");
-    if (tenancy.type === "UUID") imp.from("uuid", "UUID");
+    if (tenantIdType(sec) === "UUID") imp.from("uuid", "UUID");
     c.line().line();
-    c.line(`TenantId = NewType("TenantId", ${tenancy.type === "UUID" ? "UUID" : "str"})`);
+    c.line(`TenantId = NewType("TenantId", ${tenantIdType(sec) === "UUID" ? "UUID" : "str"})`);
     c.line(`"""A tenant id: the caller's active tenant comes from claim \`${tenancy.claim}\` of the verified token."""`);
     c.line().line();
     c.line("class TenantContext(DomainModel):");
@@ -414,12 +427,16 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
   });
   if (tenancy) {
     c.line().line();
-    c.line("class TenantMismatch(DomainError):");
+    c.line("class TenantMismatch(Exception):");
     c.indent(() => {
-      c.docstring("An aggregate of one tenant was about to be stored for another (a repository refuses it): a programming error, not a caller's mistake.");
+      c.docstring(
+        "An aggregate of one tenant was about to be stored for another (a repository refuses it): a programming error, not a caller's mistake, so it is not a DomainError and no API maps it to a declared error.",
+      );
       c.line();
       c.line('code = "tenant_mismatch"');
-      c.line('default_message = "The data belongs to another tenant"');
+      c.line();
+      c.line('def __init__(self, message: str = "The data belongs to another tenant") -> None:');
+      c.indent(() => c.line("super().__init__(message)"));
     });
   }
   const anyRole = platform.length ? "Role | PlatformRole" : "Role";
@@ -595,8 +612,10 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
           "The principal a verified token stands for, or None when the claims do not fit.",
           "",
           `\`sub\` is the id, ${tenancy ? `\`${tenancy.claim}\` the active tenant, ` : ""}\`${auth.rolesClaim}\` the roles (undeclared roles are dropped${tenancy ? "; without an active tenant the token holds none" : ""})${platform.length ? `, \`${tenancy!.platformRolesClaim}\` the platform roles` : ""}${sec.principal.claims.length ? `, ${sec.principal.claims.map((cl) => `\`${cl.claim ?? cl.name}\` ${cl.name}`).join(", ")}` : ""}.`,
+          ...emailNote(sec.principal.claims),
         ].join("\n"),
       );
+      verifiedEmail(c, sec.principal.claims);
       if (tenancy) c.line("tenant = claims.get(JWT_TENANT_CLAIM)");
       c.line("listed = _listed(claims.get(JWT_ROLES_CLAIM))");
       if (tenancy) {
@@ -618,7 +637,7 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
               c.line('"roles": tuple(role for role in ROLES if role in listed),');
             }
             if (platform.length) c.line('"platform_roles": tuple(role for role in PLATFORM_ROLES if role in platform),');
-            for (const cl of sec.principal.claims) c.line(`${pyString(cl.name)}: claims.get(${pyString(cl.claim ?? cl.name)}),`);
+            for (const cl of sec.principal.claims) c.line(`${pyString(cl.name)}: ${claimValue(cl)},`);
           });
           c.line("}");
         });
@@ -628,11 +647,6 @@ function rbacSecurity(model: ModelIR, c: Code, imp: ModuleImports): void {
       c.indent(() => c.line("return None"));
     });
   }
-}
-
-/** Aggregates whose read access needs a principal. */
-export function protectedAggregates(L: Layout): AggregateIR[] {
-  return L.model.security ? L.ca.ir.aggregates.filter(requiresPrincipal) : [];
 }
 
 /** `application/read_access.py`: authorized loading by identity per aggregate whose `authorize` needs a principal. */
@@ -646,7 +660,7 @@ export function readAccessFile(L: Layout): PyFile | undefined {
   if (!(L.model.security?.tenancy && ags.every((ag) => L.tenantScoped(ag)))) imp.from(sec, "authorize");
   const c = new Code();
   for (const ag of ags) {
-    const a = ag.authorize!;
+    const a = principalAuthorize(ag.authorize)!;
     imp.from(L.ports, `${ag.name}Repository`);
     imp.from(L.mod("aggregates"), ag.name);
     const idType = pyType(L.fieldTypes(ag.name).get(ag.identity)!, imp, L.typeModule, { field: false });
@@ -684,7 +698,7 @@ export function readAccessFile(L: Layout): PyFile | undefined {
       }
       c.line(`aggregate = ${get}`);
       imp.from(sec, "allow_if");
-      const e = L.ca.exprs.get(formatPath([...a.path, "allow_if"]))!;
+      const e = a.typed!.allowIf!;
       c.line("if aggregate is not None:");
       c.indent(() => c.line(`allow_if(${emitExpr(e, L.exprCtx(imp, "aggregate", rbac ? { access: accessCtx(L, aggregateScope(L.model.security, ag)) } : {}))}, ${pyString(action)})`));
       c.line("return aggregate");

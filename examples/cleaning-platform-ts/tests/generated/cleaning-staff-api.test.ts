@@ -50,6 +50,7 @@ import {
   NotAuthorized,
   Principal,
   tenantId,
+  TenantMismatch,
   Unauthenticated,
 } from "../../src/cleaning_platform/generated/security.js";
 
@@ -165,23 +166,91 @@ describe("CleaningStaff API (server handler + TanStack Query client)", () => {
         authenticate: () => Promise.resolve(everyone),
       },
     );
-    const invalid = await handler(
-      new Request("http://localhost/api/cleaning-staff/issue-invitation", {
-        method: "POST",
-        body: "{",
-      }),
-    );
+    const url = "http://localhost/api/cleaning-staff/issue-invitation";
+    const headers = { "content-type": "application/json" };
+    const invalid = await handler(new Request(url, { method: "POST", headers, body: "{" }));
     expect(invalid.status).toBe(400);
     expect(await responseJson(invalid)).toMatchObject({ code: "constraint_violation" });
     const body = JSON.stringify({
       email: { value: "new@example.com" },
       validUntil: "2026-01-08T10:00:00+00:00",
     });
-    const failed = await handler(
-      new Request("http://localhost/api/cleaning-staff/issue-invitation", { method: "POST", body }),
-    );
+    const failed = await handler(new Request(url, { method: "POST", headers, body }));
     expect(failed.status).toBe(500);
     expect(await responseJson(failed)).toEqual({
+      code: "internal_error",
+      message: "Internal server error",
+    });
+    expect(failures).toHaveLength(1);
+  });
+
+  /**
+   * Only a JSON body is read: any other content type is 415 (a cross-site form or `no-cors` fetch
+   * cannot send `application/json` without a preflight). A body over `maxBodyBytes` is 413, before
+   * the use case runs.
+   */
+  test("request bodies: 415 unless JSON, 413 beyond maxBodyBytes", async () => {
+    const calls: unknown[] = [];
+    const execute = (command: unknown) => {
+      calls.push(command);
+      return Promise.reject(new Error("the use case ran"));
+    };
+    const handler = createApiHandler(
+      { cleaningStaff: { useCases: { issueInvitation: { execute } } } },
+      {
+        maxBodyBytes: 4096,
+        onError: () => undefined,
+        authenticate: () => Promise.resolve(everyone),
+      },
+    );
+    const url = "http://localhost/api/cleaning-staff/issue-invitation";
+    const post = (body: string | Uint8Array, headers: Record<string, string> = {}) =>
+      handler(new Request(url, { method: "POST", headers, body }));
+    const command = JSON.stringify({
+      email: { value: "new@example.com" },
+      validUntil: "2026-01-08T10:00:00+00:00",
+    });
+    const text = await post(command, { "content-type": "text/plain" });
+    expect(text.status).toBe(415);
+    expect(await responseJson(text)).toMatchObject({ code: "unsupported_media_type" });
+    expect((await post(new TextEncoder().encode(command))).status).toBe(415);
+    const large = await post(" ".repeat(5000) + command, { "content-type": "application/json" });
+    expect(large.status).toBe(413);
+    expect(await responseJson(large)).toMatchObject({ code: "content_too_large" });
+    expect(calls).toEqual([]);
+    const json = await post(command, { "content-type": "application/json; charset=utf-8" });
+    expect(json.status).toBe(500);
+    expect(calls).toHaveLength(1);
+  });
+
+  /**
+   * TenantMismatch (a repository refusing another tenant's aggregate) is a programming error, not a
+   * rule the caller broke: 500 without details, reported to onError.
+   */
+  test("tenancy: a TenantMismatch is 500, not a domain error", async () => {
+    const failures: unknown[] = [];
+    const handler = createApiHandler(
+      {
+        cleaningStaff: {
+          useCases: { issueInvitation: { execute: () => Promise.reject(new TenantMismatch()) } },
+        },
+      },
+      {
+        onError: (error) => {
+          failures.push(error);
+        },
+        authenticate: () => Promise.resolve(everyone),
+      },
+    );
+    const body = JSON.stringify({
+      email: { value: "new@example.com" },
+      validUntil: "2026-01-08T10:00:00+00:00",
+    });
+    const url = "http://localhost/api/cleaning-staff/issue-invitation";
+    const headers = { "content-type": "application/json" };
+    const response = await handler(new Request(url, { method: "POST", headers, body }));
+    expect(response.status).toBe(500);
+    expect(await responseJson(response)).toEqual({
       code: "internal_error",
       message: "Internal server error",
     });
@@ -688,6 +757,14 @@ describe("CleaningStaff API (server handler + TanStack Query client)", () => {
     );
     expect(unknown.status).toBe(400);
     expect(await responseJson(unknown)).toMatchObject({ code: "constraint_violation" });
+    // Names of Object.prototype members are unknown parameters too.
+    const inherited = await handler(
+      new Request(path + "?constructor=1", { headers: AUTHORIZATION }),
+    );
+    expect(inherited.status).toBe(400);
+    expect(await responseJson(inherited)).toMatchObject({
+      message: 'Unknown query parameter "constructor"',
+    });
   });
 
   /**

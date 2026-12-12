@@ -1,0 +1,62 @@
+schema_version: 1
+project: division
+description: The model's `/` divides as Decimal, and dividing by zero is a ConstraintViolation in every target.
+generation:
+  package: division
+
+contexts:
+  - name: Billing
+    errors:
+      - { name: NegativeShare, code: negative_share, message: a share is never negative }
+    aggregates:
+      - name: Bill
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: total, type: Decimal }
+          - { name: share, type: Decimal }
+          - { name: people, type: Integer }
+        invariants:
+          - { name: share_not_negative, expression: share >= 0, error: NegativeShare }
+          - { name: per_person_not_negative, expression: total / people >= 0, error: NegativeShare }
+        operations:
+          - name: split
+            description: The share of each of `people`; nobody to split between divides by zero.
+            parameters: [{ name: people, type: Integer }]
+            changes:
+              share: round(total / people, 2)
+          - name: split_evenly
+            description: Integer / Integer divides exactly as Decimal.
+            parameters: [{ name: amount, type: Integer }, { name: people, type: Integer }]
+            changes:
+              share: amount / people
+          - name: regroup
+            description: A division inside a comparison (the invariant) must not pass as Infinity.
+            parameters: [{ name: people, type: Integer }]
+            changes: { people: people }
+        scenarios:
+          - name: a_bill_is_split_into_rounded_shares
+            given:
+              aggregate: { id: "00000000-0000-0000-0000-000000000001", total: "10.00", share: 0, people: 2 }
+            when: { operation: split, args: { people: 3 } }
+            then: { state: { share: "3.33" } }
+          - name: splitting_between_nobody_is_a_constraint_violation
+            given:
+              aggregate: { id: "00000000-0000-0000-0000-000000000001", total: "10.00", share: 0, people: 2 }
+            when: { operation: split, args: { people: 0 } }
+            then: { raises: ConstraintViolation }
+          - name: integers_divide_as_decimal
+            given:
+              aggregate: { id: "00000000-0000-0000-0000-000000000001", total: "10.00", share: 0, people: 2 }
+            when: { operation: split_evenly, args: { amount: 1, people: 4 } }
+            then: { state: { share: "0.25" } }
+          - name: an_integer_division_by_zero_is_a_constraint_violation
+            given:
+              aggregate: { id: "00000000-0000-0000-0000-000000000001", total: "10.00", share: 0, people: 2 }
+            when: { operation: split_evenly, args: { amount: 0, people: 0 } }
+            then: { raises: ConstraintViolation }
+          - name: regrouping_to_nobody_is_a_constraint_violation
+            given:
+              aggregate: { id: "00000000-0000-0000-0000-000000000001", total: "10.00", share: 0, people: 2 }
+            when: { operation: regroup, args: { people: 0 } }
+            then: { raises: ConstraintViolation }

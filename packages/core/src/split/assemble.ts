@@ -1,15 +1,16 @@
 /**
- * The multi-file model format (docs/10 §12): `ddd.yaml` (project settings), and per bounded context a `.proto`
+ * The multi-file model format (docs/reference/dsl.md §12): `ddd.yaml` (project settings), and per bounded context a `.proto`
  * (data shapes and contracts), a `.domain` (aggregate rules), a `.flow` (use-case steps, queries, policies) and a
  * `.scenarios.yaml` (scenario tests). They are assembled into the same data the YAML format reads, so the IR, the
  * validator and the generators are shared; a source map points every model path back at the file and line.
  */
-import { isNode, LineCounter, parseDocument, stringify, type Document } from "yaml";
+import { isMap, isNode, isScalar, LineCounter, parseDocument, stringify, type Document } from "yaml";
 import { DiagnosticBag, sortDiagnostics, type Diagnostic, type Path } from "../diagnostics.ts";
 import { readModelData, type ParseResult } from "../parse.ts";
-import { analyzeModel, toSnake, type ValidateResult } from "../validate.ts";
+import { analyzeModel, blocksAnalysis, toSnake, type ValidateResult } from "../validate.ts";
 import { parseDomain, parseFlow, type DomainFile, type Emit, type Entry, type FlowFile, type Invariant, type Param, type Stmt } from "./behavior.ts";
 import { SplitSyntaxError, type Tok } from "./lexer.ts";
+import { enumPrefix } from "./proto-names.ts";
 import { findOption, parseProto, tfToJs, type ProtoField, type ProtoFile, type ProtoMessage, type ProtoOption, type ProtoRpc, type TfValue } from "./proto.ts";
 
 export const MANIFEST_FILE = "ddd.yaml";
@@ -44,10 +45,27 @@ export interface Loc {
   column: number;
 }
 
+/** Offsets [from, to) of a token or YAML node in a source file. */
+export interface FileSpan {
+  file: string;
+  from: number;
+  to: number;
+}
+
 export interface SplitParseResult extends ParseResult {
   /** The assembled data (the shape of the YAML format), for tooling and tests. */
   data?: Record<string, unknown>;
   locate: (path: Path) => Loc | undefined;
+  /**
+   * The exact source of the value (or, with "key", the mapping key) at `path`: the token or YAML node it was read
+   * from. Unlike `locate`, it does not fall back to an enclosing element.
+   */
+  spanOf: (path: Path, how?: "value" | "key") => FileSpan | undefined;
+  /**
+   * What a syntax error may have left incomplete: the files that have one, and the parts of the model that read
+   * from them. A semantic diagnostic there could follow from the part that was lost.
+   */
+  incomplete: { files: Set<string>; paths: Path[] };
 }
 
 type Obj = Record<string, unknown>;
@@ -55,15 +73,40 @@ const key = (p: Path) => JSON.stringify(p);
 
 class SourceMap {
   private readonly entries = new Map<string, Loc>();
-  private readonly mounts: { prefix: Path; locate: (rest: Path) => Loc | undefined }[] = [];
+  /** Exact token spans: the positions `set` records, and names that only renames need (`name`). */
+  private readonly spans = new Map<string, FileSpan>();
+  private readonly keySpans = new Map<string, FileSpan>();
+  private readonly mounts: { prefix: Path; locate: (rest: Path) => Loc | undefined; span?: (rest: Path, how: "value" | "key") => FileSpan | undefined }[] = [];
 
-  set(path: Path, file: string, tok: { line: number; col: number } | undefined): void {
-    if (tok) this.entries.set(key(path), { file, line: tok.line, column: tok.col });
+  set(path: Path, file: string, tok: { line: number; col: number; s?: number; e?: number } | undefined): void {
+    if (!tok) return;
+    this.entries.set(key(path), { file, line: tok.line, column: tok.col });
+    if (tok.s !== undefined && tok.e !== undefined) this.spans.set(key(path), { file, from: tok.s, to: tok.e });
   }
 
-  mount(prefix: Path, locate: (rest: Path) => Loc | undefined): void {
-    this.mounts.push({ prefix, locate });
+  /** Records the token of a name without changing where diagnostics point. */
+  name(path: Path, file: string, tok: Tok | undefined): void {
+    if (tok) this.spans.set(key(path), { file, from: tok.s, to: tok.e });
+  }
+
+  /** Records the token of the key that the entry at `path` is written under (`new { id: ... }`). */
+  key(path: Path, file: string, tok: Tok): void {
+    this.keySpans.set(key(path), { file, from: tok.s, to: tok.e });
+  }
+
+  mount(prefix: Path, locate: (rest: Path) => Loc | undefined, span?: (rest: Path, how: "value" | "key") => FileSpan | undefined): void {
+    this.mounts.push({ prefix, locate, span });
     this.mounts.sort((a, b) => b.prefix.length - a.prefix.length);
+  }
+
+  span(path: Path, how: "value" | "key" = "value"): FileSpan | undefined {
+    for (const m of this.mounts) {
+      if (m.span && m.prefix.length <= path.length && m.prefix.every((p, i) => p === path[i])) {
+        const s = m.span(path.slice(m.prefix.length), how);
+        if (s) return s;
+      }
+    }
+    return (how === "value" ? this.spans : this.keySpans).get(key(path));
   }
 
   locate(path: Path): Loc | undefined {
@@ -79,6 +122,20 @@ class SourceMap {
     }
     return undefined;
   }
+}
+
+/** The exact range of the node (or mapping key) at `path` in a YAML source. */
+function yamlSpan(doc: Document, file: string) {
+  return (path: Path, how: "value" | "key"): FileSpan | undefined => {
+    if (how === "key") {
+      const parent = path.length > 1 ? doc.getIn(path.slice(0, -1), true) : doc.contents;
+      const pair = isMap(parent) ? parent.items.find((p) => isScalar(p.key) && p.key.value === path[path.length - 1]) : undefined;
+      const range = pair && isScalar(pair.key) ? pair.key.range : undefined;
+      return range ? { file, from: range[0], to: range[1] } : undefined;
+    }
+    const node = path.length ? doc.getIn(path, true) : doc.contents;
+    return isNode(node) && node.range ? { file, from: node.range[0], to: node.range[1] } : undefined;
+  };
 }
 
 function yamlLocator(doc: Document, lc: LineCounter, file: string) {
@@ -133,11 +190,37 @@ const OPTION_FIELDS: Record<string, readonly string[]> = {
 };
 
 /** Cross-file checks that a syntax error elsewhere makes meaningless (the declaration may be in the unreadable file). */
-const CROSS_FILE = new Set(["missing-flow", "missing-rpc", "unknown-scenario-owner", "unknown-aggregate", "unknown-value-object", "unknown-entity", "missing-proto", "unlisted-context"]);
+const CROSS_FILE = new Set(["missing-flow", "missing-rpc", "unknown-scenario-owner", "unknown-aggregate", "unknown-value-object", "unknown-entity", "missing-proto", "unlisted-context", "unknown-input", "missing-input"]);
+
+/** The sections of a context that read what each kind of source declares (the whole context reads its .proto). */
+const READS: Record<"domain" | "flow", readonly string[]> = {
+  domain: ["aggregates", "value_objects", "use_cases", "queries", "policies"],
+  flow: ["use_cases", "queries", "policies"],
+};
+
+/**
+ * The model paths whose semantic diagnostics a syntax error in these sources makes untrustworthy. The manifest's
+ * relationships read every context's events and the policies that consume them; other contexts' policies read the
+ * events a context's .proto declares and its .domain emits.
+ */
+function incompletePaths(damaged: readonly { kind: "proto" | "domain" | "flow"; context?: string }[], contextNames: readonly string[]): Path[] {
+  const out: Path[] = [];
+  for (const d of damaged) {
+    const ci = d.context === undefined ? -1 : contextNames.indexOf(d.context);
+    if (ci < 0) return [[]];
+    if (d.kind === "proto") out.push(["contexts", ci]);
+    else out.push(...READS[d.kind].map((section) => ["contexts", ci, section]));
+    out.push(["relationships"]);
+    if (d.kind !== "flow") out.push(...contextNames.map((_, i) => ["contexts", i, "policies"]));
+  }
+  return out;
+}
 
 class Assembler {
   readonly bag = new DiagnosticBag();
   readonly map = new SourceMap();
+  /** Messages read as model fields, whose numbers the IR carries; every other message keeps declaration order. */
+  readonly numbered = new Set<ProtoMessage>();
   private unreadable = false;
 
   constructor(readonly files: Record<string, string>) {}
@@ -148,9 +231,8 @@ class Assembler {
     this.bag.error(code, message, [], { file, ...(tok ? { line: tok.line, column: tok.col } : {}), ...(hint ? { hint } : {}) });
   }
 
-  syntax(file: string, e: unknown): void {
-    if (e instanceof SplitSyntaxError) this.error("syntax", e.message, file, e.tok, e.hint);
-    else throw e;
+  syntax(file: string, e: SplitSyntaxError): void {
+    this.error("syntax", e.message, file, e.tok, e.hint);
   }
 
   /** A `ddd.v1` option value as plain data, reporting fields the option does not have. */
@@ -196,7 +278,7 @@ class Assembler {
   }
 
   /** Field of a message → the YAML field shape. Query parameters are optional unless declared without `optional`. */
-  field(f: ProtoField, file: string, path: Path, queryParam = false): Obj | undefined {
+  field(f: ProtoField, file: string, path: Path, queryParam = false, number?: number): Obj | undefined {
     const opt = (n: string) => findOption(f.options, n);
     const typeExpr = opt("ddd.v1.type_expr");
     const typeOpt = opt("ddd.v1.type");
@@ -229,7 +311,8 @@ class Assembler {
     if ((ref || typeOpt) && f.type !== "string" && !typeExpr) this.error("invalid-option", `(ddd.v1.${ref ? "ref" : "type"}) applies to string fields`, file, (ref ?? typeOpt)!.tok);
     if (!type) return undefined;
     if (f.label === "repeated" && !typeExpr) type = `List[${type}]`;
-    const out: Obj = { name: f.name, type };
+    const out: Obj = { name: f.name, type, ...(number !== undefined ? { number } : {}) };
+    if (number !== undefined) this.map.set([...path, "number"], file, f.tok);
     const optional = f.label === "optional" || (f.label === "repeated" && optionalList?.value.k === "id" && optionalList.value.v === "true");
     if (queryParam) {
       if (!optional) out.required = true;
@@ -247,15 +330,17 @@ class Assembler {
     return out;
   }
 
-  fields(m: ProtoMessage, file: string, path: Path, skip: ReadonlySet<string> = new Set(), queryParams = false): Obj[] {
-    const seen = new Map<number, string>();
+  /**
+   * The fields of a message. With `firstNumber`, a field keeps its wire number in the IR when it differs from the
+   * default (`fieldNumbers`: `firstNumber` + its position), so a source numbered 1, 2, 3 … reads as before.
+   */
+  fields(m: ProtoMessage, file: string, path: Path, skip: ReadonlySet<string> = new Set(), queryParams = false, firstNumber?: number): Obj[] {
+    if (firstNumber !== undefined) this.numbered.add(m);
     const out: Obj[] = [];
     for (const f of m.fields) {
-      const prev = seen.get(f.number);
-      if (prev) this.error("duplicate-field-number", `Field number ${f.number} of ${m.name} is used by both ${prev} and ${f.name}`, file, f.tok);
-      seen.set(f.number, f.name);
       if (skip.has(f.name)) continue;
-      const d = this.field(f, file, [...path, out.length], queryParams);
+      const keep = firstNumber !== undefined && f.number !== firstNumber + out.length;
+      const d = this.field(f, file, [...path, out.length], queryParams, keep ? f.number : undefined);
       if (d) out.push(d);
     }
     return out;
@@ -264,7 +349,8 @@ class Assembler {
   params(ps: Param[], file: string, path: Path): Obj[] {
     return ps.map((p, i) => {
       this.map.set([...path, i], file, p.tok);
-      return { name: p.name, type: p.type, ...(p.required ? {} : { required: false }) };
+      this.map.name([...path, i, "type"], file, p.typeTok);
+      return { name: p.name, type: p.type, ...(p.required ? {} : { required: false }), ...(p.doc !== undefined ? { description: p.doc } : {}) };
     });
   }
 
@@ -283,6 +369,7 @@ class Assembler {
     for (const e of list) {
       out[e.key] = e.value.text;
       this.map.set([...path, e.key], file, e.value.tok);
+      this.map.key([...path, e.key], file, e.tok);
     }
     return out;
   }
@@ -291,8 +378,10 @@ class Assembler {
     return list.map((e, i) => {
       const p = [...path, i];
       this.map.set(p, file, e.tok);
+      this.map.name([...p, "name"], file, e.nameTok);
       const fields = e.fields.map((f, j) => {
         this.map.set([...p, "fields", j], file, f.tok);
+        if (f.value) this.map.name([...p, "fields", j, "value"], file, f.value.tok);
         return f.value ? { name: f.name, value: f.value.text } : f.name;
       });
       if (e.when) this.map.set([...p, "when"], file, e.when.tok);
@@ -341,11 +430,16 @@ class Assembler {
       switch (s.kind) {
         case "load":
           this.map.set([...p, "load", "by"], file, s.by.tok);
+          this.map.name([...p, "load", "aggregate"], file, s.aggregateTok);
+          this.map.name([...p, "load", "not_found"], file, s.notFoundTok);
           out.push({ load: { aggregate: s.aggregate, by: s.by.text, as: s.as, ...(s.notFound ? { not_found: s.notFound } : {}) } });
           break;
         case "call":
-          if (aggregates.has(s.target)) out.push({ create: { aggregate: s.target, factory: s.member, as: s.as, args: this.entryMap(s.args, file, [...p, "create", "args"]) } });
-          else {
+          if (aggregates.has(s.target)) {
+            this.map.name([...p, "create", "aggregate"], file, s.raw.tok);
+            this.map.name([...p, "create", "factory"], file, s.memberTok);
+            out.push({ create: { aggregate: s.target, factory: s.member, as: s.as, args: this.entryMap(s.args, file, [...p, "create", "args"]) } });
+          } else {
             this.map.set([...p, "let", "value"], file, s.raw.tok);
             out.push({ let: { name: s.as, value: s.raw.text } });
           }
@@ -355,15 +449,18 @@ class Assembler {
           out.push({ let: { name: s.name, value: s.value.text } });
           break;
         case "invoke":
+          this.map.name([...p, "invoke", "operation"], file, s.operationTok);
           out.push({ invoke: { target: s.target, operation: s.operation, ...(s.args.length ? { args: this.entryMap(s.args, file, [...p, "invoke", "args"]) } : {}) } });
           break;
         case "save":
           out.push({ save: s.target });
           break;
         case "publish":
+          this.map.name([...p, s.afterCommit ? "publish_after_commit" : "publish"], file, s.eventTok);
           out.push(s.afterCommit ? { publish_after_commit: s.event } : { publish: s.event });
           break;
         case "fail":
+          this.map.name([...p, "fail"], file, s.errorTok);
           out.push({ fail: s.error });
           break;
         case "return":
@@ -401,8 +498,10 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
         if (loc) Object.assign(d, loc);
       }
     }
-    return { model, data, diagnostics: a.bag.items, locate: (p) => a.map.locate(p), rangeOf: () => undefined, keyRangeOf: () => undefined };
+    return { model, data, diagnostics: a.bag.items, locate: (p) => a.map.locate(p), spanOf: (p, how) => a.map.span(p, how), rangeOf: () => undefined, keyRangeOf: () => undefined, incomplete: { files: new Set(damaged.map((d) => d.file)), paths: incompletePaths(damaged, contextNames) } };
   };
+  const damaged: { file: string; kind: "proto" | "domain" | "flow"; context?: string }[] = [];
+  const contextNames: string[] = [];
 
   const paths = Object.keys(files).sort();
   const manifests = paths.filter((p) => sourceKind(p) === "manifest");
@@ -424,9 +523,14 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
     return done();
   }
   const locateManifest = yamlLocator(mdoc, lc, manifestFile);
-  a.map.mount([], (rest) => (rest[0] === "contexts" && rest.length > 1 ? undefined : locateManifest(rest)));
+  const manifestSpan = yamlSpan(mdoc, manifestFile);
+  const outsideContexts = (rest: Path) => !(rest[0] === "contexts" && rest.length > 1);
+  a.map.mount(
+    [],
+    (rest) => (outsideContexts(rest) ? locateManifest(rest) : undefined),
+    (rest, how) => (outsideContexts(rest) ? manifestSpan(rest, how) : undefined),
+  );
 
-  const contextNames: string[] = [];
   const declared = (manifest as Obj).contexts;
   if (declared !== undefined && !Array.isArray(declared)) {
     a.error("invalid-shape", "contexts in ddd.yaml lists the context names in order: contexts: [Ordering, Billing]", manifestFile, locateManifest(["contexts"]) && { line: locateManifest(["contexts"])!.line, col: locateManifest(["contexts"])!.column });
@@ -445,54 +549,58 @@ export function parseModelFiles(files: Record<string, string>): SplitParseResult
   for (const file of paths) {
     const kind = sourceKind(file);
     const text = files[file]!;
-    try {
-      if (kind === "proto") {
-        if (!isModelSource(file, text)) continue; // not part of the model (another service's or a dependency's proto)
-        const ast = parseProto(text);
-        const ctx = findOption(ast.options, "ddd.v1.context");
-        if (!ctx) continue; // not a model file (e.g. ddd/v1/options.proto, shared protos)
-        const name = ctx.value.k === "msg" ? ctx.value.fields.find((f) => f.name === "name") : undefined;
-        if (!name || name.value.k !== "str") {
-          a.error("missing-key", "(ddd.v1.context) needs the context name: { name: \"Ordering\" }", file, ctx.tok);
-          continue;
-        }
-        const s = sources(name.value.v);
-        if (s.proto) a.error("duplicate-context", `Context ${name.value.v} has two .proto files (${s.proto.file} and ${file})`, file, ctx.tok, "Keep one .proto per context");
-        else s.proto = { file, ast };
-        where.set(name.value.v, { file, tok: ctx.tok });
-      } else if (kind === "domain") {
-        const ast = parseDomain(text);
-        sources(ast.context).domains.push({ file, ast });
-        if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
-      } else if (kind === "flow") {
-        const ast = parseFlow(text);
-        sources(ast.context).flows.push({ file, ast });
-        if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
-      } else if (kind === "scenarios") {
-        const slc = new LineCounter();
-        const doc = parseDocument(text, { lineCounter: slc, uniqueKeys: true, prettyErrors: false });
-        for (const err of doc.errors) {
-          const p = err.linePos?.[0] ?? slc.linePos(err.pos[0]);
-          a.error("yaml-syntax", err.message.split("\n")[0] ?? err.message, file, p && { line: p.line, col: p.col });
-        }
-        if (doc.errors.length) continue;
-        const data = doc.toJS({ maxAliasCount: 50 }) as unknown;
-        if (data === null || data === undefined) continue;
-        if (typeof data !== "object" || Array.isArray(data) || typeof (data as Obj).context !== "string") {
-          a.error("invalid-shape", "A scenarios file starts with context: <Name>, then aggregates: / use_cases: / queries: keyed by name", file, { line: 1, col: 1 });
-          continue;
-        }
-        const o = data as Obj;
-        for (const k of Object.keys(o)) {
-          if (!["context", "aggregates", "use_cases", "queries"].includes(k)) {
-            const l = yamlLocator(doc, slc, file)([k]);
-            a.error("unknown-key", `Unknown key "${k}" in a scenarios file`, file, l && { line: l.line, col: l.column }, "Allowed keys: context, aggregates, use_cases, queries");
-          }
-        }
-        sources(o.context as string).scenarios.push({ file, doc, lc: slc, data: o });
+    if (kind === "proto") {
+      if (!isModelSource(file, text)) continue; // not part of the model (another service's or a dependency's proto)
+      const { ast, errors } = parseProto(text);
+      for (const e of errors) a.syntax(file, e);
+      const ctx = findOption(ast.options, "ddd.v1.context");
+      const name = ctx?.value.k === "msg" ? ctx.value.fields.find((f) => f.name === "name") : undefined;
+      if (errors.length) damaged.push({ file, kind, ...(name?.value.k === "str" ? { context: name.value.v } : {}) });
+      if (!ctx) continue; // not a model file (e.g. ddd/v1/options.proto, shared protos)
+      if (!name || name.value.k !== "str") {
+        a.error("missing-key", "(ddd.v1.context) needs the context name: { name: \"Ordering\" }", file, ctx.tok);
+        continue;
       }
-    } catch (e) {
-      a.syntax(file, e);
+      const s = sources(name.value.v);
+      if (s.proto) a.error("duplicate-context", `Context ${name.value.v} has two .proto files (${s.proto.file} and ${file})`, file, ctx.tok, "Keep one .proto per context");
+      else s.proto = { file, ast };
+      where.set(name.value.v, { file, tok: ctx.tok });
+    } else if (kind === "domain") {
+      const { ast, errors } = parseDomain(text);
+      for (const e of errors) a.syntax(file, e);
+      if (errors.length) damaged.push({ file, kind, ...(ast ? { context: ast.context } : {}) });
+      if (!ast) continue;
+      sources(ast.context).domains.push({ file, ast });
+      if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
+    } else if (kind === "flow") {
+      const { ast, errors } = parseFlow(text);
+      for (const e of errors) a.syntax(file, e);
+      if (errors.length) damaged.push({ file, kind, ...(ast ? { context: ast.context } : {}) });
+      if (!ast) continue;
+      sources(ast.context).flows.push({ file, ast });
+      if (!where.has(ast.context)) where.set(ast.context, { file, tok: ast.contextTok });
+    } else if (kind === "scenarios") {
+      const slc = new LineCounter();
+      const doc = parseDocument(text, { lineCounter: slc, uniqueKeys: true, prettyErrors: false });
+      for (const err of doc.errors) {
+        const p = err.linePos?.[0] ?? slc.linePos(err.pos[0]);
+        a.error("yaml-syntax", err.message.split("\n")[0] ?? err.message, file, p && { line: p.line, col: p.col });
+      }
+      if (doc.errors.length) continue;
+      const data = doc.toJS({ maxAliasCount: 50 }) as unknown;
+      if (data === null || data === undefined) continue;
+      if (typeof data !== "object" || Array.isArray(data) || typeof (data as Obj).context !== "string") {
+        a.error("invalid-shape", "A scenarios file starts with context: <Name>, then aggregates: / use_cases: / queries: keyed by name", file, { line: 1, col: 1 });
+        continue;
+      }
+      const o = data as Obj;
+      for (const k of Object.keys(o)) {
+        if (!["context", "aggregates", "use_cases", "queries"].includes(k)) {
+          const l = yamlLocator(doc, slc, file)([k]);
+          a.error("unknown-key", `Unknown key "${k}" in a scenarios file`, file, l && { line: l.line, col: l.column }, "Allowed keys: context, aggregates, use_cases, queries");
+        }
+      }
+      sources(o.context as string).scenarios.push({ file, doc, lc: slc, data: o });
     }
   }
   for (const [name, w] of where) {
@@ -553,6 +661,8 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
     for (const x of d.extensions) {
       const p = [...cpath, "extension_points", extensions.length];
       a.map.set(p, file, x.tok);
+      a.map.name([...p, "name"], file, x.nameTok);
+      a.map.name([...p, "returns"], file, x.returnsTok);
       extensions.push({
         name: x.name,
         ...(x.doc !== undefined ? { description: x.doc } : {}),
@@ -580,7 +690,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       const e = d.enum;
       const p = [...cpath, "enums", enums.length];
       a.map.set(p, pf, e.tok);
-      const prefix = toSnake(e.name).toUpperCase() + "_";
+      const prefix = enumPrefix(e.name);
       const values: string[] = [];
       for (const v of e.values) {
         if (v.number === 0) continue;
@@ -599,7 +709,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       const p = [...cpath, "errors", errors.length];
       a.map.set(p, pf, m.tok);
       const o = a.option(m.options, "ddd.v1.error", pf) ?? {};
-      const details = a.fields(m, pf, [...p, "details"]);
+      const details = a.fields(m, pf, [...p, "details"], undefined, false, 1);
       errors.push({ name: m.name, code: o.code, message: o.message, ...(m.doc !== undefined ? { description: m.doc } : {}), ...(details.length ? { details } : {}) });
     } else if (kind === "vo") {
       const p = [...cpath, "value_objects", vos.length];
@@ -616,7 +726,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       vos.push({
         name: m.name,
         ...(m.doc !== undefined ? { description: m.doc } : {}),
-        fields: a.fields(m, pf, [...p, "fields"]),
+        fields: a.fields(m, pf, [...p, "fields"], undefined, false, 1),
         ...(Object.keys(normalize).length ? { normalize } : {}),
         ...(invariants.length ? { invariants } : {}),
       });
@@ -635,10 +745,12 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
 
   // rpcs ↔ flows / queries.
   const rpcs = new Map<string, ProtoRpc>();
+  const useCaseOptions = new Map<ProtoRpc, Obj | undefined>();
   for (const d of ast.decls) {
     if (d.kind !== "service") continue;
     for (const r of d.service.rpcs) {
       const uc = a.option(r.options, "ddd.v1.use_case", pf);
+      useCaseOptions.set(r, uc);
       const q = a.option(r.options, "ddd.v1.query", pf);
       const n = (typeof uc?.name === "string" ? uc.name : typeof q?.name === "string" ? q.name : undefined) ?? toSnake(r.name);
       if (rpcs.has(n)) a.error("duplicate-name", `Two rpcs map to ${n}`, pf, r.tok);
@@ -662,8 +774,18 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
   const useCases: Obj[] = [];
   const queries: Obj[] = [];
   const policies: Obj[] = [];
+  const written = new Set<string>();
+  const firstTime = (what: string, n: string, file: string, tok: Tok): boolean => {
+    if (!written.has(n)) {
+      written.add(n);
+      return true;
+    }
+    a.error("duplicate-name", `${what} ${n} is written twice in the .flow files of ${name}`, file, tok);
+    return false;
+  };
   for (const { file, ast: f } of src.flows) {
     for (const fl of f.flows) {
+      if (!firstTime("flow", fl.name, file, fl.tok)) continue;
       const r = rpcs.get(fl.name);
       if (!r) {
         a.error("missing-rpc", `flow ${fl.name} has no rpc in ${pf}`, file, fl.tok, `Declare rpc ${fl.name.replace(/(^|_)([a-z0-9])/g, (_m, _u, ch: string) => ch.toUpperCase())}(...) returns (...) in the service`);
@@ -672,14 +794,17 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       used.add(fl.name);
       const p = [...cpath, "use_cases", useCases.length];
       a.map.set(p, pf, r.tok);
-      const opt = a.option(r.options, "ddd.v1.use_case", pf) ?? {};
+      const opt = useCaseOptions.get(r) ?? {};
       const req = requestOf(r);
       // A cross-tenant use case's request carries the tenant (tenant_id), which is not a model field.
       const crossTenant = findOption(r.options, "ddd.v1.authorize")?.value;
       const implicit = new Set<string>(crossTenant?.k === "msg" && crossTenant.fields.some((x) => x.name === "cross_tenant" && x.value.k === "id" && x.value.v === "true") ? ["tenant_id"] : []);
-      const input = req ? a.fields(req, pf, [...p, "input"], implicit) : [];
+      const tenant = req?.fields.find((f) => implicit.has(f.name));
+      const input = req ? a.fields(req, pf, [...p, "input"], implicit, false, tenant ? 2 : 1) : [];
+      if (tenant && tenant.number !== 1) a.error("field-number", `tenant_id of ${req!.name} is field ${tenant.number}; the generated contract numbers it 1`, pf, tenant.tok, "Make tenant_id field 1");
       if (req) checkParams(fl.params, req.fields.map((x) => x.name).filter((x) => !implicit.has(x)), `flow ${fl.name}`, file, fl.tok, r);
       const top: { allowIf?: { text: string; tok: Tok } } = {};
+      a.map.name([...p, "name"], file, fl.tok);
       a.map.set([...p, "steps"], file, fl.tok);
       const steps = a.steps(fl.steps, aggregateNames, file, [...p, "steps"], top);
       const authorize = a.authorize(a.option(r.options, "ddd.v1.authorize", pf), a.optionTok(r.options, "ddd.v1.authorize"), top.allowIf, pf, file, [...p, "authorize"]);
@@ -701,6 +826,7 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       });
     }
     for (const q of f.queries) {
+      if (!firstTime("query", q.name, file, q.tok)) continue;
       const r = rpcs.get(q.name);
       if (!r) {
         a.error("missing-rpc", `query ${q.name} has no rpc in ${pf}`, file, q.tok);
@@ -714,16 +840,22 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       const params = req ? a.fields(req, pf, [...p, "params"], implicit, true) : [];
       if (req) checkParams(q.params, req.fields.map((x) => x.name).filter((x) => !implicit.has(x)), `query ${q.name}`, file, q.tok, r);
       a.map.set([...p, "from"], file, q.tok);
+      a.map.name([...p, "from"], file, q.fromTok);
       const authorize = a.authorize(a.option(r.options, "ddd.v1.authorize", pf), a.optionTok(r.options, "ddd.v1.authorize"), q.authorize, pf, file, [...p, "authorize"]);
       const rateLimit = a.rateLimit(a.option(r.options, "ddd.v1.rate_limit", pf));
       a.map.set([...p, "rate_limit"], pf, a.optionTok(r.options, "ddd.v1.rate_limit"));
       const where = q.where.map((w, i) => {
         a.map.set([...p, "where", i], file, w.tok);
+        a.map.name([...p, "where", i, "field"], file, w.tok);
+        a.map.name([...p, "where", i, "value"], file, w.valueTok);
         return { field: w.field, op: w.op, ...(w.param !== undefined ? { param: w.param } : {}), ...(w.principal !== undefined ? { principal: w.principal } : {}), ...(w.hasValue ? { value: w.value } : {}) };
       });
       if (q.search) a.map.set([...p, "search"], file, q.search.tok);
+      q.search?.fieldToks.forEach((t, i) => a.map.name([...p, "search", "fields", i], file, t));
+      q.returnToks?.forEach((t, i) => a.map.name([...p, "returns", i], file, t));
       const orderBy = q.orderBy.map((o, i) => {
         a.map.set([...p, "order_by", i], file, o.tok);
+        if (o.direction) a.map.name([...p, "order_by", i, "field"], file, o.tok);
         return o.direction ? { field: o.field, direction: o.direction } : o.field;
       });
       if (q.page) a.map.set([...p, "page"], file, q.page.tok);
@@ -745,6 +877,9 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
     for (const po of f.policies) {
       const p = [...cpath, "policies", policies.length];
       a.map.set(p, file, po.tok);
+      a.map.name([...p, "name"], file, po.nameTok);
+      a.map.name([...p, "when"], file, po.eventTok);
+      a.map.name([...p, "run"], file, po.runTok);
       policies.push({ name: po.name, ...(po.doc !== undefined ? { description: po.doc } : {}), when: po.event, run: po.run, ...(po.args.length ? { args: a.entryMap(po.args, file, [...p, "args"]) } : {}) });
     }
   }
@@ -779,6 +914,17 @@ function buildContext(a: Assembler, name: string, src: ContextSources, cpath: Pa
       }
     }
   }
+  // Messages that are not model fields (query requests, responses, events) are numbered in declaration order by the
+  // generated contract; a source number that differs would make clients built from this file disagree on the wire.
+  const checkOrder = (m: ProtoMessage): void => {
+    if (!a.numbered.has(m)) {
+      m.fields.forEach((f, i) => {
+        if (f.number !== i + 1) a.error("field-number", `${f.name} of ${m.name} is field ${f.number}; the generated contract numbers it ${i + 1}`, pf, f.tok, "Number the fields 1, 2, 3 … in the order they are declared");
+      });
+    }
+    m.messages.forEach(checkOrder);
+  };
+  for (const d of ast.decls) if (d.kind === "message") checkOrder(d.message);
   return ctx;
 }
 
@@ -798,11 +944,22 @@ function scenariosFor(a: Assembler, src: ContextSources, section: "aggregates" |
     }
     out.push(...list);
     const end = out.length;
-    a.map.mount(path, (rest) => {
+    const span = yamlSpan(s.doc, s.file);
+    const inFile = (rest: Path): Path | undefined => {
       const i = rest[0];
-      if (typeof i !== "number" || i < offset || i >= end) return undefined;
-      return locate([section, owner, i - offset, ...rest.slice(1)]);
-    });
+      return typeof i !== "number" || i < offset || i >= end ? undefined : [section, owner, i - offset, ...rest.slice(1)];
+    };
+    a.map.mount(
+      path,
+      (rest) => {
+        const p = inFile(rest);
+        return p && locate(p);
+      },
+      (rest, how) => {
+        const p = inFile(rest);
+        return p && span(p, how);
+      },
+    );
   }
   return out.length ? { scenarios: out } : {};
 }
@@ -823,6 +980,11 @@ function buildAggregate(
   domainAggs.delete(m.name);
   const df = d?.file ?? pf;
   const b = d?.block;
+  const entityBlocks = new Set<string>();
+  for (const eb of b?.entities ?? []) {
+    if (entityBlocks.has(eb.name)) a.error("duplicate-name", `entity ${eb.name} is described twice in aggregate ${m.name}`, df, eb.tok, "Put its invariants in one entity block");
+    entityBlocks.add(eb.name);
+  }
   const entities = entityMsgs.map((em, i) => {
     const ep = [...p, "entities", i];
     a.map.set(ep, pf, em.tok);
@@ -833,7 +995,7 @@ function buildAggregate(
       name: em.name,
       ...(em.doc !== undefined ? { description: em.doc } : {}),
       identity: eo.identity,
-      fields: a.fields(em, pf, [...ep, "fields"]),
+      fields: a.fields(em, pf, [...ep, "fields"], undefined, false, 1),
       ...(invariants.length ? { invariants } : {}),
     };
   });
@@ -844,6 +1006,7 @@ function buildAggregate(
   const guards = (b?.guards ?? []).map((g, i) => {
     const gp = [...p, "state_guards", i];
     a.map.set(gp, df, g.tok);
+    a.map.name([...gp, "name"], df, g.nameTok);
     a.map.set([...gp, "expression"], df, g.expr.tok);
     a.map.set([...gp, "error"], df, g.errorTok);
     return {
@@ -854,8 +1017,9 @@ function buildAggregate(
       error: g.error,
     };
   });
-  const member = (x: { name: string; doc?: string; params: Param[]; requires: { text: string; tok: Tok }[]; emits: Emit[]; tok: Tok }, mp: Path) => {
+  const member = (x: { name: string; nameTok: Tok; doc?: string; params: Param[]; requires: { text: string; tok: Tok }[]; emits: Emit[]; tok: Tok }, mp: Path) => {
     a.map.set(mp, df, x.tok);
+    a.map.name([...mp, "name"], df, x.nameTok);
     x.requires.forEach((r, i) => a.map.set([...mp, "require", i], df, r.tok));
     return {
       name: x.name,
@@ -881,11 +1045,7 @@ function buildAggregate(
     name: m.name,
     ...(m.doc !== undefined ? { description: m.doc } : {}),
     identity: o.identity,
-    fields: a.fields(
-      { ...m, fields: m.fields },
-      pf,
-      [...p, "fields"],
-    ),
+    fields: a.fields(m, pf, [...p, "fields"], undefined, false, 1),
     ...(invariants.length ? { invariants } : {}),
     ...(entities.length ? { entities } : {}),
     ...(guards.length ? { state_guards: guards } : {}),
@@ -912,12 +1072,13 @@ export function modelSourceText(files: Record<string, string>): string {
 
 /**
  * The multi-file sources as one YAML model (for editors that work on YAML, e.g. the Web editor's import).
- * Comments are not carried over; the IR is the same.
+ * Comments are not carried over; the IR is the same. When a source does not read, there is no YAML, and the
+ * diagnostics include the semantic ones of the rest of the model.
  */
 export function splitToYaml(files: Record<string, string>): { yaml?: string; diagnostics: Diagnostic[] } {
   const parsed = parseModelFiles(files);
   const failed = !parsed.data || parsed.diagnostics.some((d) => d.severity === "error" && (d.code === "syntax" || d.code === "yaml-syntax" || d.code === "missing-manifest"));
-  if (failed) return { diagnostics: parsed.diagnostics };
+  if (failed) return { diagnostics: validateModelFiles(files).diagnostics };
   const { schema_version, project, description, generation, security, contexts, relationships, ...rest } = parsed.data!;
   const ordered = { schema_version, project, description, generation, security, ...rest, contexts, relationships };
   const clean = Object.fromEntries(Object.entries(ordered).filter(([, v]) => v !== undefined));
@@ -927,10 +1088,12 @@ export function splitToYaml(files: Record<string, string>): { yaml?: string; dia
 /** Parse + semantic validation of the multi-file format (the counterpart of `validateModelText`). */
 export function validateModelFiles(files: Record<string, string>): ValidateResult & { parsed: SplitParseResult } {
   const parsed = parseModelFiles(files);
-  if (!parsed.model || parsed.diagnostics.some((d) => d.severity === "error")) {
+  // The parsers keep what they read around a syntax error, so the rest of the model is still worth analysing.
+  if (!parsed.model || blocksAnalysis(parsed.diagnostics.filter((d) => d.code !== "syntax"))) {
     return { model: parsed.model, diagnostics: sortDiagnostics(parsed.diagnostics), ok: false, parsed };
   }
-  const analysis = analyzeModel(parsed.model, parsed);
+  const { files: broken, paths } = parsed.incomplete;
+  const analysis = analyzeModel(parsed.model, parsed, (d) => !(d.file && broken.has(d.file)) && !paths.some((p) => p.every((x, i) => d.path[i] === x)));
   const diagnostics: Diagnostic[] = sortDiagnostics([...parsed.diagnostics, ...analysis.diagnostics]);
   return { model: parsed.model, analysis, diagnostics, ok: !diagnostics.some((d) => d.severity === "error"), parsed };
 }

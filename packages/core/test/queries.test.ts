@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { complete, hover, planQuery, tableOf, validateModelText, type Diagnostic } from "../src/index.ts";
+import { complete, hover, tableOf, validateModelText, type Diagnostic } from "../src/index.ts";
 
 const FIXTURE = readFileSync(join(import.meta.dir, "../../generator/test/fixtures/queries.ddd.yaml"), "utf8");
 
@@ -44,21 +44,8 @@ function codes(text: string, severity: "error" | "warning" = "error"): string[] 
 }
 
 describe("queries: parsing and validation", () => {
-  test("the fixture is valid and plans resolve (identity appended, relevance only with search)", () => {
-    const r = validateModelText(FIXTURE);
-    expect(r.diagnostics).toEqual([]);
-    const ca = r.analysis!.contexts.get("Directory")!;
-    const plans = ca.ir.queries.map((q) => planQuery(ca.ir, ca.fieldTypes, q)!);
-    expect(plans.map((p) => p.keys.map((k) => (k.relevance ? "relevance" : `${k.column!.name} ${k.direction}`)))).toEqual([
-      ["relevance", "joined_at desc", "id desc"],
-      ["status asc", "points desc", "id desc"],
-      ["display_name asc", "id asc"],
-      ["joined_at asc", "id asc"],
-    ]);
-    // Parameters are optional unless `required: true`.
-    expect(plans[0]!.params.map((p) => p.type.k)).toEqual(["optional", "optional"]);
-    expect(plans[2]!.params.map((p) => p.type.k)).toEqual(["primitive"]);
-    expect(plans[0]!.search).toMatchObject({ mode: "trigram", minSimilarity: 0.3, prefilter: true });
+  test("the fixture is valid", () => {
+    expect(validateModelText(FIXTURE).diagnostics).toEqual([]);
   });
 
   test("table mapping: value objects flattened, optional value objects / lists / entities as jsonb, enums with values", () => {

@@ -115,6 +115,10 @@ export const HTTP_ERROR_CODES = {
   routeNotFound: "route_not_found",
   /** 405: the path exists, the method does not (see the Allow header). */
   methodNotAllowed: "method_not_allowed",
+  /** 413: the request body is larger than the handler's `maxBodyBytes`. */
+  contentTooLarge: "content_too_large",
+  /** 415: the request body is not `application/json`. */
+  unsupportedMediaType: "unsupported_media_type",
   /** 500: an unexpected error; the server logs it and never sends its details. */
   internalError: "internal_error",
   /** Client only: the server could not be reached. */
@@ -179,46 +183,66 @@ export function errorRegistry(errors: ReadonlyArray<DomainErrorClass>): ErrorReg
  * Anything with the use case's `execute` (the generated use case classes): a use case that needs a
  * principal takes it as the second argument, a public one ignores it.
  */
+//#else
+/** Anything with the use case's `execute` (the generated use case classes). */
+//#endif
 export interface Executes<C, P> {
   execute(command: C, principal: P | null): Promise<unknown>;
 }
-//#else
-/** Anything with the use case's `execute` (the generated use case classes). */
-export interface Executes<C> {
-  execute(command: C): Promise<unknown>;
-}
-//#endif
 
 /** Anything with the repository's `get` (the generated repository ports). */
 export interface Loads<K> {
   get(id: K): Awaitable<unknown>;
 }
 
-//#if security
-/** One endpoint of the handler; `dependency` is undefined when the app did not wire it (404). */
+/** What a route gets of one request. */
+export interface RouteRequest<P> {
+  readonly request: Request;
+  /** The `:id` path segment, decoded (`""` when the path has none). */
+  readonly id: string;
+  //#if security
+  /** The authenticated principal; null on a public endpoint. */
+  //#else
+  /** Always null: the API has no authentication. */
+  //#endif
+  readonly principal: P | null;
+  /**
+   * Reads the body as JSON: 415 unless the content type is `application/json`, 413 beyond the
+   * handler's `maxBodyBytes`, a ConstraintViolation (400) when it is not JSON.
+   */
+  readonly json: () => Promise<unknown>;
+}
+
+/** One endpoint of the handler. `handle` answers undefined when the app did not wire it (404). */
 export interface Route<D, P> {
   readonly method: "GET" | "POST";
   readonly path: string;
   readonly errors: ErrorStatuses;
+  //#if security
   readonly auth: EndpointAuth;
   readonly rateLimit: RateLimitPolicy | null;
-  handle(
-    request: Request,
-    dependencies: D,
-    id: string,
-    principal: P | null,
-  ): Promise<Response | undefined>;
+  //#endif
+  handle(call: RouteRequest<P>, dependencies: D): Promise<Response | undefined>;
 }
+//#if security
 
 /**
  * Finds the principal of a request: null when it carries no credentials; throws a domain error with
  * code `unauthenticated` (details `{ error: "invalid_token" }`) when they are invalid.
  */
 export type Authenticator<P> = (request: Request) => Promise<P | null>;
+//#endif
 
+//#if security
 export interface ApiHandlerOptions<P = unknown> {
+//#else
+export interface ApiHandlerOptions {
+//#endif
   /** Called with every unexpected error (answered 500 without details). Default: console.error. */
   readonly onError?: (error: unknown, request: Request) => void;
+  /** The largest request body read, in bytes (413 beyond it). Default: 1 MiB. */
+  readonly maxBodyBytes?: number;
+  //#if security
   /**
    * Authenticates requests to endpoints that need a principal (e.g. the generated
    * `createBearerJwtAuthenticator`). Without it those endpoints always answer 401.
@@ -240,23 +264,9 @@ export interface ApiHandlerOptions<P = unknown> {
    */
   readonly tenantOf?: (request: Request) => string | undefined;
   //#endif
-}
-//#else
-/** One endpoint of the handler; `dependency` is undefined when the app did not wire it (404). */
-export interface Route<D> {
-  readonly method: "GET" | "POST";
-  readonly path: string;
-  readonly errors: ErrorStatuses;
-  handle(request: Request, dependencies: D, id: string): Promise<Response | undefined>;
+  //#endif
 }
 
-export interface ApiHandlerOptions {
-  /** Called with every unexpected error (answered 500 without details). Default: console.error. */
-  readonly onError?: (error: unknown, request: Request) => void;
-}
-//#endif
-
-//#if security
 export function useCaseRoute<D, P, I extends z.ZodType, O extends z.ZodType>(
   endpoint: UseCaseEndpoint<I, O>,
   dependency: (dependencies: D) => Executes<z.output<I>, P> | undefined,
@@ -265,22 +275,28 @@ export function useCaseRoute<D, P, I extends z.ZodType, O extends z.ZodType>(
     method: endpoint.method,
     path: endpoint.path,
     errors: endpoint.errors,
+    //#if security
     auth: endpoint.auth,
     rateLimit: endpoint.rateLimit,
-    async handle(request, dependencies, _id, principal) {
+    //#endif
+    async handle(call, dependencies) {
       const useCase = dependency(dependencies);
       if (useCase === undefined) return undefined;
-      const command = parseWith(endpoint.input, await readJson(request), endpoint.name);
-      const result = await useCase.execute(command, principal);
+      const command = parseWith(endpoint.input, await call.json(), endpoint.name);
+      const result = await useCase.execute(command, call.principal);
       return result === undefined ? new Response(null, { status: 204 }) : json(200, result);
     },
   };
 }
 
+//#if security
 /**
  * Loading by identity. `read` is the aggregate's generated read access (roles before loading,
  * allow_if on the loaded aggregate); without it the repository is read directly (public).
  */
+//#else
+/** Loading by identity: the repository's `get`. */
+//#endif
 export function readRoute<
   D,
   P,
@@ -296,9 +312,11 @@ export function readRoute<
     method: endpoint.method,
     path: endpoint.path,
     errors: endpoint.errors,
+    //#if security
     auth: endpoint.auth,
     rateLimit: endpoint.rateLimit,
-    async handle(_request, dependencies, id, principal) {
+    //#endif
+    async handle({ id, principal }, dependencies) {
       const repository = dependency(dependencies);
       if (repository === undefined) return undefined;
       const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
@@ -312,10 +330,42 @@ export function readRoute<
     },
   };
 }
+//#if tenancy
+
+/**
+ * Loading a tenant-scoped aggregate by identity: always through its generated read access, which
+ * loads it from the caller's tenant only (another tenant's is 404, like a missing one).
+ */
+export function tenantReadRoute<D, P, K extends z.ZodType, O extends z.ZodType, R>(
+  endpoint: ReadEndpoint<K, O>,
+  dependency: (dependencies: D) => R | undefined,
+  read: (repository: R, id: z.output<K>, principal: P | null) => Promise<unknown>,
+): Route<D, P> {
+  return {
+    method: endpoint.method,
+    path: endpoint.path,
+    errors: endpoint.errors,
+    auth: endpoint.auth,
+    rateLimit: endpoint.rateLimit,
+    async handle({ id, principal }, dependencies) {
+      const repository = dependency(dependencies);
+      if (repository === undefined) return undefined;
+      const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
+      const key = parseWith(endpoint.id, raw, endpoint.name + " id");
+      const aggregate = await read(repository, key, principal);
+      if (aggregate === null || aggregate === undefined) {
+        throw new AggregateNotFound({ aggregate: endpoint.name, id });
+      }
+      return json(200, aggregate);
+    },
+  };
+}
+//#endif
 
 /**
  * A Web-standard handler (`Request` → `Response`) over `routes`. `dependencies` is an object, or a
  * function of the request (e.g. a unit of work per request).
+ //#if security
  *
  * Per request: rate limits `by: ip` / `global` (before authentication, so they also shield the
  * authenticator), authentication of endpoints that need a principal (401 with
@@ -329,19 +379,31 @@ export function readRoute<
  * tenant (one noisy tenant cannot use up the others' budget).
  */
 export function apiHandler<D, P extends { readonly id: string; readonly tenantId?: string | null }>(
- //#else
- */
-export function apiHandler<D, P extends { readonly id: string }>(
- //#endif
   routes: ReadonlyArray<Route<D, P>>,
   dependencies: D | ((request: Request) => Awaitable<D>),
   options: ApiHandlerOptions<P> = {},
+ //#else
+ */
+export function apiHandler<D, P extends { readonly id: string }>(
+  routes: ReadonlyArray<Route<D, P>>,
+  dependencies: D | ((request: Request) => Awaitable<D>),
+  options: ApiHandlerOptions<P> = {},
+ //#endif
+ //#else
+ */
+export function apiHandler<D>(
+  routes: ReadonlyArray<Route<D, null>>,
+  dependencies: D | ((request: Request) => Awaitable<D>),
+  options: ApiHandlerOptions = {},
+ //#endif
 ): (request: Request) => Promise<Response> {
   const onError =
     options.onError ??
     ((error: unknown) => {
       console.error(error);
     });
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  //#if security
   const limiter = options.rateLimiter ?? new RateLimiter();
   /** Takes a token; returns the 429 response when there is none. Adds the RateLimit headers. */
   const take = async (
@@ -359,6 +421,7 @@ export function apiHandler<D, P extends { readonly id: string }>(
     };
     return json(429, body, headers);
   };
+  //#endif
   return async (request) => {
     const segments = new URL(request.url).pathname.split("/");
     const allowed: string[] = [];
@@ -371,6 +434,7 @@ export function apiHandler<D, P extends { readonly id: string }>(
       }
       const headers: Record<string, string> = {};
       try {
+        //#if security
         const limit = route.rateLimit;
         //#if tenancy
         const early =
@@ -416,14 +480,22 @@ export function apiHandler<D, P extends { readonly id: string }>(
           }
           //#endif
         }
+        //#else
+        const principal = null;
+        //#endif
         const resolved = isResolver(dependencies) ? await dependencies(request) : dependencies;
-        const response =
-          (await route.handle(request, resolved, id, principal)) ?? notFound(request);
+        const call = { request, id, principal, json: () => readJson(request, maxBodyBytes) };
+        const response = (await route.handle(call, resolved)) ?? notFound(request);
         for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
         return response;
       } catch (error) {
+        //#if security
         if (isDomainError(error) && error.code === HTTP_ERROR_CODES.unauthenticated) {
           return unauthenticated(error, headers);
+        }
+        //#endif
+        if (error instanceof RequestRejected) {
+          return json(error.status, { code: error.code, message: error.message }, headers);
         }
         if (isDomainError(error)) {
           const status = route.errors[error.code] ?? 422;
@@ -445,6 +517,7 @@ export function apiHandler<D, P extends { readonly id: string }>(
     return notFound(request);
   };
 }
+//#if security
 
 /**
  * 401 with the RFC 6750 challenge: `WWW-Authenticate: Bearer` without credentials, plus
@@ -477,35 +550,6 @@ const MISSING_TENANT = {
   message: "The token names no active tenant",
   details: { error: "missing_tenant" },
 } as const;
-
-/**
- * Loading a tenant-scoped aggregate by identity: always through its generated read access, which
- * loads it from the caller's tenant only (another tenant's is 404, like a missing one).
- */
-export function tenantReadRoute<D, P, K extends z.ZodType, O extends z.ZodType, R>(
-  endpoint: ReadEndpoint<K, O>,
-  dependency: (dependencies: D) => R | undefined,
-  read: (repository: R, id: z.output<K>, principal: P | null) => Promise<unknown>,
-): Route<D, P> {
-  return {
-    method: endpoint.method,
-    path: endpoint.path,
-    errors: endpoint.errors,
-    auth: endpoint.auth,
-    rateLimit: endpoint.rateLimit,
-    async handle(_request, dependencies, id, principal) {
-      const repository = dependency(dependencies);
-      if (repository === undefined) return undefined;
-      const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
-      const key = parseWith(endpoint.id, raw, endpoint.name + " id");
-      const aggregate = await read(repository, key, principal);
-      if (aggregate === null || aggregate === undefined) {
-        throw new AggregateNotFound({ aggregate: endpoint.name, id });
-      }
-      return json(200, aggregate);
-    },
-  };
-}
 //#else
 function unauthenticated(
   error: DomainError | undefined,
@@ -521,94 +565,6 @@ function unauthenticated(
   return json(401, body, { ...headers, "www-authenticate": challenge });
 }
 //#endif
-//#else
-export function useCaseRoute<D, I extends z.ZodType, O extends z.ZodType>(
-  endpoint: UseCaseEndpoint<I, O>,
-  dependency: (dependencies: D) => Executes<z.output<I>> | undefined,
-): Route<D> {
-  return {
-    method: endpoint.method,
-    path: endpoint.path,
-    errors: endpoint.errors,
-    async handle(request, dependencies) {
-      const useCase = dependency(dependencies);
-      if (useCase === undefined) return undefined;
-      const command = parseWith(endpoint.input, await readJson(request), endpoint.name);
-      const result = await useCase.execute(command);
-      return result === undefined ? new Response(null, { status: 204 }) : json(200, result);
-    },
-  };
-}
-
-export function readRoute<D, K extends z.ZodType, O extends z.ZodType>(
-  endpoint: ReadEndpoint<K, O>,
-  dependency: (dependencies: D) => Loads<z.output<K>> | undefined,
-): Route<D> {
-  return {
-    method: endpoint.method,
-    path: endpoint.path,
-    errors: endpoint.errors,
-    async handle(_request, dependencies, id) {
-      const repository = dependency(dependencies);
-      if (repository === undefined) return undefined;
-      const raw = endpoint.idType === "number" && /^-?\d+$/.test(id) ? Number(id) : id;
-      const aggregate = await repository.get(parseWith(endpoint.id, raw, endpoint.name + " id"));
-      if (aggregate === null || aggregate === undefined) {
-        throw new AggregateNotFound({ aggregate: endpoint.name, id });
-      }
-      return json(200, aggregate);
-    },
-  };
-}
-
-/**
- * A Web-standard handler (`Request` → `Response`) over `routes`. `dependencies` is an object, or a
- * function of the request (e.g. a unit of work per request).
- */
-export function apiHandler<D>(
-  routes: ReadonlyArray<Route<D>>,
-  dependencies: D | ((request: Request) => Awaitable<D>),
-  options: ApiHandlerOptions = {},
-): (request: Request) => Promise<Response> {
-  const onError =
-    options.onError ??
-    ((error: unknown) => {
-      console.error(error);
-    });
-  return async (request) => {
-    const segments = new URL(request.url).pathname.split("/");
-    const allowed: string[] = [];
-    for (const route of routes) {
-      const id = matchPath(route.path.split("/"), segments);
-      if (id === undefined) continue;
-      if (route.method !== request.method) {
-        allowed.push(route.method);
-        continue;
-      }
-      try {
-        const resolved = isResolver(dependencies) ? await dependencies(request) : dependencies;
-        const response = await route.handle(request, resolved, id);
-        return response ?? notFound(request);
-      } catch (error) {
-        if (isDomainError(error)) {
-          const status = route.errors[error.code] ?? 422;
-          return json(status, { code: error.code, message: error.message, details: error.details });
-        }
-        onError(error, request);
-        const body = { code: HTTP_ERROR_CODES.internalError, message: "Internal server error" };
-        return json(500, body);
-      }
-    }
-    if (allowed.length) {
-      const body = {
-        code: HTTP_ERROR_CODES.methodNotAllowed,
-        message: "Method " + request.method + " is not allowed here",
-      };
-      return json(405, body, { allow: allowed.join(", ") });
-    }
-    return notFound(request);
-  };
-}
 //#endif
 
 /** `instanceof DomainError`, typed with the default details (instanceof alone gives `any`). */
@@ -650,9 +606,73 @@ function notFound(request: Request): Response {
   return json(404, { code: HTTP_ERROR_CODES.routeNotFound, message: "No endpoint at " + path });
 }
 
-/** The request body as JSON; anything else is a ConstraintViolation (400). */
-async function readJson(request: Request): Promise<unknown> {
-  const text = await request.text();
+/** The default `maxBodyBytes` of the handlers: 1 MiB. */
+export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+
+/** A request refused before a route sees it: 413 (body too large) or 415 (not JSON). */
+export class RequestRejected extends Error {
+  readonly status: 413 | 415;
+  readonly code: string;
+
+  constructor(status: 413 | 415, code: string, message: string) {
+    super(message);
+    this.name = "RequestRejected";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * The request body, refusing more than `maxBytes` (RequestRejected 413): a larger Content-Length
+ * is refused before reading, and the stream is cancelled as soon as it goes past the limit.
+ */
+export async function readBody(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const tooLarge = () =>
+    new RequestRejected(
+      413,
+      HTTP_ERROR_CODES.contentTooLarge,
+      "The request body is larger than " + String(maxBytes) + " bytes",
+    );
+  if (Number(request.headers.get("content-length") ?? 0) > maxBytes) throw tooLarge();
+  if (request.body === null) return new Uint8Array(0);
+  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+/** The media type of a request's Content-Type, lower case and without parameters. */
+export function mediaType(request: Request): string {
+  return (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
+/**
+ * The request body as JSON. Only `application/json` is read (415 otherwise: a cross-site form or a
+ * `no-cors` fetch cannot send it without a CORS preflight); a body that is not JSON is a
+ * ConstraintViolation (400).
+ */
+async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+  if (mediaType(request) !== "application/json") {
+    const message = "The request body must be application/json";
+    throw new RequestRejected(415, HTTP_ERROR_CODES.unsupportedMediaType, message);
+  }
+  const text = new TextDecoder().decode(await readBody(request, maxBytes));
   try {
     return JSON.parse(text) as unknown;
   } catch {
@@ -749,7 +769,11 @@ export function readCaller<K extends z.ZodType, O extends z.ZodType>(
   };
 }
 
+//#if queries
+export async function send<O extends z.ZodType>(
+//#else
 async function send<O extends z.ZodType>(
+//#endif
   transport: Transport,
   method: "GET" | "POST",
   path: string,

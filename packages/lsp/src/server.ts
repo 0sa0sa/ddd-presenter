@@ -1,30 +1,38 @@
 /**
  * Language Server for DDD Presenter models: a YAML model (*.ddd.yaml), or a multi-file model (ddd.yaml with
- * .proto / .domain / .flow / .scenarios.yaml sources, docs/10 §12), validated as one project.
+ * .proto / .domain / .flow / .scenarios.yaml sources, docs/reference/dsl.md §12), validated as one project.
  * Same parser, validator and language service as the CLI and the Web editor.
  */
 import {
+  collectModelSources,
   complete,
   definition,
+  definitionAt,
+  describeSymbol,
   hover,
+  indexModel,
+  indexSource,
   isModelSource,
   MANIFEST_FILE,
-  prepareRename,
-  prepareSplitRename,
-  rename,
-  splitRename,
+  prepareRenameAt,
+  references,
+  renameSymbol,
   sourceKind,
   splitKeywords,
-  splitSymbols,
+  symbolAt,
   validateModelFiles,
   validateModelText,
   wordAt,
+  YAML_FILE,
   type CompletionKind,
   type Diagnostic as ModelDiagnostic,
-  type SplitSymbol,
-  type SplitSymbolKind,
+  type Indexed,
+  type ModelSource,
+  type SourceRange,
+  type SymbolDecl,
+  type SymbolKind,
 } from "@ddd/core";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -73,6 +81,7 @@ connection.onInitialize(
       completionProvider: { triggerCharacters: [".", ":", " ", "[", "{", ",", "-"] },
       hoverProvider: true,
       definitionProvider: true,
+      referencesProvider: true,
       renameProvider: { prepareProvider: true },
     },
     serverInfo: { name: "ddd-presenter-lsp", version: "0.1.0" },
@@ -102,8 +111,6 @@ function publish(doc: TextDocument): void {
 // Multi-file models: every source of the project (the directory holding ddd.yaml) is validated together.
 // ---------------------------------------------------------------------------
 
-const SKIP_DIRS = new Set(["node_modules", "__pycache__", "dist", "build", "venv", "generated"]);
-
 const pathOf = (uri: string): string | undefined => (uri.startsWith("file:") ? fileURLToPath(uri) : undefined);
 
 /** The multi-file project a document belongs to: the nearest directory above it with ddd.yaml. */
@@ -123,54 +130,74 @@ function projectRoot(uri: string): string | undefined {
 interface Project {
   /** Relative path → text (open documents win over the disk). */
   files: Record<string, string>;
-  symbols: SplitSymbol[];
+  /** The declarations completion offers, from the symbol index (hover, definition and rename read it too). */
+  symbols: Completable[];
   published: Set<string>;
+}
+
+/** A declaration, with the file it is written in and what hovering it shows. */
+interface Completable {
+  decl: SymbolDecl;
+  file?: string;
+  documentation?: string;
 }
 const projects = new Map<string, Project>();
 
-function readSources(root: string): Record<string, string> {
-  const files: Record<string, string> = {};
-  const walk = (dir: string, depth: number) => {
-    if (depth > 8) return;
-    let entries;
+const disk = {
+  list(dir: string) {
+    let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
-      return;
+      return undefined;
     }
-    for (const e of entries) {
-      if (e.name.startsWith(".") || SKIP_DIRS.has(e.name)) continue;
-      const abs = join(dir, e.name);
-      if (e.isDirectory()) walk(abs, depth + 1);
-      else if (e.isFile() && sourceKind(e.name)) {
-        const rel = relative(root, abs).split(sep).join("/");
-        if (sourceKind(rel) === "manifest" && rel !== MANIFEST_FILE) continue;
-        try {
-          const text = readFileSync(abs, "utf8");
-          if (isModelSource(rel, text)) files[rel] = text;
-        } catch {
-          // unreadable: leave it out
-        }
-      }
+    return entries.filter((e) => e.isDirectory() || e.isFile()).map((e) => ({ name: e.name, directory: e.isDirectory() }));
+  },
+  read(path: string) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return undefined;
     }
-  };
-  walk(root, 0);
+  },
+};
+
+/** The project's sources: the disk, with the open documents of this project over it. */
+function readSources(root: string): Record<string, string> {
+  const { files } = collectModelSources(root, disk);
   for (const doc of documents.all()) {
     const p = pathOf(doc.uri);
-    if (!p) continue;
+    if (!p || projectRoot(doc.uri) !== root) continue;
     const rel = relative(root, p).split(sep).join("/");
-    if (rel.startsWith("..") || !sourceKind(rel) || (sourceKind(rel) === "manifest" && rel !== MANIFEST_FILE)) continue;
     if (isModelSource(rel, doc.getText())) files[rel] = doc.getText();
     else delete files[rel];
   }
   return files;
 }
 
+/**
+ * The declarations to offer. The parser keeps what it read around a syntax error; a declaration it lost (the one
+ * being typed) keeps its previous entry, so completion, hover and definition still know its name.
+ */
+function currentSymbols(result: ReturnType<typeof validateModelFiles>, prev: Completable[]): Completable[] {
+  if (!result.model || !result.parsed.data) return prev;
+  const broken = new Set(result.diagnostics.filter((d) => d.code === "syntax" || d.code === "yaml-syntax").map((d) => d.file));
+  const ix = { model: result.model, analysis: result.analysis };
+  const fresh = [...indexModel(result.model, result.parsed.data).decls.values()].map((decl) => ({
+    decl,
+    file: result.parsed.locate(decl.path)?.file,
+    documentation: describeSymbol(ix, decl),
+  }));
+  if (!broken.size) return fresh;
+  const known = new Set(fresh.map((s) => s.decl.id));
+  return [...fresh, ...prev.filter((s) => broken.has(s.file) && !known.has(s.decl.id))];
+}
+
 function publishProject(root: string): void {
   const files = readSources(root);
   const result = validateModelFiles(files);
   const prev = projects.get(root);
-  const symbols = result.model ? splitSymbols(result.model, result.parsed.locate) : prev?.symbols ?? [];
+  const symbols = currentSymbols(result, prev?.symbols ?? []);
   const byFile = new Map<string, ModelDiagnostic[]>();
   for (const d of result.diagnostics) {
     const f = d.file ?? MANIFEST_FILE;
@@ -210,7 +237,7 @@ documents.onDidClose((e) => {
   else void connection.sendDiagnostics({ uri: e.document.uri, diagnostics: [] });
 });
 
-const SYMBOL_KIND: Record<SplitSymbolKind, CompletionItemKind> = {
+const SYMBOL_KIND: Record<SymbolKind, CompletionItemKind> = {
   context: CompletionItemKind.Module,
   error: CompletionItemKind.Class,
   enum: CompletionItemKind.Enum,
@@ -225,6 +252,7 @@ const SYMBOL_KIND: Record<SplitSymbolKind, CompletionItemKind> = {
   event: CompletionItemKind.Event,
   extension: CompletionItemKind.Function,
   useCase: CompletionItemKind.Function,
+  command: CompletionItemKind.Struct,
   query: CompletionItemKind.Function,
   policy: CompletionItemKind.Function,
 };
@@ -247,11 +275,12 @@ connection.onCompletion((params) => {
     const seen = new Set<string>();
     const items = [
       ...splitKeywords(split.kind!).map((k) => ({ label: k, kind: CompletionItemKind.Keyword, sortText: `2${k}` })),
-      ...(split.project?.symbols ?? []).flatMap((s) => {
-        const id = `${s.kind}:${s.name}`;
+      ...(split.project?.symbols ?? []).flatMap(({ decl, documentation }) => {
+        const id = `${decl.kind}:${decl.name}`;
         if (seen.has(id)) return [];
         seen.add(id);
-        return [{ label: s.name, kind: SYMBOL_KIND[s.kind], detail: s.detail, documentation: s.description, sortText: `1${s.name}` }];
+        const detail = `${decl.kind} ${decl.owner ? `${decl.owner}.` : ""}${decl.name}`;
+        return [{ label: decl.name, kind: SYMBOL_KIND[decl.kind], detail, ...(documentation ? { documentation: { kind: MarkupKind.Markdown, value: documentation } } : {}), sortText: `1${decl.name}` }];
       }),
     ];
     return { isIncomplete: false, items: items.map((i) => ({ ...i, textEdit: { range, newText: i.label }, filterText: i.label })) };
@@ -275,89 +304,102 @@ connection.onCompletion((params) => {
   };
 });
 
-/** Declarations named like the word under the cursor (the current context's first). */
-function symbolsAt(doc: TextDocument, position: { line: number; character: number }, project: Project | undefined) {
-  const w = wordAt(doc.getText(), doc.offsetAt(position));
-  if (!w || !project) return undefined;
-  const found = project.symbols.filter((s) => s.name === w.word);
-  return found.length ? { w, found } : undefined;
+/**
+ * The model a document belongs to, for the symbol service: its multi-file project, or the YAML model itself. `file`
+ * is the document's name in `src`; `uriOf` turns a file of the model back into a URI.
+ */
+function modelOf(doc: TextDocument): { src: ModelSource; file: string; uriOf: (file: string) => string; textOf: (file: string) => string } | undefined {
+  const root = projectRoot(doc.uri);
+  if (root) {
+    const files = readSources(root);
+    return { src: { format: "split", files }, file: relative(root, pathOf(doc.uri)!).split(sep).join("/"), uriOf: (f) => pathToFileURL(join(root, f)).toString(), textOf: (f) => files[f] ?? "" };
+  }
+  if (!isYamlModel(doc)) return undefined;
+  const text = doc.getText();
+  return { src: { format: "yaml", text }, file: YAML_FILE, uriOf: () => doc.uri, textOf: () => text };
 }
+
+/** The last index, reused while the sources stay the same (hover and definition ask often). */
+let lastIndex: { key: string; ix: Indexed } | undefined;
+function indexOf(src: ModelSource): Indexed {
+  const key = JSON.stringify(src);
+  if (lastIndex?.key !== key) lastIndex = { key, ix: indexSource(src) };
+  return lastIndex.ix;
+}
+
+const rangeIn = (text: string, r: { from: number; to: number }) => {
+  const d = TextDocument.create("", "", 0, text);
+  return { start: d.positionAt(r.from), end: d.positionAt(r.to) };
+};
+const locationOf = (m: NonNullable<ReturnType<typeof modelOf>>, r: SourceRange) => ({ uri: m.uriOf(r.file), range: rangeIn(m.textOf(r.file), r) });
 
 connection.onHover((params) => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return null;
-  const split = splitDoc(doc.uri);
-  if (split) {
-    const at = symbolsAt(doc, params.position, split.project);
-    if (!at) return null;
-    const value = at.found.map((s) => `\`${s.detail}\`${s.description ? `\n\n${s.description}` : ""}`).join("\n\n---\n\n");
-    return { contents: { kind: MarkupKind.Markdown, value }, range: { start: doc.positionAt(at.w.from), end: doc.positionAt(at.w.to) } };
+  const m = modelOf(doc);
+  if (!m) return null;
+  const offset = doc.offsetAt(params.position);
+  if (m.src.format === "yaml") {
+    // The YAML hover also explains keys, parameters and variables, which are not declarations.
+    const h = hover(doc.getText(), offset);
+    return h ? { contents: { kind: MarkupKind.Markdown, value: h.markdown }, range: { start: doc.positionAt(h.from), end: doc.positionAt(h.to) } } : null;
   }
-  if (!isYamlModel(doc)) return null;
-  const h = hover(doc.getText(), doc.offsetAt(params.position));
-  if (!h) return null;
-  return { contents: { kind: MarkupKind.Markdown, value: h.markdown }, range: { start: doc.positionAt(h.from), end: doc.positionAt(h.to) } };
+  const ix = indexOf(m.src);
+  const at = symbolAt(ix, m.file, offset);
+  const value = at && describeSymbol(ix, at.decl);
+  return at && value ? { contents: { kind: MarkupKind.Markdown, value }, range: { start: doc.positionAt(at.range.from), end: doc.positionAt(at.range.to) } } : null;
 });
 
 connection.onDefinition((params) => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return null;
-  const split = splitDoc(doc.uri);
-  if (split) {
-    const at = symbolsAt(doc, params.position, split.project);
-    if (!at) return null;
-    return at.found.flatMap((s) => {
-      if (!s.loc) return [];
-      const start = { line: s.loc.line - 1, character: s.loc.column - 1 };
-      return [{ uri: pathToFileURL(join(split.root, s.loc.file)).toString(), range: { start, end: { line: start.line, character: start.character + s.name.length } } }];
-    });
-  }
-  if (!isYamlModel(doc)) return null;
-  const d = definition(doc.getText(), doc.offsetAt(params.position));
-  if (!d) return null;
-  return { uri: doc.uri, range: { start: doc.positionAt(d.from), end: doc.positionAt(d.to) } };
+  const m = modelOf(doc);
+  if (!m) return null;
+  const offset = doc.offsetAt(params.position);
+  const d = definitionAt(indexOf(m.src), m.file, offset);
+  if (d) return locationOf(m, d);
+  if (m.src.format !== "yaml") return null;
+  const y = definition(doc.getText(), offset);
+  return y ? { uri: doc.uri, range: { start: doc.positionAt(y.from), end: doc.positionAt(y.to) } } : null;
+});
+
+connection.onReferences((params) => {
+  const doc = documents.get(params.textDocument.uri);
+  if (!doc) return null;
+  const m = modelOf(doc);
+  if (!m) return null;
+  const ix = indexOf(m.src);
+  const at = symbolAt(ix, m.file, doc.offsetAt(params.position));
+  if (!at) return [];
+  return references(ix, at.decl.id)
+    .filter((r) => params.context.includeDeclaration || !r.decl)
+    .map((r) => locationOf(m, r));
 });
 
 connection.onPrepareRename((params) => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return null;
-  const root = projectRoot(doc.uri);
-  if (root) {
-    const files = readSources(root);
-    const rel = relative(root, pathOf(doc.uri)!).split(sep).join("/");
-    const r = prepareSplitRename(files, rel, doc.offsetAt(params.position));
-    if (!r.ok) throw new Error(r.error);
-    return { range: { start: doc.positionAt(r.from), end: doc.positionAt(r.to) }, placeholder: r.name };
-  }
-  if (!isYamlModel(doc)) return null;
-  const r = prepareRename(doc.getText(), doc.offsetAt(params.position));
+  const m = modelOf(doc);
+  if (!m) return null;
+  const r = prepareRenameAt(indexSource(m.src), m.file, doc.offsetAt(params.position));
   if (!r.ok) throw new Error(r.error);
-  return { range: { start: doc.positionAt(r.from), end: doc.positionAt(r.to) }, placeholder: r.name };
+  return { range: { start: doc.positionAt(r.range.from), end: doc.positionAt(r.range.to) }, placeholder: r.name };
 });
 
 connection.onRenameRequest((params) => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return null;
-  const root = projectRoot(doc.uri);
-  if (root) {
-    // Every file of the project that mentions the name is rewritten (open or not).
-    const files = readSources(root);
-    const rel = relative(root, pathOf(doc.uri)!).split(sep).join("/");
-    const r = splitRename(files, rel, doc.offsetAt(params.position), params.newName);
-    if (!r.ok) throw new Error(r.error);
-    const changes: Record<string, { range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string }[]> = {};
-    for (const p of r.changed) {
-      const old = files[p]!;
-      const lines = old.split("\n");
-      changes[pathToFileURL(join(root, p)).toString()] = [{ range: { start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: lines[lines.length - 1]!.length } }, newText: r.files[p]! }];
-    }
-    return { changes };
-  }
-  if (!isYamlModel(doc)) return null;
-  const text = doc.getText();
-  const r = rename(text, doc.offsetAt(params.position), params.newName);
+  const m = modelOf(doc);
+  if (!m) return null;
+  // Every file of the model that names the symbol is edited, open or not.
+  const ix = indexSource(m.src);
+  const prep = prepareRenameAt(ix, m.file, doc.offsetAt(params.position));
+  if (!prep.ok) throw new Error(prep.error);
+  const r = renameSymbol(m.src, prep.id, params.newName, ix);
   if (!r.ok) throw new Error(r.error);
-  return { changes: { [doc.uri]: [{ range: { start: doc.positionAt(0), end: doc.positionAt(text.length) }, newText: r.text }] } };
+  const changes: Record<string, { range: ReturnType<typeof rangeIn>; newText: string }[]> = {};
+  for (const e of r.edits) (changes[m.uriOf(e.file)] ??= []).push({ range: rangeIn(m.textOf(e.file), e), newText: e.text });
+  return { changes };
 });
 
 documents.listen(connection);

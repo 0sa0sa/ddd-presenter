@@ -5,7 +5,7 @@ generation:
   package: cleaning_platform
   src_dir: src
   tests_dir: tests
-  # Aggregate のプロパティテスト（docs/11 §13）: ランダムな操作の列が、宣言したエラー以外を出さないこと
+  # Aggregate のプロパティテスト（docs/reference/discovery-and-editing.md §13）: ランダムな操作の列が、宣言したエラー以外を出さないこと
   property_tests: true
   # Connect（docs/09 §25）: generated/connect.py の WSGI アプリで Use case とクエリを protobuf の契約どおりに出す
   python: { connect: true, base_path: /api }
@@ -454,7 +454,7 @@ contexts:
               returns: pending
 
     # 読み取り（一覧・検索・ページング）。宣言すると PostgreSQL のスキーマ（sql/cleaning_staff.sql）・
-    # リポジトリ・リーダーも生成する（docs/10 §10）
+    # リポジトリ・リーダーも生成する（docs/reference/dsl.md §10）
     queries:
       - name: search_invitations
         description: 招待をメールアドレスで探す（似ている順）。状態と作成日時で絞り込める

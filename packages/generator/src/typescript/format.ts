@@ -170,14 +170,6 @@ function willBreak(doc: Doc): boolean {
   return found;
 }
 
-function canBreak(doc: Doc): boolean {
-  let found = false;
-  walk(doc, (d) => {
-    if (typeof d === "object" && !Array.isArray(d) && d.t === "line") found = true;
-  });
-  return found;
-}
-
 /** Prettier's propagateBreaks: a hard break breaks every enclosing group (conditional groups stop it). */
 function propagateBreaks(doc: Doc): void {
   const stack: Group[] = [];

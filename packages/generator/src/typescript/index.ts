@@ -1,6 +1,5 @@
-import { architectureMarkdown, deriveArchitecture, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
-import { modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "../output.ts";
-import { GENERATOR_NAME, GENERATOR_VERSION } from "../python/support.ts";
+import { typescriptSettings, architectureMarkdown, deriveArchitecture, generationFeatures, protoFiles, type Analysis, type ModelIR } from "@ddd/core";
+import { GENERATOR_NAME, GENERATOR_VERSION, modelHash, sha256, type GeneratedFile, type GenerationOutput, type Manifest } from "../output.ts";
 import { apiContexts, apiQueriesFile, clientFile, contextContractFile, contractFile, queriesFile, serverFile } from "./api.ts";
 import { apiTestFile } from "./api-tests.ts";
 import { extensionSignature, portsFile, useCasesFile } from "./application.ts";
@@ -19,19 +18,19 @@ import API_RATE_LIMIT_TS from "./templates/api-rate-limit.ts.txt" with { type: "
 import API_RUNTIME_TS from "./templates/api-runtime.ts.txt" with { type: "text" };
 import API_CONNECT_RUNTIME_TS from "./templates/api-connect-runtime.ts.txt" with { type: "text" };
 import { connectFiles, connectTestFile } from "./connect.ts";
-import { connectPlan } from "../connect-plan.ts";
+import { servicePlan } from "../service-plan.ts";
+import { contextQueryPlans, hasQueries } from "../shared.ts";
 import PERSISTENCE_TS from "./templates/persistence.ts.txt" with { type: "text" };
 import RUNTIME_TS from "./templates/runtime.ts.txt" with { type: "text" };
-import { applicationQueriesFile, contextPlans, hasQueries, persistenceTestFile, postgresFile, queryTestFile, rowsFile } from "./queries.ts";
+import { applicationQueriesFile, persistenceTestFile, postgresFile, queryTestFile, rowsFile } from "./queries.ts";
 import { contextSqlFile } from "../sql.ts";
 import TESTING_TS from "./templates/testing.ts.txt" with { type: "text" };
 import { aggregateTestFile, invariantTestFile, testingFile, useCaseTestFile } from "./tests.ts";
 import { propertyTestFile } from "./properties.ts";
 import { tsType } from "./types.ts";
-import { readAccessFile, securityFile, usesJwt } from "./security.ts";
+import { readAccessFile, securityFile } from "./security.ts";
 import { rbacTestFile, securityTestFile } from "./security-tests.ts";
 
-export { usesJwt };
 
 /** Versions written into the scaffolded package.json (customer-owned afterwards). */
 export const TS_DEPENDENCIES = {
@@ -67,18 +66,26 @@ export const TS_SECURITY_DEPENDENCIES = {
 
 /**
  * Keeps the `//#if <flag>` … `//#else` … `//#endif` sections of a template that apply (marker lines are dropped), so
- * one template serves models with and without the flag and the output without it stays byte for byte the same.
+ * one template serves models with and without the flag. Every flag a template names must be in `flags`, and the
+ * markers must nest: a typo would otherwise silently drop a section.
  */
 export function templateSections(source: string, flags: Record<string, boolean>): string {
   const out: string[] = [];
   const stack: boolean[] = [];
-  for (const line of source.split("\n")) {
+  for (const [i, line] of source.split("\n").entries()) {
     const m = /^\s*\/\/#(if|else|endif)\b\s*(\w*)/.exec(line);
-    if (m?.[1] === "if") stack.push(!!flags[m[2]!]);
-    else if (m?.[1] === "else") stack.push(!stack.pop());
-    else if (m?.[1] === "endif") stack.pop();
-    else if (stack.every(Boolean)) out.push(line);
+    if (!m) {
+      if (stack.every(Boolean)) out.push(line);
+      continue;
+    }
+    if (m[1] === "if") {
+      if (!(m[2]! in flags)) throw new Error(`template line ${i + 1}: unknown flag "${m[2]}"`);
+      stack.push(flags[m[2]!]!);
+    } else if (!stack.length) throw new Error(`template line ${i + 1}: //#${m[1]} without //#if`);
+    else if (m[1] === "else") stack.push(!stack.pop());
+    else stack.pop();
   }
+  if (stack.length) throw new Error("template: //#if without //#endif");
   return out.join("\n");
 }
 
@@ -97,7 +104,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
   const template = (doc: string, source: string) => `${header(model)}\n\n${docLines(doc, "").join("\n")}\n\n${source.trimEnd()}\n`;
 
   gen(P.file(P.runtime), template("Base classes, value schemas and helpers shared by the generated domain code (zod + decimal.js only).", RUNTIME_TS));
-  // Architecture (C4-style levels as Mermaid) of what this run generates (docs/05 §10).
+  // Architecture (C4-style levels as Mermaid) of what this run generates (docs/product/05-generation-and-architecture.md §10).
   gen(`${P.generated}/ARCHITECTURE.md`, architectureMarkdown(deriveArchitecture(model, analysis, { target: "typescript" })));
   gen(P.file(P.adapters), template("Reference adapters for the clock and id ports (usable in every context).", ADAPTERS_TS));
   const tenancy = { tenancy: !!model.security?.tenancy, platform: !!model.security?.platformRoles.length };
@@ -158,7 +165,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     }
     // Read side and PostgreSQL persistence: only for contexts that declare queries (docs/09 §19).
     if (hasQueries(L)) {
-      for (const f of [applicationQueriesFile(L), rowsFile(L), postgresFile(L), persistenceTestFile(L), ...contextPlans(L).map((p) => queryTestFile(L, p))]) gen(f.path, f.content);
+      for (const f of [applicationQueriesFile(L), rowsFile(L), postgresFile(L), persistenceTestFile(L), ...contextQueryPlans(L).map((p) => queryTestFile(L, p))]) gen(f.path, f.content);
       const sql = contextSqlFile(model, ca);
       if (sql) gen(sql.path, sql.content);
     }
@@ -168,15 +175,14 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
   if (layouts.some(hasQueries)) {
     gen(P.file(P.persistenceRuntime), template("Read side and PostgreSQL runtime: SQL client port, cursor codec (HMAC-SHA256), keyset paging, pg_trgm similarity, optimistic locking (no model-specific code).", templateSections(PERSISTENCE_TS, { security: !!model.security, tenancy: !!model.security?.tenancy, rls: !!model.security?.tenancy?.rls })));
   }
-  const api = model.generation.typescript.api;
+  const { httpApi: api, jwt } = generationFeatures(model, "typescript");
   if (api) {
     // Not re-exported from generated/index.ts or a context's index.ts: a backend importing the domain never loads
     // TanStack Query. Shared modules live in generated/api/, each context's contract and queries in generated/<context>/api/.
     const secured = !!model.security;
     const queries = layouts.some(hasQueries);
-    // With queries, query-runtime.ts reuses the client's `send` (exported only then: the file stays byte-identical otherwise).
-    const runtimeSource = templateSections(API_RUNTIME_TS, { security: secured, tenancy: !!model.security?.tenancy });
-    const runtime = queries ? runtimeSource.replace("\nasync function send<", "\nexport async function send<") : runtimeSource;
+    // With queries, query-runtime.ts reuses the client's `send` (exported only then).
+    const runtime = templateSections(API_RUNTIME_TS, { security: secured, tenancy: !!model.security?.tenancy, queries });
     gen(
       P.file(P.apiModule("runtime")),
       template(
@@ -187,7 +193,7 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     if (secured) {
       gen(P.file(P.apiModule("rate-limit")), template("Rate limiting of the HTTP API: a token bucket per endpoint and caller, a pluggable store, the IETF RateLimit header fields (no dependencies).", templateSections(API_RATE_LIMIT_TS, { tenancy: !!model.security?.tenancy })));
     }
-    if (usesJwt(model)) {
+    if (jwt) {
       gen(P.file(P.apiModule("authentication")), template("Bearer JWT authentication of the HTTP API (RFC 6750, RFC 7519, RFC 8725) with jose.", API_AUTHENTICATION_TS));
     }
     if (queries) {
@@ -206,9 +212,9 @@ export function generateTypeScript(analysis: Analysis, modelText: string): Gener
     if (api.connect) {
       // The Connect protocol over the HTTP API, and the protobuf contract it serves (docs/09 §25).
       gen(P.file(P.apiModule("connect-runtime")), template("The Connect protocol (unary; JSON and binary codecs) over the HTTP API: protobuf JSON and wire format ↔ the API's JSON, the server handler, the client's fetch, Connect errors (no dependencies).", API_CONNECT_RUNTIME_TS));
-      const cplan = connectPlan(analysis);
-      for (const cf of connectFiles(P, served, api, cplan)) gen(cf.path, cf.content);
-      const ct = connectTestFile(served, api, cplan);
+      const services = servicePlan(analysis);
+      for (const cf of connectFiles(P, served, api, services)) gen(cf.path, cf.content);
+      const ct = connectTestFile(served, api, services);
       if (ct) gen(ct.path, ct.content);
       const head = header(model);
       for (const [path, content] of Object.entries(protoFiles(model, analysis))) {
@@ -287,8 +293,9 @@ function extensionsScaffold(L: TsLayout): { path: string; content: string } {
 }
 
 function packageJson(model: ModelIR): string {
-  const bun = model.generation.typescript.testRunner === "bun";
-  const api = !!model.generation.typescript.api;
+  const bun = typescriptSettings(model.generation).testRunner === "bun";
+  const { httpApi, jwt } = generationFeatures(model, "typescript");
+  const api = !!httpApi;
   const name = model.project.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "") || "domain";
   const pkg = {
     name,
@@ -300,7 +307,7 @@ function packageJson(model: ModelIR): string {
     dependencies: {
       ...(api ? { "@tanstack/react-query": TS_API_DEPENDENCIES["@tanstack/react-query"] } : {}),
       "decimal.js": TS_DEPENDENCIES["decimal.js"],
-      ...(usesJwt(model) ? { jose: TS_SECURITY_DEPENDENCIES.jose } : {}),
+      ...(jwt ? { jose: TS_SECURITY_DEPENDENCIES.jose } : {}),
       ...(api ? { react: TS_API_DEPENDENCIES.react } : {}),
       zod: TS_DEPENDENCIES.zod,
     },
@@ -336,7 +343,7 @@ function tsconfigJson(model: ModelIR): string {
       erasableSyntaxOnly: true,
       skipLibCheck: true,
       noEmit: true,
-      types: [model.generation.typescript.testRunner === "bun" ? "bun" : "node"],
+      types: [typescriptSettings(model.generation).testRunner === "bun" ? "bun" : "node"],
     },
     include: [...new Set(dirs)],
   };

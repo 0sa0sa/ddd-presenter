@@ -6,7 +6,7 @@
  * typed errors and retry policy.
  */
 
-import { exportSPKI, generateKeyPair, type JWTPayload, SignJWT } from "jose";
+import { errors, exportSPKI, generateKeyPair, type JWTPayload, SignJWT } from "jose";
 import { describe, expect, test } from "vitest";
 
 import { createBearerJwtAuthenticator } from "../../src/cleaning_platform/generated/api/authentication.js";
@@ -119,6 +119,21 @@ describe("bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725)", () => {
   });
 
   /**
+   * A key source that fails (here a JWKS answering 503) is the server's problem: the error
+   * propagates (500, `onError`); the token is not called invalid.
+   */
+  test("a JWKS that cannot be fetched is not an invalid token", async () => {
+    const outage = new errors.JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response");
+    const unreachable = createBearerJwtAuthenticator({
+      getKey: () => Promise.reject(outage),
+      issuer: ISSUER,
+      audience: AUDIENCE,
+    });
+    const valid = await token();
+    expect(await expectRejects(() => unreachable(request(valid)), errors.JOSEError)).toBe(outage);
+  });
+
+  /**
    * Every rejected token is Unauthenticated with `error: "invalid_token"` (401 with that
    * challenge).
    */
@@ -196,6 +211,22 @@ describe("rate limiting (token bucket)", () => {
     expect((await limiter.consume(policy, "bob")).allowed).toBe(true);
     now += 5_000;
     expect((await limiter.consume(policy, "alice")).allowed).toBe(true);
+  });
+
+  /**
+   * The in-memory store keeps at most `maxKeys` buckets: past that the least recently used one is
+   * dropped (that caller starts again with a full bucket), so many distinct callers cannot grow
+   * memory without bound.
+   */
+  test("the in-memory store is bounded by maxKeys (least recently used out)", () => {
+    const store = new InMemoryRateLimitStore({ maxKeys: 10 });
+    store.consume("alice", policy, 0);
+    expect(store.consume("alice", policy, 0).remaining).toBe(0);
+    for (let i = 0; i < 9; i++) store.consume("caller-" + String(i), policy, 0);
+    expect(store.consume("alice", policy, 0).allowed).toBe(false);
+    for (let i = 0; i < 100; i++) store.consume("other-" + String(i), policy, 0);
+    expect(store.size).toBe(10);
+    expect(store.consume("alice", policy, 0).allowed).toBe(true);
   });
 
   /**

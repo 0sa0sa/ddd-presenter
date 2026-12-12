@@ -1,0 +1,20 @@
+schema_version: 1
+project: len
+generation:
+  package: len
+contexts:
+  - name: L
+    errors:
+      - { name: Bad, code: bad, message: bad }
+    aggregates:
+      - name: Nick
+        identity: id
+        fields:
+          - { name: id, type: UUID }
+          - { name: raw, type: String, constraints: { max_length: 3 } }
+        invariants:
+          - { name: short, expression: length(raw) <= 3, error: Bad }
+        factories:
+          - name: create
+            parameters: [{ name: id, type: UUID }, { name: raw, type: String }]
+            fields: { id: id, raw: raw }

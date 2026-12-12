@@ -7,6 +7,8 @@
   "scripts": {
     "test": "bun test packages",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
+    "check": "bun scripts/check.ts",
+    "check:python-runtime": "bun scripts/check-python-runtime.ts",
     "ddd": "bun packages/cli/src/main.ts",
     "dev:server": "bun --watch packages/server/src/main.ts",
     "dev:web": "cd packages/web && bunx vite",

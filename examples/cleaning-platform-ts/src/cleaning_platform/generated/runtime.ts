@@ -82,10 +82,22 @@ export interface DecimalConstraints {
   readonly decimalPlaces?: number;
 }
 
-/** Number of digits of `value` as Pydantic counts them (trailing fraction zeros do not count). */
-function digits(value: Decimal): number {
+/**
+ * Whether `value` passes `max_digits` as Pydantic counts digits: trailing fraction zeros do not
+ * count and 0 is one digit; with `decimal_places`, the whole part has at most
+ * `maxDigits - decimalPlaces` digits.
+ */
+function fitsMaxDigits(value: Decimal, maxDigits: number, decimalPlaces?: number): boolean {
+  const wholeLimit =
+    decimalPlaces === undefined ? Infinity : Math.max(maxDigits - decimalPlaces, 0);
+  if (value.isZero()) return maxDigits >= 1 && wholeLimit >= 1;
   const whole = value.abs().trunc();
-  return (whole.isZero() ? 0 : whole.toFixed().length) + value.decimalPlaces();
+  const wholeDigits = whole.isZero() ? 0 : whole.toFixed().length;
+  const places = value.decimalPlaces();
+  return (
+    places <= Math.min(maxDigits, decimalPlaces ?? Infinity) &&
+    wholeDigits <= Math.min(maxDigits - places, wholeLimit)
+  );
 }
 
 const decimalInput = z.union([
@@ -116,7 +128,7 @@ export function decimalSchema(
     }
     if (min !== undefined && result.lt(min)) issue(`Too small: expected >=${String(min)}`);
     if (max !== undefined && result.gt(max)) issue(`Too big: expected <=${String(max)}`);
-    if (maxDigits !== undefined && digits(result) > maxDigits) {
+    if (maxDigits !== undefined && !fitsMaxDigits(result, maxDigits, decimalPlaces)) {
       issue(`Expected at most ${String(maxDigits)} digits`);
     }
     if (decimalPlaces !== undefined && result.decimalPlaces() > decimalPlaces) {
@@ -386,6 +398,16 @@ export function sumDecimals<T>(
   value: (item: T) => Decimal | number,
 ): Decimal {
   return list.reduce((total: Decimal, item) => total.plus(value(item)), new Decimal(0));
+}
+
+/**
+ * The model's `/`: a Decimal quotient, also of two Integers (never floating point). Dividing by
+ * zero is a ConstraintViolation (the proofs treat it as one), not Infinity or NaN.
+ */
+export function divide(dividend: Decimal | number, divisor: Decimal | number): Decimal {
+  const by = new Decimal(divisor);
+  if (by.isZero()) throw new ConstraintViolation({}, "Division by zero");
+  return new Decimal(dividend).div(by);
 }
 
 export const days = (n: number): Duration => n * 86_400_000;

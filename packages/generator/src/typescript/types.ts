@@ -125,11 +125,6 @@ export function zodSchema(t: Type, imp: TsImports, L: TsLayout, constraints: Con
   throw new Error(`Cannot build a schema for ${JSON.stringify(t)}`);
 }
 
-export function isDecimal(t: Type | undefined): boolean {
-  if (t?.k === "optional") return isDecimal(t.inner);
-  return t?.k === "primitive" && t.name === "Decimal";
-}
-
 export function isPrim(t: Type | undefined, name: string): boolean {
   if (t?.k === "optional") return isPrim(t.inner, name);
   return t?.k === "primitive" && t.name === name;

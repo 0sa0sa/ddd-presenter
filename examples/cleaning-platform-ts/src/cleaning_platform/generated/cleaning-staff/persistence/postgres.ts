@@ -71,7 +71,7 @@ WHERE tenant_id = $1::uuid AND id = $2::uuid`,
   $7::timestamptz,
   1
 )
-ON CONFLICT (id) DO NOTHING
+ON CONFLICT (tenant_id, id) DO NOTHING
 RETURNING version`,
   update: `UPDATE cleaning_staff.cleaning_staff_invitation SET
   email_value = $3::text,
@@ -130,7 +130,7 @@ export const SEARCH_INVITATIONS_SQL: QueryStatements = {
   status,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
-  created_at::text AS _k0,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k0,
   id::text AS _k1
 FROM cleaning_staff.cleaning_staff_invitation
 WHERE tenant_id = $1::uuid
@@ -147,7 +147,7 @@ LIMIT $4::integer`,
   status,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
-  created_at::text AS _k0,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k0,
   id::text AS _k1
 FROM cleaning_staff.cleaning_staff_invitation
 WHERE tenant_id = $1::uuid
@@ -179,7 +179,7 @@ LIMIT $6::integer`,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
   _s._score::float8::text AS _k0,
-  created_at::text AS _k1,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k1,
   id::text AS _k2
 FROM cleaning_staff.cleaning_staff_invitation
 CROSS JOIN LATERAL (SELECT similarity(lower(email_value), lower($4::text)) AS _score) AS _s
@@ -209,7 +209,7 @@ LIMIT $5::integer`,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
   _s._score::float8::text AS _k0,
-  created_at::text AS _k1,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _k1,
   id::text AS _k2
 FROM cleaning_staff.cleaning_staff_invitation
 CROSS JOIN LATERAL (SELECT similarity(lower(email_value), lower($4::text)) AS _score) AS _s

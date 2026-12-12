@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { reviewQuestions, validateModelText } from "@ddd/core";
+import { reviewQuestions } from "@ddd/review";
+import { validateModelText } from "@ddd/core";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { answersOf, filterQuestions, reviewState, type StoredAnswer } from "../src/lib/review.ts";

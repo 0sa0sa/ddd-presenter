@@ -10,21 +10,26 @@
  * (exact), Integer `Int`, instants and durations `Int` milliseconds, String / UUID / Ref `String`.
  */
 import {
+  enforcedInvariants,
   exprChildren,
   formatPath,
+  maxDigitsRule,
+  operationPlan,
   resolveType,
+  SEMANTICS,
   type AggregateIR,
   type Analysis,
   type Constraints,
   type ContextAnalysis,
   type FieldIR,
-  type InvariantIR,
   type OperationIR,
+  type OperationPlan,
   type ProofReport,
   type ProofResult,
   type TExpr,
   type Type,
 } from "@ddd/core";
+import { terminates } from "./encode.ts";
 
 /** Lean 4 keywords and tokens that cannot be identifiers without «…». */
 const KEYWORDS = new Set(
@@ -46,6 +51,9 @@ const PRELUDE = `/-- Rounding half up (away from zero at .5), as decimal.js ROUN
 def roundHalfUp (x : Rat) (places : Nat) : Rat :=
   let s : Rat := (10 : Rat) ^ places
   if x ≥ 0 then (((x * s + 1 / 2).floor : Int) : Rat) / s else -((((-x) * s + 1 / 2).floor : Int) : Rat) / s
+
+/-- Whether a string matches a pattern constraint. Opaque: a proof can only carry it from a value that matched. -/
+opaque Matches (pattern : String) (s : String) : Prop
 `;
 
 interface Ctx {
@@ -148,6 +156,8 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
         return `(${t(l)} ${rel} ${t(r)})`;
       }
       const lean = { "<": "<", "<=": "≤", ">": ">", ">=": "≥", "+": "+", "-": "-", "*": "*", "/": "/" }[op];
+      // Rat is exact; the generated code rounds a quotient that does not terminate.
+      if (op === "/" && !terminates(r)) throw new LeanUnsupported(`a division whose quotient may not terminate (the generated code rounds it to ${SEMANTICS.decimal.precision} digits)`);
       if (op === "/") return `(${asRat(l)} / ${asRat(r)})`;
       if (isRat(l.type) || isRat(r.type) || isRat(e.type)) return `(${asRat(l)} ${lean} ${asRat(r)})`;
       return `(${t(l)} ${lean} ${t(r)})`;
@@ -158,6 +168,7 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
       return `[${e.items.map(t).join(", ")}]`;
     case "construct": {
       const owner = c.ca.ir.valueObjects.find((v) => v.name === e.name) ?? c.ca.ir.aggregates.flatMap((a) => a.entities).find((x) => x.name === e.name);
+      normalizes(c, e.name);
       const given = new Map(e.fields.map((f) => [f.name, f]));
       const fields = (owner?.fields ?? []).map((f) => {
         const g = given.get(f.name);
@@ -167,10 +178,17 @@ function term(e: TExpr, c: Ctx, want: "prop" | "term" = "term"): string {
       return `({ ${fields.join(", ")} } : ${leanName(e.name)})`;
     }
     case "with":
+      if (base(e.target.type).k === "vo") normalizes(c, (base(e.target.type) as { name: string }).name);
       return `{ ${t(e.target)} with ${e.fields.map((f) => `${leanName(f.name)} := ${isRat(f.fieldType) && !isRat(f.value.type) ? asRat(f.value) : t(f.value)}`).join(", ")} }`;
     default:
       throw new LeanUnsupported(`${e.t} is not translated`);
   }
+}
+
+/** Building a value object that normalizes a field (strip, lower, upper) has no Lean counterpart here. */
+function normalizes(c: Ctx, name: string): void {
+  const vo = c.ca.ir.valueObjects.find((v) => v.name === name);
+  if (vo && Object.keys(vo.normalize).length) throw new LeanUnsupported(`building ${name} normalizes its fields`);
 }
 
 function builtin(e: Extract<TExpr, { t: "builtin" }>, c: Ctx, want: "prop" | "term"): string {
@@ -184,6 +202,7 @@ function builtin(e: Extract<TExpr, { t: "builtin" }>, c: Ctx, want: "prop" | "te
     case "is_empty":
       return `(${paren(t(a0))}.length = 0)`;
     case "length":
+      // String.length counts code points, as both generated targets do.
       return `((${paren(t(a0))}.length : Nat) : Int)`;
     case "contains":
       if (base(a0.type).k !== "list") throw new LeanUnsupported("contains on a string");
@@ -240,23 +259,50 @@ function constraintProp(c: Constraints, value: string, t: Type): string | undefi
     const inner = constraintProp(c, "x", t.inner);
     return inner ? `(∀ x, ${value} = some x → ${inner})` : undefined;
   }
-  const parts: string[] = [];
-  const b = base(t);
-  if (b.k === "primitive" && b.name === "String") {
-    if (c.min_length !== undefined) parts.push(`${value}.length ≥ ${c.min_length}`);
-    if (c.max_length !== undefined) parts.push(`${value}.length ≤ ${c.max_length}`);
-  }
-  if (b.k === "primitive" && (b.name === "Integer" || b.name === "Decimal")) {
-    const lit = (n: number) => (b.name === "Decimal" ? ratLiteral(n) : `(${n} : Int)`);
-    if (c.min !== undefined) parts.push(`${value} ≥ ${lit(c.min)}`);
-    if (c.max !== undefined) parts.push(`${value} ≤ ${lit(c.max)}`);
-    if (b.name === "Decimal" && c.decimal_places !== undefined) parts.push(`(${value} * (10 : Rat) ^ ${c.decimal_places}).den = 1`);
-  }
-  if (b.k === "list") {
-    if (c.min_items !== undefined) parts.push(`${value}.length ≥ ${c.min_items}`);
-    if (c.max_items !== undefined) parts.push(`${value}.length ≤ ${c.max_items}`);
-  }
+  const parts = (Object.keys(c) as (keyof Constraints)[]).filter((k) => c[k] !== undefined).map((k) => constraintKind(k, c, value, base(t)));
+  const range = rangeProp(value, t);
+  if (range) parts.push(range);
   return parts.length ? parts.map((x) => `(${x})`).join(" ∧ ") : undefined;
+}
+
+/** `SEMANTICS.integer` on `value` of type `t` (an Integer, an optional one or a list of them), or undefined. */
+function rangeProp(value: string, t: Type): string | undefined {
+  if (t.k === "optional" || t.k === "list") {
+    const inner = rangeProp("x", t.k === "optional" ? t.inner : t.item);
+    if (!inner) return undefined;
+    return t.k === "optional" ? `(∀ x, ${value} = some x → ${inner})` : `(∀ x ∈ ${value}, ${inner})`;
+  }
+  if (t.k !== "primitive" || t.name !== "Integer") return undefined;
+  return `(${SEMANTICS.integer.min} : Int) ≤ ${value} ∧ ${value} ≤ (${SEMANTICS.integer.max} : Int)`;
+}
+
+/** One kind of constraint (exhaustive, as the Z3 encoding's: a new kind does not compile until it is stated here). */
+function constraintKind(k: keyof Constraints, c: Constraints, value: string, b: Type): string {
+  const isDecimal = b.k === "primitive" && b.name === "Decimal";
+  const lit = (n: number) => (isDecimal ? ratLiteral(n) : `(${n} : Int)`);
+  const pow = (n: number) => `(10 : Rat) ^ ${n}`;
+  switch (k) {
+    case "min_length":
+    case "min_items":
+      return `${value}.length ≥ ${c[k]}`;
+    case "max_length":
+    case "max_items":
+      return `${value}.length ≤ ${c[k]}`;
+    case "pattern":
+      return `Matches ${JSON.stringify(c.pattern)} ${value}`;
+    case "min":
+      return `${value} ≥ ${lit(c.min!)}`;
+    case "max":
+      return `${value} ≤ ${lit(c.max!)}`;
+    case "decimal_places":
+      return `(${value} * ${pow(c.decimal_places!)}).den = 1`;
+    case "max_digits": {
+      const rule = maxDigitsRule(c.max_digits!, c.decimal_places);
+      const cases = rule.cases.map((r) => `((${value} * ${pow(r.places)}).den = 1 ∧ -${pow(r.wholeDigits)} < ${value} ∧ ${value} < ${pow(r.wholeDigits)})`);
+      const fits = cases.length ? cases.join(" ∨ ") : "False";
+      return rule.zero ? fits : `${value} ≠ 0 ∧ (${fits})`;
+    }
+  }
 }
 
 /** `x.Valid` for a value of type `t` (value objects, entities, lists and options of them), or undefined. */
@@ -297,9 +343,13 @@ export interface LeanProject {
   skipped: { id: string; reason: string }[];
 }
 
-/** Results worth a Lean proof: proven by Z3 only up to a list bound, or undecided. */
+/**
+ * Results worth a Lean proof: proven by Z3 only up to a list bound, or undecided. Only the aggregate's own checks: a
+ * value object's or an entity's the change builds are hypotheses of the statements (`hbuilt`), never conclusions.
+ */
 export function leanCandidates(report: ProofReport): ProofResult[] {
-  return report.results.filter((r) => r.kind === "operation" && (r.source.kind === "invariant" || r.source.kind === "constraint") && ((r.outcome === "proven" && r.bound !== undefined) || r.outcome === "unknown"));
+  const own = (r: ProofResult) => r.source.kind === "invariant" || (r.source.kind === "constraint" && r.source.owner === r.aggregate);
+  return report.results.filter((r) => r.kind === "operation" && own(r) && ((r.outcome === "proven" && r.bound !== undefined) || r.outcome === "unknown"));
 }
 
 /**
@@ -361,15 +411,15 @@ function contextFile(ca: ContextAnalysis, results: ProofResult[], module: string
     }
     for (const r of records) {
       const c: Ctx = { ca, self: r.name, items: [] };
-      for (const inv of r.invariants) lines.push(`def ${leanName(r.name)}.${leanName(`inv_${inv.name}`)} (self : ${leanName(r.name)}) : Prop :=`, `  ${term(expr(ca, inv), c, "prop")}`, "");
+      for (const inv of r.invariants) lines.push(`def ${leanName(r.name)}.${leanName(`inv_${inv.name}`)} (self : ${leanName(r.name)}) : Prop :=`, `  ${term(expr(inv), c, "prop")}`, "");
       const parts = [
         ...r.fields.flatMap((f) => {
           const t = fieldT(r.name, f);
           return [constraintProp(f.constraints, `self.${leanName(f.name)}`, t), validProp(ca, `self.${leanName(f.name)}`, t)].filter((x): x is string => !!x);
         }),
-        ...r.invariants.map((i) => `self.${leanName(`inv_${i.name}`)}`),
+        ...enforcedInvariants(r, ctx.aggregates.includes(r as AggregateIR)).map((i) => `self.${leanName(`inv_${i.name}`)}`),
       ];
-      lines.push(`/-- Every constraint and invariant of ${r.name} holds. -/`, `def ${leanName(r.name)}.Valid (self : ${leanName(r.name)}) : Prop :=`, `  ${parts.length ? parts.join(" ∧\n  ") : "True"}`, "");
+      lines.push(`/-- Every constraint of ${r.name} and every invariant the generated code checks on it holds. -/`, `def ${leanName(r.name)}.Valid (self : ${leanName(r.name)}) : Prop :=`, `  ${parts.length ? parts.join(" ∧\n  ") : "True"}`, "");
     }
     for (const ag of ctx.aggregates) aggregateDefs(ca, ag, lines);
   } catch (err) {
@@ -393,9 +443,9 @@ function contextFile(ca: ContextAnalysis, results: ProofResult[], module: string
   return lines.join("\n");
 }
 
-function expr(ca: ContextAnalysis, inv: InvariantIR | { path: (string | number)[] }, key = "expression"): TExpr {
-  const e = ca.exprs.get(formatPath([...inv.path, key]));
-  if (!e) throw new LeanUnsupported(`${formatPath(inv.path)} did not type-check`);
+function expr(x: { path: (string | number)[]; typed?: { expression?: TExpr } }): TExpr {
+  const e = x.typed?.expression;
+  if (!e) throw new LeanUnsupported(`${formatPath(x.path)} did not type-check`);
   return e;
 }
 
@@ -410,12 +460,12 @@ function aggregateDefs(ca: ContextAnalysis, ag: AggregateIR, lines: string[]): v
   const c: Ctx = { ca, self: ag.name, items: [] };
   for (const g of ag.stateGuards) {
     const params = g.parameters.map((p) => `(${leanName(p.name)} : ${leanType(ca, paramType(ca, ag, p))})`).join(" ");
-    lines.push(`def ${A}.${leanName(`guard_${g.name}`)} (self : ${A})${params ? ` ${params}` : ""} : Prop :=`, `  ${term(expr(ca, g), c, "prop")}`, "");
+    lines.push(`def ${A}.${leanName(`guard_${g.name}`)} (self : ${A})${params ? ` ${params}` : ""} : Prop :=`, `  ${term(expr(g), c, "prop")}`, "");
   }
   for (const op of ag.operations) {
     const params = op.parameters.map((p) => `(${leanName(p.name)} : ${leanType(ca, paramType(ca, ag, p))})`).join(" ");
     const changes = ag.fields.filter((f) => op.changes[f.name] !== undefined).map((f) => {
-      const e = ca.exprs.get(formatPath([...op.path, "changes", f.name]));
+      const e = op.typed?.changes[f.name];
       if (!e) throw new LeanUnsupported(`${op.name}.${f.name} did not type-check`);
       const declared = ca.fieldTypes.get(ag.name)!.get(f.name)!;
       const v = term(e, c);
@@ -439,22 +489,25 @@ function statement(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, r: Pro
   const call = `(self.${leanName(`op_${op.name}`)}${params.map((p) => ` ${p.name}`).join("")})`;
   const hyps: string[] = ["(h : self.Valid)"];
   params.forEach((p, i) => {
-    const v = validProp(ca, p.name, p.type);
-    if (v) hyps.push(`(harg${i} : ${v})`);
+    const parts = [rangeProp(p.name, p.type), validProp(ca, p.name, p.type)].filter((x): x is string => !!x);
+    if (parts.length) hyps.push(`(harg${i} : ${parts.join(" ∧ ")})`);
   });
-  op.require.forEach((_, i) => hyps.push(`(hreq${i} : ${term(requireExpr(ca, op, i), c, "prop")})`));
+  const plan = opPlan(ca, ag, op);
+  plan.guards.forEach((g, i) => hyps.push(`(hreq${i} : ${term(g, c, "prop")})`));
   // The values the change builds pass their own checks (they run before the aggregate's, as in the generated code).
-  builtChecks(ca, ag, op, c).forEach((b, i) => hyps.push(`(hbuilt${i} : ${b})`));
-  // The aggregate's own checks that run before this one on the new state (invariants in order, constraints first).
-  const changed = new Set(Object.keys(op.changes));
+  builtChecks(plan, c).forEach((b, i) => hyps.push(`(hbuilt${i} : ${b})`));
+  // The aggregate's own checks that run before this one on the new state, in plan order (a constraint of a field the
+  // operation does not change held before and still does).
+  const changed = new Set(plan.values.map((v) => v.field.name));
   const checks: { key: string; prop: string }[] = [];
-  for (const f of ag.fields) {
-    if (!changed.has(f.name)) continue;
-    const prop = constraintProp(f.constraints, `${call}.${leanName(f.name)}`, ca.fieldTypes.get(ag.name)!.get(f.name)!);
-    if (prop) checks.push({ key: `constraint.${f.name}`, prop });
+  for (const step of plan.state) {
+    if (step.phase === "field-constraint") {
+      const f = step.field;
+      if (!changed.has(f.name)) continue;
+      const prop = constraintProp(f.constraints, `${call}.${leanName(f.name)}`, ca.fieldTypes.get(ag.name)!.get(f.name)!);
+      if (prop) checks.push({ key: `constraint.${f.name}`, prop });
+    } else checks.push({ key: `invariant.${step.invariant.name}`, prop: `${call}.${leanName(`inv_${step.invariant.name}`)}` });
   }
-  const order = [...ag.invariants.filter((i) => i.checkOn.includes("construct")), ...ag.invariants.filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"))];
-  for (const inv of order) checks.push({ key: `invariant.${inv.name}`, prop: `${call}.${leanName(`inv_${inv.name}`)}` });
   const key = `${r.source.kind}.${r.source.name}`;
   const at = checks.findIndex((x) => x.key === key);
   if (at < 0) throw new LeanUnsupported(`no check ${key}`);
@@ -465,7 +518,7 @@ function statement(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, r: Pro
 }
 
 /** `X.Valid` of every value object / entity the changes build (per element for `replace_where`). */
-function builtChecks(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, c: Ctx): string[] {
+function builtChecks(plan: OperationPlan, c: Ctx): string[] {
   const out: string[] = [];
   const builds = (e: TExpr): boolean => e.t === "construct" || e.t === "with" || exprChildren(e).some(builds);
   const walk = (e: TExpr, ctx: Ctx) => {
@@ -488,16 +541,14 @@ function builtChecks(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR, c: C
     }
     exprChildren(e).forEach((x) => walk(x, ctx));
   };
-  for (const f of ag.fields) {
-    if (op.changes[f.name] === undefined) continue;
-    const e = ca.exprs.get(formatPath([...op.path, "changes", f.name]));
-    if (e) walk(e, c);
-  }
+  for (const v of plan.values) walk(v.expr, c);
   return out;
 }
 
-function requireExpr(ca: ContextAnalysis, op: OperationIR, i: number): TExpr {
-  const e = ca.exprs.get(formatPath([...op.path, "require", i]));
-  if (!e) throw new LeanUnsupported(`${op.name}.require[${i}] did not type-check`);
-  return e;
+function opPlan(ca: ContextAnalysis, ag: AggregateIR, op: OperationIR): OperationPlan {
+  try {
+    return operationPlan(ca, ag, op, "operation");
+  } catch (err) {
+    throw new LeanUnsupported((err as Error).message);
+  }
 }

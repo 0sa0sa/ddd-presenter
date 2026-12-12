@@ -4,20 +4,23 @@
  * match them, the validated data, the error mapping (status and domain error class) and that each mutation
  * invalidates exactly what it changes. They use the factories like an app does: `queries.<context>.<aggregate>`.
  */
-import { aggregateScope, effectiveRateLimit, evaluateOnValues, formatPath, makePrincipal, otherRoles, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
-import { aggregateKey, contextKey, idKind, idLiteral, invalidationLabel, invalidations, readPath, servedUseCases, useCaseErrors, useCasePath, type IdKind } from "./api.ts";
+import { roleNames, typescriptSettings, aggregateScope, effectiveRateLimit, evaluateOnValues, makePrincipal, otherRoles, principalAuthorize, rateLimitKey, requiresPrincipal, scenarioPrincipal, windowSeconds, type AccessScope, type AggregateIR, type AuthorizeIR, type RateLimitIR, type Type, type UseCaseIR, type UseCaseScenarioIR } from "@ddd/core";
+import { aggregateKey, contextKey, idKind, idLiteral, invalidationLabel, invalidations, readPath, servedUseCases, useCasePath, type IdKind } from "./api.ts";
+import { useCaseErrors } from "../service-plan.ts";
 import { repoName } from "./application.ts";
 import { Code, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
 import type { TsLayout } from "./layout.ts";
 import { PRINT_WIDTH, strWidth } from "./format.ts";
 import { kebab, prop, toSnake } from "./names.ts";
-import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, scenarioTenant, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
+import { build, commandRecord, defaultTenant, importError, otherTenant, principalLiteral, tenantLiteral, testFile, useCaseSetup } from "./tests.ts";
 
-import { expectEqual, record, typedValue } from "./values.ts";
-import { contextPlans, inputObject, protectedQuery, queryClass, readerName, TEST_SECRET } from "./queries.ts";
-import type { QueryPlan } from "@ddd/core";
+import { expectEqual, typedValue } from "./values.ts";
+import { inputObject, queryClass, readerName, TEST_SECRET } from "./queries.ts";
+import type { QueryPlan } from "../query-plan.ts";
 import { queryKey, queryPath } from "./api.ts";
+import { contextQueryPlans, protectedQuery } from "../shared.ts";
+import { scenarioTenant } from "../test-plan.ts";
 
 const ORIGIN = "http://localhost";
 
@@ -90,7 +93,7 @@ function sampleAggregate(L: TsLayout, ag: AggregateIR): Record<string, unknown> 
 }
 
 export function apiTestFile(L: TsLayout): TsFile | undefined {
-  const api = L.model.generation.typescript.api;
+  const api = typescriptSettings(L.model.generation).api;
   if (!api) return undefined;
   const module = L.testModule("api");
   const imp = new TsImports(module);
@@ -112,7 +115,7 @@ export function apiTestFile(L: TsLayout): TsFile | undefined {
         ? `A principal holding every role in the test tenant (${defaultTenant(L)})${sec.platformRoles.length ? " and every platform role" : ""}: the requests of these tests authenticate as it unless a test says otherwise.`
         : "A principal holding every role: the requests of these tests authenticate as it unless a test says otherwise.",
     );
-    c.line(`const everyone = ${principalLiteral(L, makePrincipal(sec, { roles: sec.roles, claims: {}, platformRoles: sec.platformRoles.map((d) => d.name) }), imp)};`);
+    c.line(`const everyone = ${principalLiteral(L, makePrincipal(sec, { roles: roleNames(sec), claims: {}, platformRoles: sec.platformRoles.map((d) => d.name) }), imp)};`);
     c.line();
     c.doc("What the client sends (`getToken`) and the test authenticator accepts.");
     c.line('const AUTHORIZATION = { authorization: "Bearer test-token" };');
@@ -162,7 +165,7 @@ export function apiTestFile(L: TsLayout): TsFile | undefined {
       sep();
       keyMatchTest(L, c, ag);
     }
-    for (const plan of contextPlans(L)) {
+    for (const plan of contextQueryPlans(L)) {
       sep();
       queryApiTest(L, c, plan, imp);
     }
@@ -190,7 +193,7 @@ function queryApiTest(L: TsLayout, c: Code, plan: QueryPlan, imp: TsImports): vo
   const sample = plan.query.scenarios.find((s) => (s.then.items?.length ?? 0) >= 2) ?? plan.query.scenarios[0];
   const params = sample?.when.params ?? {};
   const rows = sample?.given.aggregates ?? [];
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const name = queryKey(plan);
   imp.value(L.contextTesting, `InMemory${ag.name}Repository`, `InMemory${readerName(plan)}`, "jsonOf");
   imp.value(L.persistenceRuntime, "HmacCursorCodec");
@@ -239,12 +242,16 @@ function queryApiTest(L: TsLayout, c: Code, plan: QueryPlan, imp: TsImports): vo
     c.line(`const unknown = await handler(new Request(path + "?no_such_parameter=1"${secured ? ", { headers: AUTHORIZATION }" : ""}));`);
     c.line("expect(unknown.status).toBe(400);");
     c.line('expect(await responseJson(unknown)).toMatchObject({ code: "constraint_violation" });');
+    c.comment("Names of Object.prototype members are unknown parameters too.");
+    c.line(`const inherited = await handler(new Request(path + "?constructor=1"${secured ? ", { headers: AUTHORIZATION }" : ""}));`);
+    c.line("expect(inherited.status).toBe(400);");
+    c.line('expect(await responseJson(inherited)).toMatchObject({ message: \'Unknown query parameter "constructor"\' });');
   }, ");");
 }
 
 /** Routing and the error responses that do not come from the domain. */
 function handlerTest(L: TsLayout, c: Code, imp: TsImports, sep: () => void): void {
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const uc = servedUseCases(L).find((u) => u.scenarios.length);
   const ag = L.ca.ir.aggregates[0];
   const key = contextKey(L);
@@ -298,14 +305,74 @@ function handlerTest(L: TsLayout, c: Code, imp: TsImports, sep: () => void): voi
       }, "},");
     });
     c.line(");");
-    const url = tsString(`${ORIGIN}${useCasePath(api, L, uc)}`);
-    c.line(`const invalid = await handler(new Request(${url}, { method: "POST", body: "{" }));`);
+    c.line(`const url = ${tsString(`${ORIGIN}${useCasePath(api, L, uc)}`)};`);
+    c.line('const headers = { "content-type": "application/json" };');
+    c.line('const invalid = await handler(new Request(url, { method: "POST", headers, body: "{" }));');
     c.line("expect(invalid.status).toBe(400);");
     c.line('expect(await responseJson(invalid)).toMatchObject({ code: "constraint_violation" });');
     c.line(`const body = JSON.stringify(${commandRecord(L, uc, sc.when.input, imp)});`);
-    c.line(`const failed = await handler(new Request(${url}, { method: "POST", body }));`);
+    c.line('const failed = await handler(new Request(url, { method: "POST", headers, body }));');
     c.line("expect(failed.status).toBe(500);");
     c.line('expect(await responseJson(failed)).toEqual({ code: "internal_error", message: "Internal server error" });');
+    c.line("expect(failures).toHaveLength(1);");
+  }, ");");
+  sep();
+  c.doc(
+    "Only a JSON body is read: any other content type is 415 (a cross-site form or `no-cors` fetch cannot send `application/json` without a preflight). A body over `maxBodyBytes` is 413, before the use case runs.",
+  );
+  c.block(`test("request bodies: 415 unless JSON, 413 beyond maxBodyBytes", async () =>`, () => {
+    c.line("const calls: unknown[] = [];");
+    c.block("const execute = (command: unknown) =>", () => {
+      c.line("calls.push(command);");
+      c.line('return Promise.reject(new Error("the use case ran"));');
+    }, ";");
+    c.line("const handler = createApiHandler(");
+    c.indent(() => {
+      c.line(`{ ${key}: { useCases: { ${prop(uc.name)}: { execute } } } },`);
+      c.open("{", () => {
+        c.line("maxBodyBytes: 4096,");
+        c.line("onError: () => undefined,");
+        if (L.model.security && requiresPrincipal(uc)) c.line("authenticate: () => Promise.resolve(everyone),");
+      }, "},");
+    });
+    c.line(");");
+    c.line(`const url = ${tsString(`${ORIGIN}${useCasePath(api, L, uc)}`)};`);
+    c.line("const post = (body: string | Uint8Array, headers: Record<string, string> = {}) =>");
+    c.indent(() => c.line('handler(new Request(url, { method: "POST", headers, body }));'));
+    c.line(`const command = JSON.stringify(${commandRecord(L, uc, sc.when.input, imp)});`);
+    c.line("const text = await post(command, { \"content-type\": \"text/plain\" });");
+    c.line("expect(text.status).toBe(415);");
+    c.line('expect(await responseJson(text)).toMatchObject({ code: "unsupported_media_type" });');
+    c.line("expect((await post(new TextEncoder().encode(command))).status).toBe(415);");
+    c.line('const large = await post(" ".repeat(5000) + command, { "content-type": "application/json" });');
+    c.line("expect(large.status).toBe(413);");
+    c.line('expect(await responseJson(large)).toMatchObject({ code: "content_too_large" });');
+    c.line("expect(calls).toEqual([]);");
+    c.line('const json = await post(command, { "content-type": "application/json; charset=utf-8" });');
+    c.line("expect(json.status).toBe(500);");
+    c.line("expect(calls).toHaveLength(1);");
+  }, ");");
+  if (!L.model.security?.tenancy) return;
+  imp.value(L.security, "TenantMismatch");
+  sep();
+  c.doc("TenantMismatch (a repository refusing another tenant's aggregate) is a programming error, not a rule the caller broke: 500 without details, reported to onError.");
+  c.block(`test("tenancy: a TenantMismatch is 500, not a domain error", async () =>`, () => {
+    c.line("const failures: unknown[] = [];");
+    c.line("const handler = createApiHandler(");
+    c.indent(() => {
+      c.line(`{ ${key}: { useCases: { ${prop(uc.name)}: { execute: () => Promise.reject(new TenantMismatch()) } } } },`);
+      c.open("{", () => {
+        c.block("onError: (error) =>", () => c.line("failures.push(error);"), ",");
+        c.line("authenticate: () => Promise.resolve(everyone),");
+      }, "},");
+    });
+    c.line(");");
+    c.line(`const body = JSON.stringify(${commandRecord(L, uc, sc.when.input, imp)});`);
+    c.line(`const url = ${tsString(`${ORIGIN}${useCasePath(api, L, uc)}`)};`);
+    c.line('const headers = { "content-type": "application/json" };');
+    c.line('const response = await handler(new Request(url, { method: "POST", headers, body }));');
+    c.line("expect(response.status).toBe(500);");
+    c.line('expect(await responseJson(response)).toEqual({ code: "internal_error", message: "Internal server error" });');
     c.line("expect(failures).toHaveLength(1);");
   }, ");");
 }
@@ -320,7 +387,7 @@ function readTest(L: TsLayout, c: Code, ag: AggregateIR, imp: TsImports): void {
   imp.value(L.contextTesting, `InMemory${ag.name}Repository`, "expectRejects");
   imp.value(L.runtime, "AggregateNotFound");
   c.doc(
-    `\`queries.${key}.${aggregateKey(ag.name)}.detail(id)\` loads a stored ${ag.name} through \`GET ${readPath(L.model.generation.typescript.api!, L, ag)}\`: an object key (\`{ scope, entity, kind, id }\`${kind === "uuid" ? ", the id lower-cased" : ""}), the JSON form validated by its schema, the same data in the cache. An unknown id rejects with AggregateNotFound (404).`,
+    `\`queries.${key}.${aggregateKey(ag.name)}.detail(id)\` loads a stored ${ag.name} through \`GET ${readPath(typescriptSettings(L.model.generation).api!, L, ag)}\`: an object key (\`{ scope, entity, kind, id }\`${kind === "uuid" ? ", the id lower-cased" : ""}), the JSON form validated by its schema, the same data in the cache. An unknown id rejects with AggregateNotFound (404).`,
   );
   c.block(`test(${tsString(`${ag.name}: detail query`)}, async () =>`, () => {
     c.line(`const ${repo} = new InMemory${ag.name}Repository();`);
@@ -399,7 +466,7 @@ function mutationTest(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR
   imp.value("@tanstack/react-query", "MutationObserver");
   c.doc(
     [
-      `Scenario \`${sc.name}\` of ${uc.name} as a mutation (\`POST ${useCasePath(L.model.generation.typescript.api!, L, uc)}\`).`,
+      `Scenario \`${sc.name}\` of ${uc.name} as a mutation (\`POST ${useCasePath(typescriptSettings(L.model.generation).api!, L, uc)}\`).`,
       then.raises
         ? `It rejects with ${then.raises} and invalidates nothing.`
         : keys.length
@@ -484,10 +551,10 @@ function mutationTest(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR
       c.line(`expect(statuses.at(-1)).toBe(${status(code)});`);
       c.line("expect(observer.getCurrentResult().error).toBe(error);");
     } else {
-      const assertsResult = then.hasReturns && info.returnType && !hasEntity(info.returnType);
+      const assertsResult = then.returns && info.returnType && !hasEntity(info.returnType);
       c.line(`${assertsResult ? "const result = " : ""}await observer.mutate(input);`);
       c.line(`expect(statuses.at(-1)).toBe(${info.returnType ? 200 : 204});`);
-      if (assertsResult) c.line(expectEqual("result", then.returns, info.returnType!, imp, L));
+      if (assertsResult) c.line(expectEqual("result", then.returns!.value, info.returnType!, imp, L));
     }
     for (const p of probes) c.line(`expect(queryClient.getQueryState(${p.expr})?.isInvalidated).toBe(${p.invalidated});`);
     if (refetches && Array.isArray(then.state)) {
@@ -516,15 +583,15 @@ function mutationTest(L: TsLayout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR
 /** Whether the aggregate's allow_if holds for `everyone` on the sample (undefined: cannot tell, or no rule). */
 function readAllowed(L: TsLayout, ag: AggregateIR, sample: Record<string, unknown>): boolean | undefined {
   const sec = L.model.security;
-  const rule = ag.authorize?.allowIf !== undefined ? L.ca.exprs.get(formatPath([...ag.authorize.path, "allow_if"])) : undefined;
+  const rule = principalAuthorize(ag.authorize)?.typed?.allowIf;
   if (!sec || !rule) return undefined;
-  const v = evaluateOnValues(rule, sample, makePrincipal(sec, { roles: sec.roles, claims: {} }));
+  const v = evaluateOnValues(rule, sample, makePrincipal(sec, { roles: roleNames(sec), claims: {} }));
   return typeof v === "boolean" ? v : undefined;
 }
 
 /** An endpoint with a rate limit: its request (unwired, so it answers 404 after taking a token) and limit. */
 function limitedEndpoint(L: TsLayout): { name: string; method: "GET" | "POST"; path: string; limit: RateLimitIR; secured: boolean } | undefined {
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   for (const uc of servedUseCases(L)) {
     const limit = effectiveLimit(L, uc, L.scopeOf(uc));
     if (limit) return { name: uc.name, method: "POST", path: useCasePath(api, L, uc), limit, secured: requiresPrincipal(uc) };
@@ -546,7 +613,7 @@ function effectiveLimit(L: TsLayout, owner: { authorize?: AuthorizeIR; rateLimit
 
 function securityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): void {
   const sec = L.model.security!;
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const key = contextKey(L);
   const isProtected = servedUseCases(L).filter((u) => requiresPrincipal(u) && u.scenarios.length);
   const uc = isProtected[0];
@@ -591,15 +658,15 @@ function securityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): v
       c.line("expect(statuses).toEqual([401]);");
     }, ");");
   }
-  const withRoles = isProtected.find((u) => (u.authorize!.roles.length || u.authorize!.permissions?.length) && L.scopeOf(u) !== "cross_tenant");
+  const withRoles = isProtected.find((u) => (principalAuthorize(u.authorize)!.roles.length || principalAuthorize(u.authorize)!.permissions?.length) && L.scopeOf(u) !== "cross_tenant");
   if (withRoles) {
     const sc = withRoles.scenarios[0]!;
     imp.value(L.security, "NotAuthorized");
     imp.value(L.contextTesting, "expectRejects");
     imp.value("@tanstack/react-query", "MutationObserver");
-    const roles = otherRoles(sec, withRoles.authorize!);
+    const roles = otherRoles(sec, principalAuthorize(withRoles.authorize)!);
     sep();
-    const a = withRoles.authorize!;
+    const a = principalAuthorize(withRoles.authorize)!;
     const required = [...a.roles, ...(a.permissions ?? [])];
     const rolesOnly = !a.permissions?.length;
     c.doc(`A principal without ${required.join(" / ")} is refused by ${withRoles.name}: 403, and the client rejects with NotAuthorized.`);
@@ -624,11 +691,11 @@ function securityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): v
  */
 function tenancyTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): void {
   const sec = L.model.security!;
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const uc = servedUseCases(L).find((u) => L.scopeOf(u) === "tenant" && requiresPrincipal(u));
   if (!uc) return;
   const url = tsString(`${ORIGIN}${useCasePath(api, L, uc)}`);
-  const tenantless = principalLiteral(L, { ...makePrincipal(sec, { roles: sec.roles, claims: {} }), tenant: null }, imp);
+  const tenantless = principalLiteral(L, { ...makePrincipal(sec, { roles: roleNames(sec), claims: {} }), tenant: null }, imp);
   sep();
   c.doc(
     `\`POST ${useCasePath(api, L, uc)}\` runs in the caller's tenant: a valid token that names no active tenant (claim ${sec.tenancy!.claim}) answers 401 with \`error="invalid_token"\` before anything runs.`,
@@ -669,7 +736,7 @@ function tenancyTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): vo
     `\`POST ${useCasePath(api, L, limited)}\` counts ${limit.requests} request(s) per tenant: when one tenant has used up its bucket (429), another tenant's requests still pass (noisy-neighbour isolation).`,
   );
   c.block(`test(${tsString(`tenancy: the rate limit of ${limited.name} is per tenant`)}, async () =>`, () => {
-    c.line(`const other = ${principalLiteral(L, { ...makePrincipal(sec, { roles: sec.roles, claims: {}, platformRoles: sec.platformRoles.map((d) => d.name) }), tenant: otherTenant(L) }, imp)};`);
+    c.line(`const other = ${principalLiteral(L, { ...makePrincipal(sec, { roles: roleNames(sec), claims: {}, platformRoles: sec.platformRoles.map((d) => d.name) }), tenant: otherTenant(L) }, imp)};`);
     c.line("const handler = createApiHandler(");
     c.indent(() => {
       c.line("{},");
@@ -740,9 +807,9 @@ function rateLimitTest(L: TsLayout, c: Code, imp: TsImports, sep: () => void, li
  */
 function querySecurityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => void): void {
   const sec = L.model.security!;
-  const api = L.model.generation.typescript.api!;
+  const api = typescriptSettings(L.model.generation).api!;
   const key = contextKey(L);
-  const plans = contextPlans(L);
+  const plans = contextQueryPlans(L);
   const pq = plans.find((p) => protectedQuery(L, p));
   if (pq) {
     const ag = pq.aggregate;
@@ -793,7 +860,7 @@ function querySecurityTests(L: TsLayout, c: Code, imp: TsImports, sep: () => voi
         c.line("expect(statuses).toEqual([401]);");
       }
     }, ");");
-    const auth = pq.query.authorize!;
+    const auth = principalAuthorize(pq.query.authorize)!;
     if ((auth.roles.length || auth.permissions?.length) && (sample || !required)) {
       const base = scenarioPrincipal(sec, pq.query, sample ?? { given: {} });
       const lacking = makePrincipal(sec, { id: base.id, roles: otherRoles(sec, auth), claims: base.claims, ...(base.tenant !== undefined ? { tenant: base.tenant } : {}) });

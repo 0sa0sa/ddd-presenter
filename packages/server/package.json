@@ -5,6 +5,7 @@
   "main": "src/app.ts",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.128.0",
+    "@ddd/board": "workspace:*",
     "@ddd/core": "workspace:*",
     "@ddd/generator": "workspace:*",
     "@ddd/verify": "workspace:*",

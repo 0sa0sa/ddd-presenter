@@ -1,5 +1,5 @@
 /** Immutable board operations used by the canvas (framework-free, unit-tested). */
-import { itemsInFrame, retargetGhosts, STICKY_KINDS, type Board, type BoardConnector, type BoardGhost, type BoardLane, type BoardFrame, type BoardItem, type StickyKind } from "@ddd/core";
+import { itemsInFrame, retargetGhosts, STICKY_KINDS, type Board, type BoardConnector, type BoardGhost, type BoardLane, type BoardFrame, type BoardItem, type StickyKind } from "@ddd/board";
 
 let counter = 0;
 export function newId(prefix: string): string {

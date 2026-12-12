@@ -35,7 +35,6 @@ from cleaning_platform.generated.cleaning_staff.testing import (
     CapturingEventPublisher,
     FakeUnitOfWork,
     FixedClock,
-    InMemoryCleaningStaffInvitationRepository,
     InMemorySearchInvitationsReader,
     SequentialIds,
     StubExtensions,
@@ -45,10 +44,9 @@ from cleaning_platform.generated.security import Principal
 
 TENANT = UUID("00000000-0000-4000-8000-0000000000a1")
 uow = FakeUnitOfWork()
-repo = InMemoryCleaningStaffInvitationRepository(uow)
+repo = uow.cleaning_staff_invitation_repository
 ids = [UUID("00000000-0000-0000-0000-0000000000aa"), UUID("00000000-0000-0000-0000-0000000000ab"), UUID("00000000-0000-0000-0000-0000000000ac")]
 issue = IssueInvitationUseCase(
-    cleaning_staff_invitation_repository=repo,
     clock=FixedClock(datetime(2026, 1, 1, 10, tzinfo=UTC)),
     ids=SequentialIds(ids),
     extensions=StubExtensions(),

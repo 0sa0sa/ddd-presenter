@@ -1,15 +1,18 @@
 /**
- * Language service for *.ddd.yaml: completion, hover, go-to-definition and rename.
+ * Language service for *.ddd.yaml: completion, hover and go-to-definition. Rename (both formats) is in
+ * symbol-service.ts.
  * Pure and browser-safe; used by the Web editor and by the Language Server (VS Code).
  */
-import { applyEdits, type EditResult } from "./edit.ts";
 import { RELATIONSHIP_PATTERNS, type AggregateIR, type ContextIR, type EntityIR, type FactoryIR, type ModelIR, type OperationIR, type PolicyIR, type StateGuardIR, type StepIR, type UseCaseIR, type ValueObjectIR } from "./ir.ts";
 import { parseModel, type ParseResult } from "./parse.ts";
-import type { QueryIR } from "./queries.ts";
-import { PRIMITIVES, resolveType, typeToString, type Type } from "./types.ts";
+import type { QueryIR } from "./ir.ts";
+import { nonOptional, PRIMITIVES, resolveType, typeToString, type Type } from "./types.ts";
 import { analyzeModel, parseEventRef, type Analysis } from "./validate.ts";
-import { formatPath, type Path } from "./diagnostics.ts";
-import { allPermissions } from "./security.ts";
+import type { Path } from "./diagnostics.ts";
+import { roleNames, allPermissions } from "./security.ts";
+import { wordAt } from "./split/language.ts";
+import type { Indexed } from "./symbol-service.ts";
+import type { SymbolDecl } from "./symbols.ts";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -815,7 +818,7 @@ function letsBefore(steps: StepIR[], s: Snapshot, ctx: ContextIR, out = new Map<
     const r = s.parsed.rangeOf(st.path);
     if (r && r[0] > s.offset) break;
     if (st.kind === "let" && !(r && r[1] >= s.offset)) {
-      const t = s.analysis?.contexts.get(ctx.name)?.exprs.get(formatPath([...st.path, "value"]))?.type;
+      const t = s.analysis && st.typed?.value?.type;
       if (t) out.set(st.name, t);
     }
     if (st.kind === "if") {
@@ -838,7 +841,7 @@ function itemTypeIn(s: Snapshot, ctx: ContextIR, env: ExprEnvInfo, before: strin
     for (const ch of rest) depth += ch === "(" ? 1 : ch === ")" ? -1 : 0;
     if (depth <= 0) continue;
     const t = typeOfPath(s, ctx, env, m[1]!);
-    const b = t && unwrap(t);
+    const b = t && nonOptional(t);
     if (b?.k === "list") found = b.item;
   }
   return found;
@@ -866,10 +869,6 @@ function exprEnv(s: Snapshot, scope: Scope, pos: Extract<Position, { kind: "valu
   if (member) env.params = paramMap(ctx, member.parameters, scope.aggregate?.name);
   env.guardsBare = pos.container === "require" || pos.key === "require";
   return env;
-}
-
-function unwrap(t: Type): Type {
-  return t.k === "optional" ? t.inner : t;
 }
 
 // ---------------------------------------------------------------------------
@@ -966,7 +965,7 @@ function valueCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
       { label: "off", kind: "value" as const, detail: "生成しない（アプリのロールを BYPASSRLS なしにできないマネージド DB など）", sortRank: 1 },
     ];
   if (c === "security:tenancy" && key === "isolation") return [{ label: "row", kind: "value" as const, detail: "共有スキーマ + tenant_id 列 + PostgreSQL の行レベルセキュリティ", sortRank: 0 }];
-  if (c === "roleDef" && key === "inherits") return (s.model?.security?.roles ?? []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" }));
+  if (c === "roleDef" && key === "inherits") return (s.model?.security ? roleNames(s.model.security) : []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" }));
   if ((c === "authorize" || c === "queryAuthorize") && key === "permissions" && s.model?.security)
     return allPermissions(s.model.security).map((p) => ({ label: p, kind: "value" as const, detail: "権限" }));
   if (c === "authorize" && key === "cross_tenant") return [{ label: "true", kind: "value" as const, detail: "入力の tenant_id のテナントで動く（プラットフォームのロールだけ）", sortRank: 0 }];
@@ -993,7 +992,7 @@ function valueCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
   }
   if (((c === "authorize" || c === "queryAuthorize") && key === "roles") || (c === "given:principal" && key === "roles"))
     return [
-      ...(s.model?.security?.roles ?? []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" })),
+      ...(s.model?.security ? roleNames(s.model.security) : []).map((r) => ({ label: r, kind: "value" as const, detail: "ロール" })),
       ...(c === "given:principal" ? [] : (s.model?.security?.platformRoles ?? []).map((r) => ({ label: r.name, kind: "value" as const, detail: "プラットフォームのロール" }))),
     ];
   if (c === "authorize" && key === "allow_if" && s.model?.security) {
@@ -1002,8 +1001,8 @@ function valueCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
       { label: "principal.id", kind: "variable", detail: sec.principal.idType, sortRank: 0 },
       { label: "principal.roles", kind: "variable", detail: "List[String]", sortRank: 0 },
       ...sec.principal.claims.map((cl) => ({ label: `principal.${cl.name}`, kind: "variable" as const, detail: cl.required ? cl.type : `Optional[${cl.type}]`, sortRank: 0 })),
-      ...sec.roles.map((r) => ({ label: `has_role(principal, ${r})`, kind: "function" as const, detail: "Boolean", sortRank: 1 })),
-      ...(sec.roleDefs || sec.platformRoles.length ? allPermissions(sec).map((p) => ({ label: `has_permission(principal, "${p}")`, kind: "function" as const, detail: "Boolean", sortRank: 1 })) : []),
+      ...roleNames(sec).map((r) => ({ label: `has_role(principal, ${r})`, kind: "function" as const, detail: "Boolean", sortRank: 1 })),
+      ...(sec.rolesForm === "map" || sec.platformRoles.length ? allPermissions(sec).map((p) => ({ label: `has_permission(principal, "${p}")`, kind: "function" as const, detail: "Boolean", sortRank: 1 })) : []),
     ];
 
     return [...principal, ...expressionCompletions(s, scope, pos)];
@@ -1138,7 +1137,7 @@ function queryCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { ki
     const out: CompletionItem[] = [];
     const visit = (owner: string | undefined, prefix: string, depth: number) => {
       for (const [name, t] of fieldTypesOf(s, owner)) {
-        const b = unwrap(t);
+        const b = nonOptional(t);
         if (b.k === "vo" && t.k !== "optional" && depth < 3) visit(b.name, `${prefix}${name}.`, depth + 1);
         else if (b.k === "primitive" || b.k === "enum" || b.k === "ref") out.push({ label: `${prefix}${name}`, kind: "field", detail: typeToString(t) });
       }
@@ -1191,7 +1190,7 @@ function eventPathType(s: Snapshot, ev: NonNullable<ReturnType<typeof policyEven
   let owner = ev.info.name;
   for (const seg of segs) {
     const t = fields.get(seg);
-    const b = t && unwrap(t);
+    const b = t && nonOptional(t);
     if (!b || (b.k !== "vo" && b.k !== "entity")) return undefined;
     owner = b.name;
     fields = s.analysis?.contexts.get(ev.ctx.name)?.fieldTypes.get(b.name) ?? new Map();
@@ -1214,7 +1213,7 @@ function policyArgCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, 
   const items: CompletionItem[] = [];
   const uc = ctx?.useCases.find((u) => u.name === scope.policy?.run);
   const input = uc && fieldTypesOf(s, uc.command).get(pos.key);
-  const b = input && unwrap(input);
+  const b = input && nonOptional(input);
   if (b?.k === "enum") for (const v of ctx?.enums.find((e) => e.name === b.name)?.values ?? []) items.push({ label: v, kind: "enumValue", detail: b.name, sortRank: 0 });
   if (ev) items.push({ label: "event", kind: "variable", detail: `${ev.ctx.name}.${ev.info.name}`, insertText: "event.", sortRank: 1 });
   items.push({ label: "clock", kind: "port", detail: "clock.now → DateTime", insertText: "clock.now", sortRank: 3 }, { label: "ids", kind: "port", detail: "ids.new → UUID", insertText: "ids.new", sortRank: 3 });
@@ -1306,7 +1305,7 @@ function typeOfPath(s: Snapshot, ctx: ContextIR, env: ExprEnvInfo, path: string)
   let t: Type | undefined = head === "item" && env.item ? env.item : (env.params.get(head!) ?? env.locals.get(head!) ?? env.fields.get(head!));
   for (const seg of rest) {
     if (!t) return undefined;
-    const b = unwrap(t);
+    const b = nonOptional(t);
     const owner = b.k === "vo" || b.k === "entity" || b.k === "aggregate" ? b.name : undefined;
     t = fieldTypesOf(s, owner).get(seg);
   }
@@ -1317,12 +1316,12 @@ function expectedEnumType(s: Snapshot, ctx: ContextIR, env: ExprEnvInfo, pos: Ex
   const cmp = /([A-Za-z_][\w.]*)\s*(==|!=)\s*$/.exec(before);
   if (cmp) {
     const t = typeOfPath(s, ctx, env, cmp[1]!);
-    const b = t && unwrap(t);
+    const b = t && nonOptional(t);
     if (b?.k === "enum") return b.name;
   }
   if (pos.container === "exprMap:changes" || pos.container === "exprMap:factoryFields") {
     const t = fieldTypesOf(s, resolveScopeOwner(s)).get(pos.key);
-    const b = t && unwrap(t);
+    const b = t && nonOptional(t);
     if (b?.k === "enum") return b.name;
   }
   return undefined;
@@ -1340,7 +1339,7 @@ function memberCompletions(s: Snapshot, ctx: ContextIR, env: ExprEnvInfo, path: 
   if (en && !env.fields.has(path) && !env.locals.has(path)) return en.values.map((v) => ({ label: v, kind: "enumValue" as const, detail: en.name }));
   const t = typeOfPath(s, ctx, env, path);
   if (!t) return [];
-  const b = unwrap(t);
+  const b = nonOptional(t);
   const items: CompletionItem[] = [];
   if (b.k === "vo" || b.k === "entity" || b.k === "aggregate") {
     for (const [n, ft] of fieldTypesOf(s, b.name)) items.push({ label: n, kind: "field", detail: typeToString(ft) });
@@ -1360,7 +1359,7 @@ function dataCompletions(s: Snapshot, scope: Scope, pos: Extract<Position, { kin
   if (!ctx) return [];
   const owner = dataOwner(s, scope, pos.container);
   const t = fieldTypesOf(s, owner).get(pos.key);
-  const b = t && unwrap(t);
+  const b = t && nonOptional(t);
   if (b?.k === "enum") return (ctx.enums.find((e) => e.name === b.name)?.values ?? []).map((v) => ({ label: v, kind: "enumValue" as const, detail: b.name }));
   if (b?.k === "primitive" && b.name === "Boolean") return [{ label: "true", kind: "value" }, { label: "false", kind: "value" }];
   return [];
@@ -1487,15 +1486,6 @@ type SymbolRef =
   | { kind: "useCase"; ctx: ContextIR; useCase: UseCaseIR }
   | { kind: "pattern"; name: string };
 
-function wordAt(text: string, offset: number): { from: number; to: number; word: string } | undefined {
-  let from = offset;
-  let to = offset;
-  while (from > 0 && /[A-Za-z0-9_]/.test(text[from - 1]!)) from--;
-  while (to < text.length && /[A-Za-z0-9_]/.test(text[to]!)) to++;
-  if (from === to) return undefined;
-  return { from, to, word: text.slice(from, to) };
-}
-
 function symbolAt(text: string, offset: number): { ref: SymbolRef; from: number; to: number } | undefined {
   const w = wordAt(text, offset);
   if (!w) return undefined;
@@ -1591,7 +1581,7 @@ function symbolAt(text: string, offset: number): { ref: SymbolRef; from: number;
       if (en) return { ref: { kind: "enumValue", ctx, enumName: en.name, value: name }, ...w };
       if (base === "clock" || base === "ids") return { ref: { kind: "port", name: `${base}.${name}` }, ...w };
       const t = typeOfPath(s, ctx, env, base);
-      const b = t && unwrap(t);
+      const b = t && nonOptional(t);
       if (b && (b.k === "vo" || b.k === "entity" || b.k === "aggregate")) {
         if (b.k === "aggregate") {
           const ag = ctx.aggregates.find((a) => a.name === b.name);
@@ -1650,7 +1640,7 @@ function symbolAt(text: string, offset: number): { ref: SymbolRef; from: number;
   if (pos.container.startsWith("data:")) {
     const owner = dataOwner(s, scope, pos.container);
     const t = fieldTypesOf(s, owner).get(pos.key);
-    const b = t && unwrap(t);
+    const b = t && nonOptional(t);
     if (b?.k === "enum" && ctx.enums.find((e) => e.name === b.name)?.values.includes(name)) return { ref: { kind: "enumValue", ctx, enumName: b.name, value: name }, ...w };
   }
   if (isType(name)) return { ref: { kind: "type", ctx, name }, ...w };
@@ -1789,20 +1779,58 @@ export function definition(text: string, offset: number): DefinitionResult | und
   return r ? { from: r[0], to: r[1] } : undefined;
 }
 
-export type RenameCheck = { ok: true; from: number; to: number; name: string } | { ok: false; error: string };
-
-/** Whether the symbol at `offset` can be renamed (types and state guards update every reference). */
-export function prepareRename(text: string, offset: number): RenameCheck {
-  const sym = symbolAt(text, offset);
-  if (!sym) return { ok: false, error: "名前を変更できる要素がありません" };
-  if (sym.ref.kind === "type" || sym.ref.kind === "guard") return { ok: true, from: sym.from, to: sym.to, name: text.slice(sym.from, sym.to) };
-  return { ok: false, error: "名前の一括変更に対応しているのは型（Aggregate / Entity / Value object / Enum / Error / Event）と State guard です" };
-}
-
-export function rename(text: string, offset: number, newName: string): EditResult {
-  const sym = symbolAt(text, offset);
-  if (!sym) return { ok: false, error: "名前を変更できる要素がありません" };
-  if (sym.ref.kind === "type") return applyEdits(text, [{ op: "renameType", context: sym.ref.ctx.name, from: sym.ref.name, to: newName }]);
-  if (sym.ref.kind === "guard") return applyEdits(text, [{ op: "renameGuard", context: sym.ref.ctx.name, aggregate: sym.ref.aggregate.name, from: sym.ref.guard.name, to: newName }]);
-  return { ok: false, error: prepareRename(text, offset).ok ? "" : "この要素の名前は一括変更できません" };
+/** The hover text of a declared symbol (the same text in both formats). */
+export function describeSymbol(ix: Pick<Indexed, "model" | "analysis">, decl: SymbolDecl): string | undefined {
+  const ctx = ix.model?.contexts.find((c) => c.name === decl.context);
+  if (!ctx) return undefined;
+  const aggregate = ctx.aggregates.find((a) => a.name === decl.owner);
+  let ref: SymbolRef | undefined;
+  switch (decl.kind) {
+    case "error":
+    case "enum":
+    case "valueObject":
+    case "aggregate":
+    case "entity":
+    case "event":
+    case "command":
+      ref = { kind: "type", ctx, name: decl.name };
+      break;
+    case "guard": {
+      const guard = aggregate?.stateGuards.find((g) => g.name === decl.name);
+      if (aggregate && guard) ref = { kind: "guard", ctx, aggregate, guard };
+      break;
+    }
+    case "factory":
+    case "operation": {
+      const op = (decl.kind === "factory" ? aggregate?.factories : aggregate?.operations)?.find((o) => o.name === decl.name);
+      if (aggregate && op) ref = { kind: "operation", ctx, aggregate, op };
+      break;
+    }
+    case "extension":
+      ref = { kind: "extension", ctx, name: decl.name };
+      break;
+    case "enumValue":
+      ref = { kind: "enumValue", ctx, enumName: decl.owner!, value: decl.name };
+      break;
+    case "field":
+      ref = { kind: "field", ctx, owner: decl.owner!, name: decl.name };
+      break;
+    case "context":
+      ref = { kind: "context", ctx };
+      break;
+    case "useCase": {
+      const useCase = ctx.useCases.find((u) => u.name === decl.name);
+      if (useCase) ref = { kind: "useCase", ctx, useCase };
+      break;
+    }
+    case "query": {
+      const q = ctx.queries.find((x) => x.name === decl.name);
+      return q && `**${q.name}** — Query（${q.from} を読む）${q.description ? `\n\n${q.description}` : ""}`;
+    }
+    case "policy": {
+      const p = ctx.policies.find((x) => x.name === decl.name);
+      return p && `**${p.name}** — Policy（${p.when} → ${p.run}）${p.description ? `\n\n${p.description}` : ""}`;
+    }
+  }
+  return ref && describe(ref, { analysis: ix.analysis, model: ix.model }).markdown;
 }

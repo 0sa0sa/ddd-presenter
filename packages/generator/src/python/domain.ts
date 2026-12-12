@@ -1,6 +1,7 @@
-import { formatPath, resolveType, typeToString, type AggregateIR, type Constraints, type EntityIR, type EventEmissionIR, type FieldIR, type InvariantIR, type Type, type ValueObjectIR } from "@ddd/core";
+import { operationPlan, principalAuthorize, recordPlan, typeToString, type AggregateIR, type Constraints, type EntityIR, type FieldIR, type InvariantIR, type PlannedEvent, type ValueObjectIR } from "@ddd/core";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { Code, emitAs, emitExpr, emitNegated, enumMember, MAX_LINE, pyString, pyType, type Imports } from "./support.ts";
+import { namedDeps, paramTypes, topoSort } from "../shared.ts";
 
 export interface PyFile {
   path: string;
@@ -41,7 +42,7 @@ export function fieldLines(L: Layout, owner: string, fields: FieldIR[], imp: Imp
   for (const f of fields) {
     const t = types.get(f.name);
     if (!t) continue;
-    const ann = pyType(t, imp, L.typeModule, { field: true });
+    const ann = pyType(t, imp, L.typeModule, { field: true, runtime: L.runtime });
     const args = fieldArgs(f.constraints);
     if (f.description) args.push(`description=${pyString(f.description)}`);
     if (t.k === "optional" && args.length === 0) {
@@ -68,7 +69,7 @@ function errorDetails(identity: string | undefined, self: string, extra: Record<
 
 function invariantMethods(L: Layout, c: Code, owner: string, identity: string | undefined, invariants: InvariantIR[], imp: Imports): void {
   for (const inv of invariants) {
-    const e = L.ca.exprs.get(formatPath([...inv.path, "expression"]))!;
+    const e = inv.typed!.expression!;
     imp.from(L.mod("errors"), inv.error);
     c.line();
     c.line(`def _invariant_${inv.name}(self) -> None:`);
@@ -80,8 +81,7 @@ function invariantMethods(L: Layout, c: Code, owner: string, identity: string | 
   }
 }
 
-function constructValidator(c: Code, invariants: InvariantIR[], imp: Imports): void {
-  const construct = invariants.filter((i) => i.checkOn.includes("construct"));
+function constructValidator(c: Code, construct: InvariantIR[], imp: Imports): void {
   if (!construct.length) return;
   imp.from("pydantic", "model_validator");
   imp.from("typing", "Self");
@@ -93,35 +93,6 @@ function constructValidator(c: Code, invariants: InvariantIR[], imp: Imports): v
     for (const i of construct) c.line(`self._invariant_${i.name}()`);
     c.line("return self");
   });
-}
-
-function topoSort<T extends { name: string }>(items: T[], deps: (t: T) => string[]): T[] {
-  const byName = new Map(items.map((i) => [i.name, i]));
-  const out: T[] = [];
-  const seen = new Set<string>();
-  const visit = (t: T, stack: Set<string>) => {
-    if (seen.has(t.name) || stack.has(t.name)) return;
-    stack.add(t.name);
-    for (const d of deps(t)) {
-      const x = byName.get(d);
-      if (x) visit(x, stack);
-    }
-    seen.add(t.name);
-    out.push(t);
-  };
-  for (const i of items) visit(i, new Set());
-  return out;
-}
-
-function namedDeps(types: Map<string, Type>): string[] {
-  const out: string[] = [];
-  const walk = (t: Type) => {
-    if (t.k === "optional") walk(t.inner);
-    else if (t.k === "list") walk(t.item);
-    else if (t.k === "vo" || t.k === "entity") out.push(t.name);
-  };
-  types.forEach(walk);
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +173,7 @@ function valueObject(L: Layout, c: Code, vo: ValueObjectIR, imp: Imports): void 
       c.line(`def _normalize_${field}(cls, value: object) -> object:`);
       c.indent(() => c.line(`return ${expr} if isinstance(value, str) else value`));
     }
-    constructValidator(c, vo.invariants, imp);
+    constructValidator(c, recordPlan(vo, false).construct, imp);
     invariantMethods(L, c, vo.name, undefined, vo.invariants, imp);
   });
 }
@@ -227,7 +198,7 @@ export function entitiesFile(L: Layout): PyFile {
       c.line(`identity_field: ClassVar[str] = ${pyString(e.identity)}`);
       c.line();
       c.lines_(fieldLines(L, e.name, e.fields, imp));
-      constructValidator(c, e.invariants, imp);
+      constructValidator(c, recordPlan(e, false).construct, imp);
       invariantMethods(L, c, e.name, e.identity, e.invariants, imp);
     });
   }
@@ -262,7 +233,7 @@ export function eventsFile(L: Layout): PyFile {
         c.line("tenant_id: TenantId");
       }
       for (const f of ev.fields) {
-        const ann = pyType(f.type, imp, L.typeModule, { field: true });
+        const ann = pyType(f.type, imp, L.typeModule, { field: true, runtime: L.runtime });
         c.line(`${f.name}: ${ann}${f.type.k === "optional" ? " = None" : ""}`);
       }
     });
@@ -314,7 +285,7 @@ export function commandsFile(L: Layout): PyFile {
     c.line().line();
     c.line(`class ${uc.command}(DomainModel):`);
     // A cross-tenant use case names the tenant it acts in (docs/09 §22).
-    const target = !!uc.authorize?.crossTenant && !!L.model.security?.tenancy;
+    const target = !!principalAuthorize(uc.authorize)?.crossTenant && !!L.model.security?.tenancy;
     c.indent(() => {
       c.docstring(`Input of use case \`${uc.name}\`${uc.actor ? ` (actor: ${uc.actor})` : ""}.${target ? "\n\n`tenant_id` is the tenant it acts in (cross-tenant: platform roles only)." : ""}`);
       if (uc.input.length || target) c.line();
@@ -349,24 +320,7 @@ function paramSig(L: Layout, params: { name: string; type: string; required: boo
     .join(", ");
 }
 
-export function paramTypes(L: Layout, owner: AggregateIR | undefined, params: { name: string; type: string; required: boolean }[]): Map<string, Type> {
-  // Parameter types are resolved the same way as fields; reuse the resolver through core.
-  const m = new Map<string, Type>();
-  for (const p of params) {
-    const r = resolve(L, p.type, owner?.name);
-    m.set(p.name, p.required ? r : { k: "optional", inner: r });
-  }
-  return m;
-}
-
-function resolve(L: Layout, src: string, aggregate?: string): Type {
-  const r = resolveType(src, { context: L.ca.ir, aggregate });
-  if (!r.ok) throw new Error(`unresolved type ${src} (model must be validated before generation)`);
-  return r.type;
-}
-
 function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
-  const X = (p: (string | number)[]) => L.ca.exprs.get(formatPath(p));
   c.line().line();
   c.line(`class ${ag.name}(AggregateRoot):`);
   c.indent(() => {
@@ -386,13 +340,13 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
     c.lines_(fieldLines(L, ag.name, ag.fields, imp));
 
     // -- invariants
-    constructValidator(c, ag.invariants, imp);
-    const transitionOnly = ag.invariants.filter((i) => i.checkOn.includes("transition") && !i.checkOn.includes("construct"));
+    const record = recordPlan(ag, true);
+    constructValidator(c, record.construct, imp);
     c.line();
     c.line("def _check_transition_invariants(self) -> None:");
     c.indent(() => {
       c.docstring("Invariants checked only after a state transition (construct-time ones already ran).");
-      for (const i of transitionOnly) c.line(`self._invariant_${i.name}()`);
+      for (const i of record.transition) c.line(`self._invariant_${i.name}()`);
     });
     invariantMethods(L, c, ag.name, ag.identity, ag.invariants, imp);
 
@@ -401,9 +355,9 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
       imp.from(L.runtime, "StateGuard");
       imp.from(L.mod("errors"), g.error);
       const sig = paramSig(L, g.parameters, ag, imp);
-      const e = X([...g.path, "expression"])!;
+      const e = g.typed!.expression!;
       const usedBy = ag.operations.filter((op) => op.require.some((_, i) => {
-        const r = X([...op.path, "require", i]);
+        const r = op.typed?.require[i];
         return r?.t === "guard" && r.guard === g.name;
       }));
       c.line();
@@ -425,6 +379,7 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
 
     // -- factories
     for (const f of ag.factories) {
+      const plan = operationPlan(L.ca, ag, f, "factory");
       imp.from(L.runtime, "Transition");
       const sig = [...(tenant ? ["tenant_id: TenantId"] : []), ...(f.parameters.length ? [paramSig(L, f.parameters, ag, imp)] : [])].join(", ");
       c.line();
@@ -437,17 +392,16 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
         c.docstring(d.join("\n"));
         const args = [
           ...(tenant ? ["tenant_id=tenant_id"] : []),
-          ...ag.fields
-            .filter((fd) => f.fields[fd.name] !== undefined)
-            .map((fd) => `${fd.name}=${emitAs(X([...f.path, "fields", fd.name])!, L.fieldTypes(ag.name).get(fd.name), L.exprCtx(imp, "cls"))}`),
+          ...plan.values.map(({ field, expr }) => `${field.name}=${emitAs(expr, L.fieldTypes(ag.name).get(field.name), L.exprCtx(imp, "cls"))}`),
         ];
         c.line(`aggregate = cls(${args.join(", ")})`);
-        emitEvents(L, c, ag, f.emits, new Set(f.parameters.map((p) => p.name)), imp);
+        emitEvents(L, c, ag, plan.events, new Set(f.parameters.map((p) => p.name)), imp);
       });
     }
 
     // -- operations
     for (const op of ag.operations) {
+      const plan = operationPlan(L.ca, ag, op, "operation");
       imp.from(L.runtime, "Transition");
       const sig = paramSig(L, op.parameters, ag, imp);
       c.line();
@@ -460,40 +414,34 @@ function aggregate(L: Layout, c: Code, ag: AggregateIR, imp: Imports): void {
         if (op.emits.length) d.push(`Emits: ${op.emits.map((e) => e.name).join(", ")}`);
         d.push("Invariants are checked on the candidate state before it is returned.");
         c.docstring(d.join("\n"));
-        op.require.forEach((_, i) => {
-          const r = X([...op.path, "require", i])!;
-          c.line(emitExpr(r, L.exprCtx(imp, "self", { guardMode: "assert_holds" })));
-        });
-        const changes = ag.fields
-          .filter((fd) => op.changes[fd.name] !== undefined)
-          .map((fd) => `${fd.name}=${emitExpr(X([...op.path, "changes", fd.name])!, L.exprCtx(imp, "self"))}`);
+        for (const r of plan.guards) c.line(emitExpr(r, L.exprCtx(imp, "self", { guardMode: "assert_holds" })));
+        const changes = plan.values.map(({ field, expr }) => `${field.name}=${emitExpr(expr, L.exprCtx(imp, "self"))}`);
         c.line(`aggregate = self._replace(${changes.join(", ")})`);
         c.line("aggregate._check_transition_invariants()");
-        emitEvents(L, c, ag, op.emits, new Set(op.parameters.map((p) => p.name)), imp);
+        emitEvents(L, c, ag, plan.events, new Set(op.parameters.map((p) => p.name)), imp);
       });
     }
   });
 }
 
-function emitEvents(L: Layout, c: Code, ag: AggregateIR, emits: EventEmissionIR[], params: Set<string>, imp: Imports): void {
+function emitEvents(L: Layout, c: Code, ag: AggregateIR, emits: PlannedEvent[], params: Set<string>, imp: Imports): void {
   if (!emits.length) {
     c.line("return Transition(aggregate=aggregate)");
     return;
   }
   imp.from(L.runtime, "DomainEvent");
   c.line("events: list[DomainEvent] = []");
-  for (const em of emits) {
+  for (const { emission: em, when, fields } of emits) {
     imp.from(L.mod("events"), em.name);
-    const args = em.fields.map((fd) => {
-      if (fd.value !== undefined) return `${fd.name}=${emitExpr(L.ca.exprs.get(formatPath([...fd.path, "value"]))!, L.exprCtx(imp, "aggregate"))}`;
+    const args = fields.map((fd) => {
+      if (fd.value) return `${fd.name}=${emitExpr(fd.value, L.exprCtx(imp, "aggregate"))}`;
       return `${fd.name}=${params.has(fd.name) ? fd.name : `aggregate.${fd.name}`}`;
     });
     // Events of tenant-scoped aggregates carry the tenant, so their consumers (policies) act in it.
     if (L.tenantScopedEvent(em.name)) args.unshift("tenant_id=aggregate.tenant_id");
     const create = `events.append(${em.name}(${args.join(", ")}))`;
-    if (em.when !== undefined) {
-      const w = L.ca.exprs.get(formatPath([...em.path, "when"]))!;
-      c.line(`if ${emitExpr(w, L.exprCtx(imp, "aggregate"))}:`);
+    if (when) {
+      c.line(`if ${emitExpr(when, L.exprCtx(imp, "aggregate"))}:`);
       c.indent(() => c.line(create));
     } else {
       c.line(create);
@@ -538,7 +486,7 @@ export function rulesFile(L: Layout): PyFile {
     for (const ag of L.ca.ir.aggregates) {
       for (const g of ag.stateGuards) {
         const applied = ag.operations.filter((op) => op.require.some((_, i) => {
-          const r = L.ca.exprs.get(formatPath([...op.path, "require", i]));
+          const r = op.typed?.require[i];
           return r?.t === "guard" && r.guard === g.name;
         }));
         c.line(`Rule(${pyString(g.name)}, "state_guard", ${pyString(ag.name)}, ${pyString(g.expression)}, ${pyString(g.error)}, (), ${tuple(applied.map((a) => a.name))}),`);

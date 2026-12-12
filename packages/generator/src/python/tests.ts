@@ -1,14 +1,12 @@
 import {
+  tenantIdType,
   claimType,
   DEFAULT_TENANT_IDS,
   deriveViolations,
   derivedTestName,
-  makePrincipal,
   OTHER_TENANT_IDS,
-  otherRoles,
-  scenarioPrincipal,
+  principalAuthorize,
   TENANT_FIELD,
-  usesPermissions,
   type ResolvedPrincipal,
   type AggregateIR,
   type AggregateScenarioIR,
@@ -18,12 +16,14 @@ import {
   type UseCaseScenarioIR,
 } from "@ddd/core";
 
-import { depParams, repoAttr, resolveReturn, useCaseAuthorization, useCaseDeps } from "./application.ts";
+import { depParams, repoAttr, resolveReturn } from "./application.ts";
 import { securityModule } from "./security.ts";
-import { paramTypes, type PyFile } from "./domain.ts";
+import type { PyFile } from "./domain.ts";
 import { assemble, ModuleImports, type Layout } from "./layout.ts";
 import { pyInMemoryReaders } from "./queries.ts";
-import { assertEquals, Code, Imports, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
+import { assertEquals, Code, EXIT_PARAMS, Imports, MAX_LINE, pascal, pyString, pyType, pyValue, type ValueContext } from "./support.ts";
+import { describeThen, errorHome, paramTypes, scenarioDoc, useCaseAuthorization, useCaseDeps } from "../shared.ts";
+import { aggregateScenarioPlan, otherTenantCase, scenarioCaller, scenarioTenant, useCaseRefusals, type RefusalKind } from "../test-plan.ts";
 
 // ---------------------------------------------------------------------------
 // testing.py — in-memory adapters for the generated ports
@@ -35,44 +35,46 @@ export function testingFile(L: Layout): PyFile {
   imp.from("collections.abc", "Sequence");
   imp.from("datetime", "datetime");
   imp.from("uuid", "UUID");
-  imp.from("typing", "Protocol");
   imp.from(L.runtime, "DomainEvent");
   const c = new Code();
 
+  const idempotent = L.ca.ir.useCases.some((u) => u.idempotencyKey);
+  imp.from("typing", "Any", "Generic", "TypeVar");
+  imp.from("types", "TracebackType");
   c.line().line();
-  c.line("class _Transactional(Protocol):");
-  c.indent(() => {
-    c.line("def _commit(self) -> None: ...");
-    c.line();
-    c.line("def _rollback(self) -> None: ...");
-  });
+  c.line('_K = TypeVar("_K")');
+  c.line('_V = TypeVar("_V")');
   c.line().line();
-  c.line("class FakeUnitOfWork:");
+  c.line("class _Staged(Generic[_K, _V]):");
   c.indent(() => {
-    c.docstring("Unit of work for tests: repositories enlisted here only apply writes on commit.");
+    c.docstring("Committed entries, and the writes of an open unit of work (applied by commit, dropped when it ends).");
     c.line();
     c.line("def __init__(self) -> None:");
     c.indent(() => {
-      c.line("self.committed = False");
-      c.line("self.rolled_back = False");
-      c.line("self._participants: list[_Transactional] = []");
+      c.line("self._committed: dict[_K, _V] = {}");
+      c.line("self._pending: dict[_K, _V] = {}");
+      c.line("self._staging = False");
     });
     c.line();
-    c.line("def enlist(self, participant: _Transactional) -> None:");
-    c.indent(() => c.line("self._participants.append(participant)"));
+    c.line("def _read(self, key: _K) -> _V | None:");
+    c.indent(() => c.line("return self._pending.get(key, self._committed.get(key))"));
     c.line();
-    c.line("def commit(self) -> None:");
+    c.line("def _write(self, key: _K, value: _V) -> None:");
+    c.indent(() => c.line("(self._pending if self._staging else self._committed)[key] = value"));
+    c.line();
+    c.line("def _begin(self) -> None:");
+    c.indent(() => c.line("self._staging = True"));
+    c.line();
+    c.line("def _commit(self) -> None:");
     c.indent(() => {
-      c.line("for p in self._participants:");
-      c.indent(() => c.line("p._commit()"));
-      c.line("self.committed = True");
+      c.line("self._committed.update(self._pending)");
+      c.line("self._pending.clear()");
     });
     c.line();
-    c.line("def rollback(self) -> None:");
+    c.line("def _end(self) -> None:");
     c.indent(() => {
-      c.line("for p in self._participants:");
-      c.indent(() => c.line("p._rollback()"));
-      c.line("self.rolled_back = True");
+      c.line("self._pending.clear()");
+      c.line("self._staging = False");
     });
   });
 
@@ -80,22 +82,13 @@ export function testingFile(L: Layout): PyFile {
     imp.from(L.mod("aggregates"), ag.name);
     const idType = pyType(L.fieldTypes(ag.name).get(ag.identity)!, imp, L.typeModule, { field: false });
     c.line().line();
-    c.line(`class InMemory${ag.name}Repository:`);
     if (L.tenantScoped(ag)) {
       tenantRepository(L, c, ag.name, ag.identity, idType, imp);
       continue;
     }
+    c.line(`class InMemory${ag.name}Repository(_Staged[${idType}, ${ag.name}]):`);
     c.indent(() => {
-      c.docstring(`In-memory ${ag.name}Repository. Writes are staged until the unit of work commits.`);
-      c.line();
-      c.line("def __init__(self, unit_of_work: FakeUnitOfWork | None = None) -> None:");
-      c.indent(() => {
-        c.line(`self._committed: dict[${idType}, ${ag.name}] = {}`);
-        c.line(`self._pending: dict[${idType}, ${ag.name}] = {}`);
-        c.line("self._unit_of_work = unit_of_work");
-        c.line("if unit_of_work is not None:");
-        c.indent(() => c.line("unit_of_work.enlist(self)"));
-      });
+      c.docstring(`In-memory ${ag.name}Repository. Writes inside a unit of work apply when it commits.`);
       c.line();
       c.line(`def seed(self, *aggregates: ${ag.name}) -> None:`);
       c.indent(() => {
@@ -104,29 +97,87 @@ export function testingFile(L: Layout): PyFile {
       });
       c.line();
       c.line(`def get(self, ${ag.identity}: ${idType}) -> ${ag.name} | None:`);
-      c.indent(() => c.line(`return self._pending.get(${ag.identity}, self._committed.get(${ag.identity}))`));
+      c.indent(() => c.line(`return self._read(${ag.identity})`));
       c.line();
       c.line(`def save(self, aggregate: ${ag.name}) -> None:`);
-      c.indent(() => {
-        c.line("if self._unit_of_work is None:");
-        c.indent(() => c.line(`self._committed[aggregate.${ag.identity}] = aggregate`));
-        c.line("else:");
-        c.indent(() => c.line(`self._pending[aggregate.${ag.identity}] = aggregate`));
-      });
+      c.indent(() => c.line(`self._write(aggregate.${ag.identity}, aggregate)`));
       c.line();
       c.line(`def all(self) -> list[${ag.name}]:`);
       c.indent(() => c.line("return list(self._committed.values())"));
-      c.line();
-      c.line("def _commit(self) -> None:");
-      c.indent(() => {
-        c.line("self._committed.update(self._pending)");
-        c.line("self._pending.clear()");
-      });
-      c.line();
-      c.line("def _rollback(self) -> None:");
-      c.indent(() => c.line("self._pending.clear()"));
     });
   }
+
+  if (idempotent) {
+    imp.from(L.ports, "RecordedResult");
+    c.line().line();
+    c.line("class InMemoryIdempotencyStore(_Staged[tuple[str, str], RecordedResult]):");
+    c.indent(() => {
+      c.docstring("In-memory IdempotencyStore. Records made inside a unit of work apply when it commits, like the repositories.");
+      c.line();
+      c.line("def get(self, use_case: str, key: str) -> RecordedResult | None:");
+      c.indent(() => c.line("return self._read((use_case, key))"));
+      c.line();
+      c.line("def record(self, use_case: str, key: str, result: RecordedResult) -> None:");
+      c.indent(() => c.line("self._write((use_case, key), result)"));
+    });
+  }
+
+  const members = [
+    ...L.ca.ir.aggregates.map((ag) => ({ name: repoAttr(ag.name), type: `InMemory${ag.name}Repository` })),
+    ...(idempotent ? [{ name: "idempotency_store", type: "InMemoryIdempotencyStore" }] : []),
+  ];
+  c.line().line();
+  c.line("class FakeUnitOfWork:");
+  c.indent(() => {
+    c.docstring(
+      "UnitOfWork for tests over its own in-memory repositories (seed and inspect them as attributes). It is its own factory (pass it as `unit_of_work=`), so every use case call opens the same one: writes inside `with` apply on commit() and are dropped when the block ends without it.",
+    );
+    c.line();
+    c.line("def __init__(self) -> None:");
+    c.indent(() => {
+      for (const m of members) {
+        const line = `self.${m.name} = ${m.type}()`;
+        if (line.length + 8 <= MAX_LINE) c.line(line);
+        else {
+          c.line(`self.${m.name} = (`);
+          c.indent(() => c.line(`${m.type}()`));
+          c.line(")");
+        }
+      }
+      c.line("self.committed = False");
+      c.line("self.rolled_back = False");
+    });
+    c.line();
+    c.line("def _participants(self) -> list[_Staged[Any, Any]]:");
+    c.indent(() => c.line(`return [${members.map((m) => `self.${m.name}`).join(", ")}]`));
+    c.line();
+    c.line("def __call__(self) -> FakeUnitOfWork:");
+    c.indent(() => c.line("return self"));
+    c.line();
+    c.line("def __enter__(self) -> FakeUnitOfWork:");
+    c.indent(() => {
+      c.line("for participant in self._participants():");
+      c.indent(() => c.line("participant._begin()"));
+      c.line("return self");
+    });
+    c.line();
+    c.line("def commit(self) -> None:");
+    c.indent(() => {
+      c.line("for participant in self._participants():");
+      c.indent(() => c.line("participant._commit()"));
+      c.line("self.committed = True");
+    });
+    c.line();
+    c.line("def __exit__(");
+    c.indent(() => EXIT_PARAMS.forEach((p) => c.line(p)));
+    c.line(") -> None:");
+    c.indent(() => {
+      c.line("for participant in self._participants():");
+      c.indent(() => c.line("participant._end()"));
+      c.line("if exc is not None:");
+      c.indent(() => c.line("self.rolled_back = True"));
+    });
+  });
 
   // In-memory readers of the context's queries (none without queries: the file stays as before).
   pyInMemoryReaders(L, c, imp);
@@ -143,44 +194,6 @@ export function testingFile(L: Layout): PyFile {
       c.line();
       c.line("def record(self, access: CrossTenantAccess) -> None:");
       c.indent(() => c.line("self.accesses.append(access)"));
-    });
-  }
-
-  if (L.ca.ir.useCases.some((u) => u.idempotencyKey)) {
-    imp.from(L.ports, "RecordedResult");
-    c.line().line();
-    c.line("class InMemoryIdempotencyStore:");
-    c.indent(() => {
-      c.docstring("In-memory IdempotencyStore. Records are staged until the unit of work commits, like the repositories.");
-      c.line();
-      c.line("def __init__(self, unit_of_work: FakeUnitOfWork | None = None) -> None:");
-      c.indent(() => {
-        c.line("self._committed: dict[tuple[str, str], RecordedResult] = {}");
-        c.line("self._pending: dict[tuple[str, str], RecordedResult] = {}");
-        c.line("self._unit_of_work = unit_of_work");
-        c.line("if unit_of_work is not None:");
-        c.indent(() => c.line("unit_of_work.enlist(self)"));
-      });
-      c.line();
-      c.line("def get(self, use_case: str, key: str) -> RecordedResult | None:");
-      c.indent(() => c.line("return self._pending.get((use_case, key), self._committed.get((use_case, key)))"));
-      c.line();
-      c.line("def record(self, use_case: str, key: str, result: RecordedResult) -> None:");
-      c.indent(() => {
-        c.line("if self._unit_of_work is None:");
-        c.indent(() => c.line("self._committed[(use_case, key)] = result"));
-        c.line("else:");
-        c.indent(() => c.line("self._pending[(use_case, key)] = result"));
-      });
-      c.line();
-      c.line("def _commit(self) -> None:");
-      c.indent(() => {
-        c.line("self._committed.update(self._pending)");
-        c.line("self._pending.clear()");
-      });
-      c.line();
-      c.line("def _rollback(self) -> None:");
-      c.indent(() => c.line("self._pending.clear()"));
     });
   }
 
@@ -255,25 +268,6 @@ export function testingFile(L: Layout): PyFile {
 // pytest files
 // ---------------------------------------------------------------------------
 
-function describeThen(t: ScenarioThenIR): string[] {
-  const out: string[] = [];
-  if (t.raises) out.push(`raises ${t.raises}`);
-  if (t.hasReturns) out.push(`returns ${spacedJson(t.returns)}`);
-  if (t.state) out.push(`state ${spacedJson(t.state)}`);
-  if (t.emits) out.push(t.emits.length ? `emits ${t.emits.map((e) => e.event).join(", ")}` : "emits nothing");
-  return out;
-}
-
-/** JSON with spaces after separators (so long docstring lines can wrap); `path` bookkeeping keys are dropped. */
-function spacedJson(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(spacedJson).join(", ")}]`;
-  if (v && typeof v === "object") {
-    const entries = Object.entries(v).filter(([k, x]) => k !== "path" && x !== undefined);
-    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}: ${spacedJson(x)}`).join(", ")}}`;
-  }
-  return JSON.stringify(v ?? null);
-}
-
 function eventAsserts(L: Layout, c: Code, events: string, then: ScenarioThenIR, imp: Imports, vctx: ValueContext): void {
   if (!then.emits) return;
   c.line(`assert [type(event).__name__ for event in ${events}] == [${then.emits.map((e) => pyString(e.event)).join(", ")}]`);
@@ -312,42 +306,27 @@ function construct(name: string, rec: Record<string, unknown>, types: Map<string
 /** The in-memory repository of a tenant-scoped aggregate (the semantics of the PostgreSQL adapter). */
 function tenantRepository(L: Layout, c: Code, name: string, identity: string, idType: string, imp: Imports): void {
   imp.from(L.securityModule, "TenantId", "TenantMismatch");
+  c.line(`class InMemory${name}Repository(_Staged[tuple[TenantId, ${idType}], ${name}]):`);
   c.indent(() => {
     c.docstring(
-      `In-memory ${name}Repository of tenant-scoped aggregates: \`get\` sees the given tenant's only (another tenant's is None), \`save\` refuses another tenant's aggregate or an id another tenant uses (TenantMismatch). Writes are staged until the unit of work commits.`,
+      `In-memory ${name}Repository of tenant-scoped aggregates, keyed by (tenant, ${identity}) like the table: \`get\` sees the given tenant's only (another tenant's is None), \`save\` refuses another tenant's aggregate (TenantMismatch). Writes inside a unit of work apply when it commits.`,
     );
-    c.line();
-    c.line("def __init__(self, unit_of_work: FakeUnitOfWork | None = None) -> None:");
-    c.indent(() => {
-      c.line(`self._committed: dict[${idType}, ${name}] = {}`);
-      c.line(`self._pending: dict[${idType}, ${name}] = {}`);
-      c.line("self._unit_of_work = unit_of_work");
-      c.line("if unit_of_work is not None:");
-      c.indent(() => c.line("unit_of_work.enlist(self)"));
-    });
     c.line();
     c.line(`def seed(self, *aggregates: ${name}) -> None:`);
     c.indent(() => {
       c.docstring("Stores aggregates (of any tenant: each keeps its own `tenant_id`).");
       c.line("for aggregate in aggregates:");
-      c.indent(() => c.line(`self._committed[aggregate.${identity}] = aggregate`));
+      c.indent(() => c.line(`self._committed[(aggregate.tenant_id, aggregate.${identity})] = aggregate`));
     });
     c.line();
     c.line(`def get(self, tenant: TenantId, ${identity}: ${idType}) -> ${name} | None:`);
-    c.indent(() => {
-      c.line(`aggregate = self._pending.get(${identity}, self._committed.get(${identity}))`);
-      c.line("return aggregate if aggregate is not None and aggregate.tenant_id == tenant else None");
-    });
+    c.indent(() => c.line(`return self._read((tenant, ${identity}))`));
     c.line();
     c.line(`def save(self, tenant: TenantId, aggregate: ${name}) -> None:`);
     c.indent(() => {
-      c.line(`existing = self._pending.get(aggregate.${identity}, self._committed.get(aggregate.${identity}))`);
-      c.line("if aggregate.tenant_id != tenant or (existing is not None and existing.tenant_id != tenant):");
+      c.line("if aggregate.tenant_id != tenant:");
       c.indent(() => c.line("raise TenantMismatch"));
-      c.line("if self._unit_of_work is None:");
-      c.indent(() => c.line(`self._committed[aggregate.${identity}] = aggregate`));
-      c.line("else:");
-      c.indent(() => c.line(`self._pending[aggregate.${identity}] = aggregate`));
+      c.line(`self._write((tenant, aggregate.${identity}), aggregate)`);
     });
     c.line();
     c.line(`def all(self) -> list[${name}]:`);
@@ -355,39 +334,23 @@ function tenantRepository(L: Layout, c: Code, name: string, identity: string, id
       c.docstring("Every committed aggregate, of every tenant (in-memory readers filter by tenant).");
       c.line("return list(self._committed.values())");
     });
-    c.line();
-    c.line("def _commit(self) -> None:");
-    c.indent(() => {
-      c.line("self._committed.update(self._pending)");
-      c.line("self._pending.clear()");
-    });
-    c.line();
-    c.line("def _rollback(self) -> None:");
-    c.indent(() => c.line("self._pending.clear()"));
   });
 }
 
 /** The tenant generated tests run in, another one, and a typed literal of a tenant id. */
 export function defaultTenantPy(L: Layout): string {
-  return DEFAULT_TENANT_IDS[L.model.security!.tenancy!.type];
+  return DEFAULT_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 export function otherTenantPy(L: Layout): string {
-  return OTHER_TENANT_IDS[L.model.security!.tenancy!.type];
+  return OTHER_TENANT_IDS[tenantIdType(L.model.security!)];
 }
 export function tenantPy(L: Layout, imp: Imports, tenant: string): string {
   imp.from(L.securityModule, "TenantId");
-  if (L.model.security!.tenancy!.type === "UUID") {
+  if (tenantIdType(L.model.security!) === "UUID") {
     imp.from("uuid", "UUID");
     return `TenantId(UUID(${pyString(tenant)}))`;
   }
   return `TenantId(${pyString(tenant)})`;
-}
-
-/** The tenant a use case scenario's data lives in: the target tenant of a cross-tenant use case, else the default. */
-function scenarioTenantPy(L: Layout, uc: UseCaseIR, sc: UseCaseScenarioIR): string | undefined {
-  if (!L.model.security?.tenancy) return undefined;
-  const target = sc.when.input[TENANT_FIELD];
-  return uc.authorize?.crossTenant && target !== undefined && target !== null ? String(target) : defaultTenantPy(L);
 }
 
 /** `X(tenant_id=…, …)` for a tenant-scoped aggregate (in `tenant`, the default test tenant unless given). */
@@ -400,12 +363,8 @@ export function constructAggregate(L: Layout, name: string, rec: Record<string, 
 /** The command of a scenario: a cross-tenant use case's command also names its target tenant. */
 function commandPy(L: Layout, uc: UseCaseIR, input: Record<string, unknown>, vctx: ValueContext, imp: Imports): string {
   const target = input[TENANT_FIELD];
-  const tenant = uc.authorize?.crossTenant && L.model.security?.tenancy && target !== undefined && target !== null ? tenantPy(L, imp, String(target)) : undefined;
+  const tenant = principalAuthorize(uc.authorize)?.crossTenant && L.model.security?.tenancy && target !== undefined && target !== null ? tenantPy(L, imp, String(target)) : undefined;
   return construct(uc.command, input, L.fieldTypes(uc.command), vctx, tenant);
-}
-
-function scenarioDoc(sc: { description?: string }, lines: string[]): string {
-  return [sc.description ?? "Scenario generated from the model.", "", ...lines].join("\n");
 }
 
 export function aggregateTestFile(L: Layout, ag: AggregateIR): PyFile | undefined {
@@ -424,46 +383,36 @@ export function aggregateTestFile(L: Layout, ag: AggregateIR): PyFile | undefine
 }
 
 function importError(L: Layout, imp: Imports, name: string): void {
-  if (name === "ConstraintViolation" || name === "AggregateNotFound") imp.from(L.runtime, name);
-  else if (name === "NotAuthorized" || name === "Unauthenticated") imp.from(securityModule(L.model), name);
-  else imp.from(L.mod("errors"), name);
+  const home = errorHome(name);
+  imp.from(home === "runtime" ? L.runtime : home === "security" ? securityModule(L.model) : L.mod("errors"), name);
 }
 
 function aggregateScenario(L: Layout, c: Code, ag: AggregateIR, sc: AggregateScenarioIR, types: Map<string, Type>, imp: Imports, vctx: ValueContext): void {
-  const w = sc.when;
-  const then = sc.then;
-  const whenText =
-    w.kind === "construct" ? `construct ${ag.name}` : w.kind === "operation" ? `${ag.name}.${w.operation}(...)` : `${ag.name}.${w.factory}(...)`;
+  const plan = aggregateScenarioPlan(L, ag, sc);
+  const w = plan.call;
   c.line().line();
   c.line(`def test_${sc.name}() -> None:`);
   c.indent(() => {
-    c.docstring(scenarioDoc(sc, [...(sc.given ? ["Given: an existing aggregate"] : []), `When: ${whenText}`, `Then: ${describeThen(then).join("; ")}`]));
-    if (sc.given) c.line(`aggregate = ${constructAggregate(L, ag.name, sc.given.aggregate, vctx, imp)}`);
+    c.docstring(plan.doc);
+    if (plan.given) c.line(`aggregate = ${constructAggregate(L, ag.name, plan.given, vctx, imp)}`);
     let call: string;
     if (w.kind === "construct") call = constructAggregate(L, ag.name, w.fields, vctx, imp);
     else {
-      const member = w.kind === "operation" ? ag.operations.find((o) => o.name === w.operation)! : ag.factories.find((f) => f.name === w.factory)!;
-      const pt = paramTypes(L, ag, member.parameters);
-      // A factory of a tenant-scoped aggregate takes the tenant it creates the aggregate in.
-      const tenantArg = w.kind === "factory" && L.tenantScoped(ag) ? [`tenant_id=${tenantPy(L, imp, defaultTenantPy(L))}`] : [];
-      const args = [...tenantArg, ...member.parameters.filter((p) => p.name in w.args).map((p) => `${p.name}=${pyValue(w.args[p.name], pt.get(p.name)!, vctx)}`)];
-      call = w.kind === "operation" ? `aggregate.${w.operation}(${args.join(", ")})` : `${ag.name}.${w.factory}(${args.join(", ")})`;
+      const tenantArg = w.tenant !== undefined ? [`tenant_id=${tenantPy(L, imp, w.tenant)}`] : [];
+      const args = [...tenantArg, ...w.args.map((a) => `${a.name}=${pyValue(a.value, a.type, vctx)}`)];
+      call = `${w.kind === "operation" ? "aggregate" : ag.name}.${w.member}(${args.join(", ")})`;
     }
-    if (then.raises) {
+    if (plan.raises) {
       imp.import("pytest");
-      importError(L, imp, then.raises);
-      c.line(`with pytest.raises(${then.raises}):`);
+      importError(L, imp, plan.raises);
+      c.line(`with pytest.raises(${plan.raises}):`);
       c.indent(() => c.line(call));
       return;
     }
-    if (w.kind === "construct") {
-      c.line(`result = ${call}`);
-      if (then.state && !Array.isArray(then.state)) recordAsserts(c, "result", then.state, types, vctx);
-      return;
-    }
-    c.line(`transition = ${call}`);
-    if (then.state && !Array.isArray(then.state)) recordAsserts(c, "transition.aggregate", then.state, types, vctx);
-    eventAsserts(L, c, "transition.events", then, imp, vctx);
+    const target = w.kind === "construct" ? "result" : "transition";
+    c.line(`${target} = ${call}`);
+    if (plan.state) recordAsserts(c, w.kind === "construct" ? "result" : "transition.aggregate", plan.state, types, vctx);
+    if (w.kind !== "construct") eventAsserts(L, c, "transition.events", sc.then, imp, vctx);
   });
 }
 
@@ -533,16 +482,9 @@ function useCaseScenario(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioI
   c.line(`def test_${sc.name}() -> None:`);
   c.indent(() => {
     c.docstring(scenarioDoc(sc, [`Given: ${givenText.join("; ") || "nothing"}`, `When: ${uc.name}`, `Then: ${describeThen(then).join("; ")}`]));
-    if (deps.uow) {
-      imp.from(L.testing, "FakeUnitOfWork");
-      c.line("unit_of_work = FakeUnitOfWork()");
-    }
-    const repos = new Set([...deps.repos, ...g.aggregates.map((a) => a.type), ...(Array.isArray(then.state) ? then.state.map((s) => s.aggregate) : [])]);
-    for (const r of [...repos].sort()) {
-      imp.from(L.testing, `InMemory${r}Repository`);
-      c.line(`${repoAttr(r)} = InMemory${r}Repository(${deps.uow ? "unit_of_work" : ""})`);
-    }
-    const tenant = scenarioTenantPy(L, uc, sc);
+    const repos = new Set([...g.aggregates.map((a) => a.type), ...(Array.isArray(then.state) ? then.state.map((s) => s.aggregate) : [])]);
+    inMemoryParticipants(L, c, imp, [...repos].sort(), deps.idempotency, deps.unitOfWork);
+    const tenant = scenarioTenant(L, uc, sc);
     for (const a of g.aggregates) {
       imp.from(L.mod("aggregates"), a.type);
       c.line(`${repoAttr(a.type)}.seed(${constructAggregate(L, a.type, a.fields, vctx, imp, tenant)})`);
@@ -567,10 +509,6 @@ function useCaseScenario(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioI
       imp.from(L.testing, "CapturingEventPublisher");
       c.line("event_publisher = CapturingEventPublisher()");
     }
-    if (deps.idempotency) {
-      imp.from(L.testing, "InMemoryIdempotencyStore");
-      c.line(`idempotency_store = InMemoryIdempotencyStore(${deps.uow ? "unit_of_work" : ""})`);
-    }
     if (deps.audit) {
       imp.from(L.testing, "RecordingCrossTenantAudit");
       c.line("audit = RecordingCrossTenantAudit()");
@@ -586,18 +524,18 @@ function useCaseScenario(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioI
       importError(L, imp, then.raises);
       c.line(`with pytest.raises(${then.raises}):`);
       c.indent(() => c.line(call));
-      if (deps.uow) {
+      if (deps.transactional) {
         c.line("assert not unit_of_work.committed");
-        // Authorization may refuse before the transaction starts (nothing to roll back).
+        // Authorization may refuse before the unit of work opens (nothing to roll back).
         if (then.raises !== "NotAuthorized" && then.raises !== "Unauthenticated") c.line("assert unit_of_work.rolled_back");
       }
     } else if (info.returnType) {
       c.line(`result = ${call}`);
-      if (then.hasReturns) c.line(assertEquals("result", pyValue(then.returns, info.returnType, vctx)));
-      if (deps.uow) c.line("assert unit_of_work.committed");
+      if (then.returns) c.line(assertEquals("result", pyValue(then.returns.value, info.returnType, vctx)));
+      if (deps.transactional) c.line("assert unit_of_work.committed");
     } else {
       c.line(call);
-      if (deps.uow) c.line("assert unit_of_work.committed");
+      if (deps.transactional) c.line("assert unit_of_work.committed");
     }
     if (deps.audit) {
       // Cross-tenant: the access was recorded (before anything was loaded), unless authorization refused it.
@@ -621,17 +559,20 @@ function useCaseScenario(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioI
     if (uc.idempotencyKey && caller !== ", None") {
       // Keys of a use case that needs a principal are kept per principal (and per tenant with tenancy).
       const scope = L.scopeOf(uc);
-      const key =
+      imp.from(L.runtime, "idempotency_key");
+      const parts =
         scope === "tenant" && caller === ", principal"
-          ? `f"{principal.tenant_id}:{principal.id}:{command.${uc.idempotencyKey}}"`
+          ? ["principal.tenant_id", "principal.id"]
           : scope === "cross_tenant"
-            ? `f"{command.tenant_id}:{principal.id}:{command.${uc.idempotencyKey}}"`
+            ? ["command.tenant_id", "principal.id"]
             : scope === "tenant"
-              ? `f"{context.tenant_id}:{command.${uc.idempotencyKey}}"`
+              ? ["context.tenant_id"]
               : caller
-                ? `f"{principal.id}:{command.${uc.idempotencyKey}}"`
-                : `str(command.${uc.idempotencyKey})`;
-      const recorded = `idempotency_store.get(${pyString(uc.name)}, ${key})`;
+                ? ["principal.id"]
+                : [];
+      const key = `idempotency_key(${[...parts, `command.${uc.idempotencyKey}`].join(", ")})`;
+      const recorded = `${deps.unitOfWork ? "unit_of_work." : ""}idempotency_store.get(${pyString(uc.name)}, key)`;
+      c.line(`key = ${key}`);
       if (then.raises) {
         c.line("# A failed run is not recorded, so a retry with the same key runs again.");
         c.line(`assert ${recorded} is None`);
@@ -677,119 +618,97 @@ export function principalPy(L: Layout, p: ResolvedPrincipal, imp: Imports): stri
 
 /** Declares `principal` for a scenario of a use case that needs one; returns the extra execute argument. */
 function principalArg(L: Layout, c: Code, uc: UseCaseIR, sc: UseCaseScenarioIR, imp: Imports): string {
-  const sec = L.model.security;
-  if (sec?.tenancy && !useCaseAuthorization(L, uc) && L.scopeOf(uc) === "tenant") {
-    // An internal use case on tenant data runs in the tenant it is given (as a policy would pass it).
-    imp.from(L.securityModule, "TenantContext");
-    c.line(`context = TenantContext(tenant_id=${tenantPy(L, imp, defaultTenantPy(L))})`);
-    return ", context";
+  const caller = scenarioCaller(L, uc, sc);
+  if (caller.kind === "none") return "";
+  if (caller.kind === "anonymous") return ", None";
+  if (caller.kind === "principal") {
+    c.line(`principal = ${principalPy(L, caller.principal, imp)}`);
+    return ", principal";
   }
-  if (!sec || !useCaseAuthorization(L, uc)) return "";
-  const p = scenarioPrincipal(sec, uc, sc);
-  if (p.anonymous) return ", None";
-  c.line(`principal = ${principalPy(L, p, imp)}`);
-  return ", principal";
+  imp.from(L.securityModule, "TenantContext");
+  c.line(`context = TenantContext(tenant_id=${tenantPy(L, imp, caller.tenant)})`);
+  return ", context";
 }
 
 /** A repository class per aggregate that fails the test when the use case touches it before authorization. */
-function untouchedRepository(L: Layout, c: Code, aggregate: string, imp: Imports, done: Set<string>): string {
-  const cls = `_Untouched${aggregate}Repository`;
-  if (done.has(cls)) return cls;
-  done.add(cls);
-  const ag = L.ca.ir.aggregates.find((a) => a.name === aggregate)!;
+/** A unit of work factory that fails the test when it is called: authorization comes first. */
+function unopenedUnitOfWork(c: Code, imp: Imports, done: Set<string>): string {
+  const name = "_unopened_unit_of_work";
+  if (done.has(name)) return name;
+  done.add(name);
   imp.from("typing", "NoReturn");
-  imp.from(L.mod("aggregates"), aggregate);
-  const idType = pyType(L.fieldTypes(ag.name).get(ag.identity)!, imp, L.typeModule, { field: false });
-  const tenant = L.tenantScoped(ag);
-  if (tenant) imp.from(L.securityModule, "TenantId");
   c.line().line();
-  c.line(`class ${cls}:`);
-  c.indent(() => {
-    c.docstring(`A ${aggregate}Repository that fails the test when it is used: authorization comes first.`);
-    c.line();
-    c.line(`def get(self, ${tenant ? "tenant: TenantId, " : ""}${ag.identity}: ${idType}) -> NoReturn:`);
-    c.indent(() => c.line('raise AssertionError("loaded before authorization")'));
-    c.line();
-    c.line(`def save(self, ${tenant ? "tenant: TenantId, " : ""}aggregate: ${aggregate}) -> NoReturn:`);
-    c.indent(() => c.line('raise AssertionError("saved before authorization")'));
-  });
-  return cls;
+  c.line(`def ${name}() -> NoReturn:`);
+  c.indent(() => c.line('raise AssertionError("unit of work opened before authorization")'));
+  return name;
+}
+
+/**
+ * The test's in-memory repositories (and idempotency store): with a unit of work, `unit_of_work = FakeUnitOfWork()` and
+ * its own participants under their usual names, so the test seeds and inspects what the use case sees.
+ */
+function inMemoryParticipants(L: Layout, c: Code, imp: Imports, repos: string[], idempotency: boolean, unitOfWork: boolean): void {
+  const own = new Set(L.ca.ir.aggregates.map((a) => a.name));
+  if (unitOfWork) {
+    imp.from(L.testing, "FakeUnitOfWork");
+    c.line("unit_of_work = FakeUnitOfWork()");
+  }
+  for (const r of repos) {
+    if (unitOfWork && own.has(r)) c.line(`${repoAttr(r)} = unit_of_work.${repoAttr(r)}`);
+    else {
+      imp.from(L.testing, `InMemory${r}Repository`);
+      c.line(`${repoAttr(r)} = InMemory${r}Repository()`);
+    }
+  }
+  if (!idempotency) return;
+  if (!unitOfWork) {
+    imp.from(L.testing, "InMemoryIdempotencyStore");
+    c.line("idempotency_store = InMemoryIdempotencyStore()");
+  }
 }
 
 /**
  * Derived authorization tests: an anonymous caller raises Unauthenticated, and (with required roles) a principal holding
  * none of them raises NotAuthorized naming the roles, both before any repository is touched.
  */
+const PY_REFUSAL_NAMES: Record<RefusalKind, string> = {
+  anonymous: "authorization_anonymous_is_unauthenticated",
+  "no-tenant": "authorization_without_tenant_is_unauthenticated",
+  "tenant-roles-across-tenants": "authorization_tenant_roles_do_not_act_across_tenants",
+  "missing-role-or-permission": "authorization_missing_role_or_permission_is_refused",
+  "missing-role": "authorization_missing_role_is_refused",
+};
+
 function authorizationTests(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vctx: ValueContext): void {
   const sec = L.model.security;
   const auth = useCaseAuthorization(L, uc);
   const sc = uc.scenarios[0];
   if (!sec || !auth || !sc) return;
   const deps = useCaseDeps(L, uc);
-  const cases: { name: string; doc: string; principal: string; error: string; details: string }[] = [];
-  if (!uc.scenarios.some((s) => s.given.principal?.anonymous)) {
-    cases.push({ name: "authorization_anonymous_is_unauthenticated", doc: `Without a principal ${uc.name} raises Unauthenticated before it touches a repository.`, principal: "None", error: "Unauthenticated", details: `{"action": ${pyString(uc.name)}}` });
-  }
-  const scope = L.scopeOf(uc);
-  const required = `${auth.roles.length ? `, "required_roles": [${auth.roles.map(pyString).join(", ")}]` : ""}${auth.permissions.length ? `, "required_permissions": [${auth.permissions.map(pyString).join(", ")}]` : ""}`;
-  if (sec.tenancy && scope === "tenant") {
-    const base = scenarioPrincipal(sec, uc, { given: {} });
-    cases.push({
-      name: "authorization_without_tenant_is_unauthenticated",
-      doc: `A principal whose token names no tenant (and so holds no tenant role) cannot act on tenant data: ${uc.name} raises Unauthenticated (missing_tenant) before it touches a repository.`,
-      principal: principalPy(L, { ...base, tenant: null }, imp),
-      error: "Unauthenticated",
-      details: `{"action": ${pyString(uc.name)}, "error": "missing_tenant"}`,
-    });
-  }
-  if (sec.tenancy && scope === "cross_tenant") {
-    cases.push({
-      name: "authorization_tenant_roles_do_not_act_across_tenants",
-      doc: `A principal holding every tenant role (${sec.roles.join(", ")}) but no platform role cannot run cross-tenant ${uc.name}: NotAuthorized before the access is recorded or anything is loaded.`,
-      principal: principalPy(L, makePrincipal(sec, { roles: [...sec.roles], claims: {} }), imp),
-      error: "NotAuthorized",
-      details: `{"action": ${pyString(uc.name)}${required}}`,
-    });
-  } else if (usesPermissions(sec) && (auth.roles.length || auth.permissions.length)) {
-    const roles = otherRoles(sec, uc.authorize!);
-    cases.push({
-      name: "authorization_missing_role_or_permission_is_refused",
-      doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${[...auth.roles, ...auth.permissions].join(" / ")}: ${uc.name} raises NotAuthorized naming the requirement, before it touches a repository.`,
-      principal: principalPy(L, makePrincipal(sec, { roles, claims: {} }), imp),
-      error: "NotAuthorized",
-      details: `{"action": ${pyString(uc.name)}${required}}`,
-    });
-  } else if (auth.roles.length) {
-    const roles = otherRoles(sec, uc.authorize!);
-    cases.push({
-      name: "authorization_missing_role_is_refused",
-      doc: `A principal with ${roles.length ? `only the other roles (${roles.join(", ")})` : "no role"} lacks ${auth.roles.join(" / ")}: ${uc.name} raises NotAuthorized naming the required roles, before it touches a repository.`,
-      principal: principalPy(L, makePrincipal(sec, { roles, claims: {} }), imp),
-      error: "NotAuthorized",
-      details: `{"action": ${pyString(uc.name)}, "required_roles": [${auth.roles.map(pyString).join(", ")}]}`,
-    });
-  }
+  const cases = useCaseRefusals(L, uc).map((r) => ({
+    name: PY_REFUSAL_NAMES[r.kind],
+    doc: r.doc,
+    principal: r.principal ? principalPy(L, r.principal, imp) : "None",
+    error: r.error,
+    details: `{"action": ${pyString(uc.name)}${r.details.missingTenant ? ', "error": "missing_tenant"' : ""}${r.details.requiredRoles ? `, "required_roles": [${r.details.requiredRoles.map(pyString).join(", ")}]` : ""}${r.details.requiredPermissions ? `, "required_permissions": [${r.details.requiredPermissions.map(pyString).join(", ")}]` : ""}}`,
+  }));
   const done = new Set<string>();
   for (const k of cases) {
     importError(L, imp, k.error);
     imp.import("pytest");
-    const repos = new Map(deps.repos.map((r) => [r, untouchedRepository(L, c, r, imp, done)]));
+    const unopened = deps.unitOfWork ? unopenedUnitOfWork(c, imp, done) : undefined;
     c.line().line();
     c.line(`def test_${k.name}() -> None:`);
     c.indent(() => {
       c.docstring(k.doc);
-      if (deps.uow) {
-        imp.from(L.testing, "FakeUnitOfWork");
-        c.line("unit_of_work = FakeUnitOfWork()");
-      }
       if (deps.publisher) {
         imp.from(L.testing, "CapturingEventPublisher");
         c.line("event_publisher = CapturingEventPublisher()");
       }
       const args = depParams(deps).map((p) => {
-        const r = deps.repos.find((x) => repoAttr(x) === p.name);
-        if (r) return `${p.name}=${repos.get(r)}()`;
         switch (p.name) {
+          case "unit_of_work":
+            return `unit_of_work=${unopened}`;
           case "clock":
             imp.from(L.testing, "FixedClock");
             return `clock=FixedClock(${pyValue("1970-01-01T00:00:00+00:00", { k: "primitive", name: "DateTime" }, vctx)})`;
@@ -799,9 +718,6 @@ function authorizationTests(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vct
           case "extensions":
             imp.from(L.testing, "StubExtensions");
             return "extensions=StubExtensions()";
-          case "idempotency_store":
-            imp.from(L.testing, "InMemoryIdempotencyStore");
-            return "idempotency_store=InMemoryIdempotencyStore()";
           case "audit":
             imp.from(L.testing, "RecordingCrossTenantAudit");
             return "audit=audit";
@@ -819,7 +735,6 @@ function authorizationTests(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vct
       c.line(`with pytest.raises(${k.error}) as raised:`);
       c.indent(() => c.line(`use_case.execute(command, ${k.principal === "None" ? "None" : "principal"})`));
       c.line(`assert raised.value.details == ${k.details}`);
-      if (deps.uow) c.line("assert not unit_of_work.committed");
       if (deps.publisher) c.line("assert event_publisher.published == []");
       if (deps.audit) c.line("assert audit.accesses == []");
     });
@@ -832,31 +747,20 @@ function authorizationTests(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vct
  * principal in another tenant, finds nothing (not found, no existence leak), and nothing is committed.
  */
 function otherTenantTest(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vctx: ValueContext): void {
-  const sec = L.model.security;
-  if (!sec?.tenancy || L.scopeOf(uc) !== "tenant" || !useCaseAuthorization(L, uc)) return;
-  const first = uc.steps[0];
-  if (first?.kind !== "load" || !L.tenantScoped(L.aggregate(first.aggregate)!)) return;
-  const sc = uc.scenarios.find((s) => !s.then.raises && s.given.aggregates.some((a) => a.type === first.aggregate) && !s.given.principal?.anonymous && s.given.principal?.tenant === undefined);
-  if (!sc) return;
+  const other = otherTenantCase(L, uc);
+  if (!other) return;
+  const { scenario: sc, aggregate, error } = other;
   const deps = useCaseDeps(L, uc);
-  const error = first.notFound ?? "AggregateNotFound";
   importError(L, imp, error);
   imp.import("pytest");
   imp.from(L.useCases, `${pascal(uc.name)}UseCase`);
   imp.from(L.mod("commands"), uc.command);
   c.line().line();
-  c.line(`def test_tenancy_another_tenants_${toSnakeName(first.aggregate)}_is_not_found() -> None:`);
+  c.line(`def test_tenancy_another_tenants_${toSnakeName(aggregate)}_is_not_found() -> None:`);
   c.indent(() => {
-    c.docstring(`Scenario \`${sc.name}\` run by the same principal in another tenant: the ${first.aggregate} of tenant ${defaultTenantPy(L)} does not exist there (${error}), and nothing is committed.`);
-    if (deps.uow) {
-      imp.from(L.testing, "FakeUnitOfWork");
-      c.line("unit_of_work = FakeUnitOfWork()");
-    }
-    const repos = new Set([...deps.repos, ...sc.given.aggregates.map((a) => a.type)]);
-    for (const r of [...repos].sort()) {
-      imp.from(L.testing, `InMemory${r}Repository`);
-      c.line(`${repoAttr(r)} = InMemory${r}Repository(${deps.uow ? "unit_of_work" : ""})`);
-    }
+    c.docstring(`Scenario \`${sc.name}\` run by the same principal in another tenant: the ${aggregate} of tenant ${defaultTenantPy(L)} does not exist there (${error}), and nothing is committed.`);
+    const repos = new Set([...sc.given.aggregates.map((a) => a.type)]);
+    inMemoryParticipants(L, c, imp, [...repos].sort(), deps.idempotency, deps.unitOfWork);
     for (const a of sc.given.aggregates) {
       imp.from(L.mod("aggregates"), a.type);
       c.line(`${repoAttr(a.type)}.seed(${constructAggregate(L, a.type, a.fields, vctx, imp)})`);
@@ -875,19 +779,16 @@ function otherTenantTest(L: Layout, c: Code, uc: UseCaseIR, imp: Imports, vctx: 
         case "event_publisher":
           imp.from(L.testing, "CapturingEventPublisher");
           return "event_publisher=CapturingEventPublisher()";
-        case "idempotency_store":
-          imp.from(L.testing, "InMemoryIdempotencyStore");
-          return "idempotency_store=InMemoryIdempotencyStore()";
         default:
           return `${p.name}=${p.name}`;
       }
     });
     c.line(`use_case = ${pascal(uc.name)}UseCase(${args.join(", ")})`);
     c.line(`command = ${commandPy(L, uc, sc.when.input, vctx, imp)}`);
-    c.line(`principal = ${principalPy(L, { ...scenarioPrincipal(sec, uc, sc), tenant: otherTenantPy(L) }, imp)}`);
+    c.line(`principal = ${principalPy(L, other.principal, imp)}`);
     c.line(`with pytest.raises(${error}):`);
     c.indent(() => c.line("use_case.execute(command, principal)"));
-    if (deps.uow) c.line("assert not unit_of_work.committed");
+    if (deps.transactional) c.line("assert not unit_of_work.committed");
   });
 }
 

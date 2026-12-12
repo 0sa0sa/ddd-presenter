@@ -2,9 +2,10 @@
  * Hands-on tutorial: steps and automatic progress detection from the project's board and model.
  * Framework-free so it can be unit-tested.
  */
-import { frameOf, suggestAggregates, type Board, type ModelIR } from "@ddd/core";
+import { frameOf, suggestAggregates, type Board } from "@ddd/board";
+import type { ModelIR } from "@ddd/core";
 
-export type TutorialTab = "discovery" | "model" | "diagram" | "rules" | "scenarios" | "preview" | "history";
+export type TutorialTab = "discovery" | "model" | "rules" | "scenarios" | "preview" | "history";
 
 export interface TutorialStep {
   id: string;

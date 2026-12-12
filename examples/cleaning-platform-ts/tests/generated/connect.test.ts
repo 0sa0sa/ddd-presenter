@@ -8,7 +8,9 @@ import { describe, expect, test } from "vitest";
 import {
   CONNECT_STATUS,
   connectCode,
+  connectFetch,
   type ConnectField,
+  connectHandler,
   type ConnectType,
   decodeMessage,
   encodeMessage,
@@ -26,9 +28,11 @@ const BASE = "http://localhost/api";
  */
 const handler = createConnectHandler({});
 
+const JSON_TYPE = { "content-type": "application/json" };
+
 function call(path: string, init: RequestInit = {}): Promise<Response> {
-  const headers = { "content-type": "application/json" };
-  return handler(new Request(`${BASE}${path}`, { method: "POST", headers, body: "{}", ...init }));
+  const request = { method: "POST", headers: JSON_TYPE, body: "{}", ...init };
+  return handler(new Request(BASE + path, request));
 }
 
 async function bodyOf(response: Response): Promise<unknown> {
@@ -81,11 +85,39 @@ describe("Connect protocol over the HTTP API", () => {
       headers: { "content-type": "application/xml" },
     });
     expect(xml.status).toBe(415);
+    // A body over the HTTP API's maxBodyBytes (default 1 MiB) is refused before it is read whole.
+    const large = await call("/cleaning_staff.v1.CleaningStaffService/IssueInvitation", {
+      body: JSON.stringify({ x: " ".repeat(1_100_000) }),
+    });
+    expect(large.headers.get("ddd-http-status")).toBe("413");
+    expect(await bodyOf(large)).toMatchObject({ code: "resource_exhausted" });
     const get = await handler(
       new Request(`${BASE}/cleaning_staff.v1.CleaningStaffService/IssueInvitation`),
     );
     expect(get.status).toBe(501);
     expect(get.headers.get("allow")).toBe("POST");
+  });
+
+  /**
+   * Error details (one issue per invalid field) can be large: they travel in the Connect error
+   * body, not in a header a proxy would refuse, and the generated client rebuilds the HTTP API's
+   * error from them.
+   */
+  test("error details travel in the Connect error body", async () => {
+    const issue = (i: number) => ({ path: `items.${String(i)}`, message: "Too small" });
+    const issues = Array.from({ length: 500 }, (_, i) => issue(i));
+    const error = { code: "constraint_violation", message: "Invalid", details: { issues } };
+    const rest = () => Promise.resolve(Response.json(error, { status: 400 }));
+    const connect = connectHandler(rest, connectSchema, { basePath: "/api" });
+    const path = "/cleaning_staff.v1.CleaningStaffService/IssueInvitation";
+    const post = { method: "POST", headers: JSON_TYPE, body: "{}" };
+    const response = await connect(new Request(BASE + path, post));
+    expect(response.headers.get("ddd-error-details")).toBeNull();
+    const client = connectFetch(connectSchema, { basePath: "/api", fetch: connect });
+    const url = "http://localhost" + (connectSchema.procedures[path]?.path ?? "");
+    const back = await client(new Request(url, post));
+    expect(back.status).toBe(400);
+    expect(await bodyOf(back)).toEqual(error);
   });
 
   test("an unwired procedure answers a Connect error", async () => {

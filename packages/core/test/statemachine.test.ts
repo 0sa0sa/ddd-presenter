@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SAMPLE_MODEL } from "../../cli/src/sample.ts";
+const SAMPLE_MODEL = await Bun.file(new URL("../../../examples/cleaning-platform/model.ddd.yaml", import.meta.url)).text();
 import { stateMachines, validateModelText } from "../src/index.ts";
 
 /** One aggregate with a status enum; `body` is the aggregate's members after its fields. */

@@ -11,13 +11,13 @@ import {
   RATE_LIMIT_UNITS,
   RELATIONSHIP_PATTERNS,
   SUBDOMAIN_KINDS,
-  SUBDOMAIN_LABEL,
   type Analysis,
   type ArchElement,
   type ArchKind,
   type ArchLevel,
   type ArchRelation,
   type ArchView,
+  type Architecture,
   type Diagnostic,
   type ModelIR,
   type Path,
@@ -27,9 +27,10 @@ import {
   type RelationshipPattern,
   type SubdomainKind,
 } from "@ddd/core";
+import { SUBDOMAIN_LABEL } from "@ddd/board";
 import { Background, ConnectionMode, Controls, Handle, MarkerType, Position, ReactFlow, type Connection, type Edge, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, describeError } from "../api.ts";
+import { api } from "../api.ts";
 import {
   addContext,
   addExternalSystem,
@@ -50,6 +51,10 @@ import {
   type RelationshipDraft,
 } from "../lib/architectureOps.ts";
 import { copyText, downloadBlob, downloadSvgAsPng, safeFileName } from "../lib/download.ts";
+import { projectSession } from "../lib/projectSession.ts";
+import { Modal as Dialog } from "./Modal.tsx";
+import { useSync } from "../lib/useSync.ts";
+import { DiagramView } from "./DiagramView.tsx";
 
 const KIND_JA: Record<ArchKind, string> = {
   person: "利用者",
@@ -67,7 +72,7 @@ const KIND_JA: Record<ArchKind, string> = {
   adapter: "アダプタ",
 };
 
-type Layouts = Record<string, { version: number; positions: Record<string, Point> }>;
+const NO_POINTS: Record<string, Point> = {};
 type ANode = Node<{ e: ArchElement; connectable: boolean; drillable: boolean; onDrill: (id: string) => void }, "arch">;
 
 function ArchNode({ data, selected }: NodeProps<ANode>) {
@@ -119,57 +124,120 @@ const levelLabel = (level: ArchLevel) => (level === "system" ? "システム全�
 type Selection = { type: "node"; id: string } | { type: "edge"; id: string } | undefined;
 type Dialog = "context" | "settings" | "external" | "relationship" | undefined;
 
-export function ArchitectureView({
+/** The levels of the architecture tab: the C4-style levels, and `domain`, the whole model's aggregates, value objects and events. */
+export type DiagramLevel = ArchLevel | "domain";
+
+interface Props {
+  projectId: string;
+  model: ModelIR;
+  analysis?: Analysis;
+  diagnostics: Diagnostic[];
+  text: string;
+  canEdit: boolean;
+  savedVersion: number;
+  level: DiagramLevel;
+  onLevel: (level: DiagramLevel) => void;
+  /** The element selected in the outline and shown in the inspector (domain level). */
+  selectedId?: string;
+  onSelect: (id: string) => void;
+  onApply: (text: string, message: string) => void;
+  onGoto: (path: Path) => void;
+  onOpenFile: (path: string) => void;
+  onStatus: (message: string) => void;
+}
+
+export function ArchitectureView(props: Props) {
+  const { model, analysis } = props;
+  const arch = useMemo(() => deriveArchitecture(model, analysis, { lang: "ja" }), [model, analysis]);
+  return props.level === "domain" ? <DomainLevel {...props} arch={arch} /> : <C4Level {...props} level={props.level} arch={arch} />;
+}
+
+function LevelPicker({ arch, level, onLevel }: { arch: Architecture; level: DiagramLevel; onLevel: (level: DiagramLevel) => void }) {
+  return (
+    <div className="segmented" role="group" aria-label="表示するレベル">
+      <button aria-pressed={level === "system"} onClick={() => onLevel("system")}>
+        システム全体
+      </button>
+      <button aria-pressed={level === "containers"} onClick={() => onLevel("containers")}>
+        コンテナ
+      </button>
+      <select aria-label="コンテキストの中身" value={level.startsWith("context:") ? level : ""} onChange={(e) => e.target.value && onLevel(e.target.value as ArchLevel)}>
+        <option value="">コンテキストの中身…</option>
+        {arch.contexts.map((v) => (
+          <option key={v.level} value={v.level}>
+            {v.level.slice("context:".length)}
+          </option>
+        ))}
+      </select>
+      <button aria-pressed={level === "domain"} onClick={() => onLevel("domain")} title="集約・値オブジェクト・イベントとそのつながり（モデル全体）">
+        ドメイン
+      </button>
+    </div>
+  );
+}
+
+/** The domain diagram: positions are this level's layout, selection is the outline's (the inspector shows it). */
+function DomainLevel({ projectId, model, analysis, diagnostics, canEdit, selectedId, onSelect, onLevel, onStatus, arch }: Props & { arch: Architecture }) {
+  const layoutSync = projectSession(projectId).archLayout("domain");
+  const layout = useSync(layoutSync);
+  const placed = layout.local ?? NO_POINTS;
+  useEffect(() => {
+    if (layout.loadError) onStatus(`図の配置を読み込めませんでした: ${layout.loadError}`);
+    else if (layout.error) onStatus(`図の配置を保存できませんでした: ${layout.error.message}`);
+  }, [layout.loadError, layout.error, onStatus]);
+  const onMove = useCallback((id: string, p: Point) => layoutSync.edit((prev) => ({ ...prev, [id]: { x: Math.round(p.x), y: Math.round(p.y) } })), [layoutSync]);
+  return (
+    <div className="board">
+      <div className="board-toolbar" role="toolbar" aria-label="アーキテクチャ図の操作">
+        <LevelPicker arch={arch} level="domain" onLevel={onLevel} />
+        {canEdit && (
+          <>
+            <span className="toolbar-sep" aria-hidden />
+            <button className="quiet" disabled={!Object.keys(placed).length} onClick={() => layoutSync.edit({})} title="このレベルの手動配置を消して自動配置に戻します">
+              自動配置
+            </button>
+          </>
+        )}
+      </div>
+      <div className="arch-canvas">
+        {layout.base || layout.loadError ? (
+          <DiagramView model={model} analysis={analysis} diagnostics={diagnostics} positions={placed} canEdit={canEdit} selectedId={selectedId} onSelect={onSelect} onMove={onMove} />
+        ) : (
+          <p className="muted" style={{ padding: 16 }}>
+            読み込み中…
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function C4Level({
   projectId,
   model,
   analysis,
   text,
   canEdit,
   savedVersion,
+  level,
+  onLevel,
   onApply,
   onGoto,
   onOpenFile,
   onStatus,
-}: {
-  projectId: string;
-  model: ModelIR;
-  analysis?: Analysis;
-  text: string;
-  canEdit: boolean;
-  savedVersion: number;
-  onApply: (text: string, message: string) => void;
-  onGoto: (path: Path) => void;
-  onOpenFile: (path: string) => void;
-  onStatus: (message: string) => void;
-}) {
-  const arch = useMemo(() => deriveArchitecture(model, analysis, { lang: "ja" }), [model, analysis]);
-  const [level, setLevel] = useState<ArchLevel>(() => {
-    try {
-      return (sessionStorage.getItem(`ddd.arch.level.${projectId}`) as ArchLevel | null) ?? "system";
-    } catch {
-      return "system";
-    }
-  });
+  arch,
+}: Props & { level: ArchLevel; arch: Architecture }) {
   const view: ArchView = architectureView(arch, level) ?? arch.system;
-  useEffect(() => {
-    try {
-      sessionStorage.setItem(`ddd.arch.level.${projectId}`, view.level);
-    } catch {
-      // Private mode: the level is not remembered.
-    }
-  }, [projectId, view.level]);
 
-  const [layouts, setLayouts] = useState<Layouts>({});
-  const layoutsRef = useRef<Layouts>({});
-  layoutsRef.current = layouts;
+  const layoutSync = projectSession(projectId).archLayout(view.level);
+  const layout = useSync(layoutSync);
+  const placed = layout.local ?? NO_POINTS;
   useEffect(() => {
-    api.architectureLayout(projectId).then(
-      (r) => setLayouts(r.levels),
-      (e) => onStatus(`アーキテクチャ図の配置を読み込めませんでした: ${describeError(e)}`),
-    );
-  }, [projectId, onStatus]);
+    if (layout.loadError) onStatus(`アーキテクチャ図の配置を読み込めませんでした: ${layout.loadError}`);
+    else if (layout.error) onStatus(`アーキテクチャ図の配置を保存できませんでした: ${layout.error.message}`);
+  }, [layout.loadError, layout.error, onStatus]);
 
-  const positions = useMemo(() => placeArchitecture(view, layouts[view.level]?.positions ?? {}), [view, layouts]);
+  const positions = useMemo(() => placeArchitecture(view, placed), [view, placed]);
   const [selection, setSelection] = useState<Selection>();
   const selectedNode = selection?.type === "node" ? view.elements.find((e) => e.id === selection.id) : undefined;
   const selectedEdge = selection?.type === "edge" ? view.relations.find((r) => r.id === selection.id) : undefined;
@@ -248,42 +316,14 @@ export function ArchitectureView({
     [view, positions, boxOf, selection, dense],
   );
 
-  // --- layout persistence (debounced, optimistic concurrency, conflict → retry with ours on top) ---
-  // One timer per level: arranging another level within the debounce must not cancel this level's save.
-  const saveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const persist = useCallback(
-    (lvl: string, next: Record<string, Point>) => {
-      setLayouts((l) => ({ ...l, [lvl]: { version: l[lvl]?.version ?? 0, positions: next } }));
-      clearTimeout(saveTimers.current.get(lvl));
-      saveTimers.current.set(lvl, setTimeout(async () => {
-        saveTimers.current.delete(lvl);
-        const attempt = async (base: number, retry: boolean): Promise<void> => {
-          try {
-            const r = await api.saveArchitectureLayout(projectId, lvl, next, base);
-            setLayouts((l) => ({ ...l, [lvl]: { version: r.version, positions: l[lvl]?.positions ?? r.positions } }));
-          } catch (e) {
-            if (e instanceof ApiError && e.status === 409 && retry) {
-              // Someone else arranged this level: keep their positions for nodes we did not place, ours win for the rest.
-              const theirs = (e.body.positions ?? {}) as Record<string, Point>;
-              const merged = { ...theirs, ...next };
-              setLayouts((l) => ({ ...l, [lvl]: { version: Number(e.body.current_version), positions: merged } }));
-              next = merged;
-              return attempt(Number(e.body.current_version), false);
-            }
-            onStatus(`アーキテクチャ図の配置を保存できませんでした: ${describeError(e)}`);
-          }
-        };
-        await attempt(layoutsRef.current[lvl]?.version ?? 0, true);
-      }, 400));
-    },
-    [projectId, onStatus],
-  );
+  // --- layout persistence: the level's store saves (debounced) and merges someone else's positions under ours ---
+  const persist = (next: Record<string, Point>) => layoutSync.edit(next);
 
   const onDragStop = (id: string, p: Point) => {
     const all: Record<string, Point> = {};
     for (const n of nodes) all[n.id] = { x: Math.round(n.position.x), y: Math.round(n.position.y) };
     all[id] = { x: Math.round(p.x), y: Math.round(p.y) };
-    persist(view.level, all);
+    persist(all);
   };
 
   // --- operations --------------------------------------------------------------------------
@@ -313,7 +353,7 @@ export function ArchitectureView({
   };
 
   const drill = (e: ArchElement | undefined) => {
-    if (e?.drill && e.drill !== view.level && architectureView(arch, e.drill)) setLevel(e.drill);
+    if (e?.drill && e.drill !== view.level && architectureView(arch, e.drill)) onLevel(e.drill);
   };
   drillRef.current = (nid: string) => drill(view.elements.find((e) => e.id === nid));
 
@@ -341,15 +381,19 @@ export function ArchitectureView({
     downloadSvgAsPng(svg, `${name}.png`);
   };
 
-  // --- generated files (from the saved version's preview) -----------------------------------
+  // --- generated files (the saved version's paths, without their contents) ----------------------
+  // One request per saved version, however often the selection changes while it runs.
   const [files, setFiles] = useState<{ version: number; paths: string[] }>();
+  const requested = useRef<number>(undefined);
+  const wantsFiles = !!selectedNode?.code?.length;
   useEffect(() => {
-    if (!selectedNode?.code?.length || files?.version === savedVersion) return;
-    api.preview(projectId, savedVersion).then(
-      (p) => setFiles({ version: savedVersion, paths: p.files.map((f) => f.path) }),
+    if (!wantsFiles || requested.current === savedVersion) return;
+    requested.current = savedVersion;
+    api.files(projectId, savedVersion).then(
+      (r) => setFiles({ version: savedVersion, paths: r.paths }),
       () => setFiles({ version: savedVersion, paths: [] }),
     );
-  }, [selectedNode, files, savedVersion, projectId]);
+  }, [wantsFiles, savedVersion, projectId]);
 
   const contexts = model.contexts.map((c) => c.name);
   const relIndex = (r: ArchRelation | undefined) => (r?.path?.[0] === "relationships" && typeof r.path[1] === "number" ? r.path[1] : undefined);
@@ -357,26 +401,7 @@ export function ArchitectureView({
   return (
     <div className="board arch">
       <div className="board-toolbar" role="toolbar" aria-label="アーキテクチャ図の操作">
-        <div className="segmented" role="group" aria-label="表示するレベル">
-          <button aria-pressed={view.level === "system"} onClick={() => setLevel("system")}>
-            システム全体
-          </button>
-          <button aria-pressed={view.level === "containers"} onClick={() => setLevel("containers")}>
-            コンテナ
-          </button>
-          <select
-            aria-label="コンテキストの中身"
-            value={view.level.startsWith("context:") ? view.level : ""}
-            onChange={(e) => e.target.value && setLevel(e.target.value as ArchLevel)}
-          >
-            <option value="">コンテキストの中身…</option>
-            {arch.contexts.map((v) => (
-              <option key={v.level} value={v.level}>
-                {v.level.slice("context:".length)}
-              </option>
-            ))}
-          </select>
-        </div>
+        <LevelPicker arch={arch} level={view.level} onLevel={onLevel} />
         <span className="toolbar-sep" aria-hidden />
         {canEdit && (
           <>
@@ -392,7 +417,7 @@ export function ArchitectureView({
             <button className="quiet" disabled={!history.current.size} onClick={undo} title={history.current.peek() ? `「${history.current.peek()}」を元に戻す` : "元に戻す操作はありません"}>
               ↶ 元に戻す
             </button>
-            <button className="quiet" disabled={!layouts[view.level]?.positions || !Object.keys(layouts[view.level]!.positions).length} onClick={() => persist(view.level, {})} title="このレベルの手動配置を消して自動配置に戻します">
+            <button className="quiet" disabled={!Object.keys(placed).length} onClick={() => persist({})} title="このレベルの手動配置を消して自動配置に戻します">
               自動配置
             </button>
           </>
@@ -420,13 +445,13 @@ export function ArchitectureView({
         </details>
       </div>
       <nav className="arch-crumbs small" aria-label="レベル">
-        <button className="linklike" onClick={() => setLevel("system")} aria-current={view.level === "system" ? "page" : undefined}>
+        <button className="linklike" onClick={() => onLevel("system")} aria-current={view.level === "system" ? "page" : undefined}>
           システム全体
         </button>
         {view.level !== "system" && (
           <>
             <span aria-hidden>›</span>
-            <button className="linklike" onClick={() => setLevel("containers")} aria-current={view.level === "containers" ? "page" : undefined}>
+            <button className="linklike" onClick={() => onLevel("containers")} aria-current={view.level === "containers" ? "page" : undefined}>
               コンテナ
             </button>
           </>
@@ -795,20 +820,11 @@ function RelationPanel({ r, view, canEdit, onGoto, onEdit, onDelete }: { r: Arch
 }
 
 function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
-  const first = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    first.current?.querySelector<HTMLElement>("input, select, button")?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="modal arch-modal" ref={first}>
-        <h2>{title}</h2>
-        {children}
-      </div>
-    </div>
+    <Dialog label={title} className="modal arch-modal" onClose={onClose}>
+      <h2>{title}</h2>
+      {children}
+    </Dialog>
   );
 }
 
@@ -1053,7 +1069,7 @@ function SettingsDialog({
           ))}
         </div>
         <label className="check">
-          <input type="checkbox" checked={!!model.generation.typescript.api} onChange={(e) => run(e.target.checked ? "HTTP API を生成する" : "HTTP API を生成しない", ops.api(e.target.checked))} />
+          <input type="checkbox" checked={!!model.generation.typescript?.api} onChange={(e) => run(e.target.checked ? "HTTP API を生成する" : "HTTP API を生成しない", ops.api(e.target.checked))} />
           HTTP API と TanStack Query のクライアント（generation.typescript.api、TypeScript のとき生成）
         </label>
       </fieldset>

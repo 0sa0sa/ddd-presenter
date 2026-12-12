@@ -1,13 +1,13 @@
 {
   "generator": "ddd-presenter",
-  "generator_version": "0.1.0",
+  "generator_version": "0.3.4",
   "schema_version": 1,
   "project": "cleaning-platform",
-  "model_sha256": "e78d8de2474e73bc624be8c3700db7e72b093bc2f5e894a347f640ae9e545d46",
+  "model_sha256": "91ef067ee6666a70b7f8cf2c6e23c525ff03a384d8dabdbe91331211873f832e",
   "files": [
     {
       "path": "sql/cleaning_staff.sql",
-      "sha256": "a7dc7cfb544dce2e10b0113e2ad42fa9df77b1d7892b2d06ff47705a96022b30"
+      "sha256": "971c398fe5470aa24ae2c6e29a25c3d77e430cd82718bedab37706c43b3c2cd1"
     },
     {
       "path": "src/cleaning_platform/generated/__init__.py",
@@ -15,15 +15,15 @@
     },
     {
       "path": "src/cleaning_platform/generated/_connect.py",
-      "sha256": "9efaab6c9d9967403b7c87e3d586123323de0af2e89debcb15023433830f25a7"
+      "sha256": "b12a0724925caca90a2124c11f88fb8c921d3c21df25290d491131c7ae360075"
     },
     {
       "path": "src/cleaning_platform/generated/_persistence.py",
-      "sha256": "266d39d294839e0fa7bd369c9cab5ec2d8dc6e840bbd778fcb7b26969f75b49c"
+      "sha256": "ec5ef6b5bae9b8fbc853b0e0c6161bd27e5c2417f07bd8861521846660459226"
     },
     {
       "path": "src/cleaning_platform/generated/_runtime.py",
-      "sha256": "ecf93bf5fa39a64518af96e889d19a4a866407e3f7c1d965e83ba4ad04f3388a"
+      "sha256": "89eadea2c72aed187c68a4de5592a9e15a31008dd02da9189fb68ef5963780a8"
     },
     {
       "path": "src/cleaning_platform/generated/adapters.py",
@@ -35,7 +35,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/authentication.py",
-      "sha256": "8ae0c5c4fdff7d38b0af153d3b5b900a7081e4494638f52641ec8e0bcf1b706a"
+      "sha256": "353bd2ce05eb7da8c079e7898d683653befb9715cb58adeef110c844790a955b"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/__init__.py",
@@ -47,11 +47,11 @@
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/application/ports.py",
-      "sha256": "928357cfec3cc4b0b252a4435f031ffb3b1502e54040f4340b9a55545ec013bf"
+      "sha256": "2ec6df870547cab5a8e131b0b3f36c7cea955f1e644ea09e63222bdef1bb9618"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/application/queries.py",
-      "sha256": "5d9876c4d4947118328a3773fbfa6f0f0760e66b1eddc07c449966454bede205"
+      "sha256": "83fc08ce42cfe76932dfe30a6546262aa2a1d18eefe9ca6ed7ba2b5545d9c973"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/application/read_access.py",
@@ -59,7 +59,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/application/use_cases.py",
-      "sha256": "f44faeb959f4c170a277dbd77025b5f53c7292096955c5ca483536bc49f6fabd"
+      "sha256": "692041de26739d08bfac94736296bd6c08ec9ac6254d3f12e5379214ed63ea1a"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/domain/__init__.py",
@@ -103,7 +103,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/persistence/postgres.py",
-      "sha256": "ca6d6db228054a6a9c9a8dfe19a7b80588ccd4f4aff4e23d4e3177db7288b861"
+      "sha256": "02d37ebe318a1ffa762262a2a0b626c60a897c84991b960eab08a6a48427bb95"
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/persistence/rows.py",
@@ -115,11 +115,11 @@
     },
     {
       "path": "src/cleaning_platform/generated/cleaning_staff/testing.py",
-      "sha256": "a7713e39620f75f935b38956f29f52a3cabcfd3d808e8272233df6ad4bf7e298"
+      "sha256": "b373e142a344092795956d44e821513631c826d8990a9945e87cf376ca2d87d4"
     },
     {
       "path": "src/cleaning_platform/generated/connect.py",
-      "sha256": "c1128f7e3937181f085a2c44bd32ddb1c37c9820e30a54b64ab01e07e796e6c4"
+      "sha256": "d41d407c3871fbb7acafc85e61a691826526684ceb49b98d5d0af68dadb2c43e"
     },
     {
       "path": "src/cleaning_platform/generated/proto/buf.yaml",
@@ -131,7 +131,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/proto/ddd/v1/options.proto",
-      "sha256": "b6e0c1df92eb20fdc5d23bbdb3a90efdf198313f360a04e191e03a8f59af34ed"
+      "sha256": "144b6922659a04c4ac5e4daa431bec80de0acd8cb917479969b97ab3c5e259e3"
     },
     {
       "path": "src/cleaning_platform/generated/proto/staffing/v1/staffing.proto",
@@ -139,11 +139,11 @@
     },
     {
       "path": "src/cleaning_platform/generated/rate_limit.py",
-      "sha256": "be257acb6288ad10eb1e92f748a59dbb873a1a5e719486d927717050b96ef44b"
+      "sha256": "9ed762fdd1de393f95a1bc462290b0782f4447813c778daff9a988253eb14b56"
     },
     {
       "path": "src/cleaning_platform/generated/security.py",
-      "sha256": "df501a020ad9e31e15fe1dd5fd33d3d6a84f3e3cdfc8f4c3b5138800100667f3"
+      "sha256": "9e52ce1685b4ae0292d1f2e1f6479822d26593bdbaa3e5df0952793b29be7c87"
     },
     {
       "path": "src/cleaning_platform/generated/staffing/__init__.py",
@@ -159,7 +159,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/staffing/application/ports.py",
-      "sha256": "cda8e1e0a692db51924dddf65b1d8f9f070a6ce5c03f09f4cd378f01d0ccd024"
+      "sha256": "489597f7af04491385a2d5a496d5ac46a6448feb6ae11ef01e890a7216f34b1b"
     },
     {
       "path": "src/cleaning_platform/generated/staffing/application/read_access.py",
@@ -167,7 +167,7 @@
     },
     {
       "path": "src/cleaning_platform/generated/staffing/application/use_cases.py",
-      "sha256": "d69fb176d12a94b39900ee89c3f3b37bda1a2e6c64ab6cc43d5c1d99f6b9b442"
+      "sha256": "d9e0fd36492e237bc488a07d75e3021dfa06e99e539c649bf0fb1ab09b1a66ff"
     },
     {
       "path": "src/cleaning_platform/generated/staffing/domain/__init__.py",
@@ -211,11 +211,11 @@
     },
     {
       "path": "src/cleaning_platform/generated/staffing/testing.py",
-      "sha256": "69563246a9d6f69c97ea573b7e772ef0ebfd3427c08ba8c59a5c660f9f533120"
+      "sha256": "3547c133638b21db67e40823928293ec6b98e8d364e8288f8f0148af05c5bfc7"
     },
     {
       "path": "tests/generated/test_cleaning_staff_accept_invitation.py",
-      "sha256": "04c62adc08142084d9c458e14056f68e18d38d8d203cba0618e1cced333d3b4b"
+      "sha256": "e3919074ef977dc1a2be392d9f1f3b285a2caa9324953d28c0b3293edd0206ba"
     },
     {
       "path": "tests/generated/test_cleaning_staff_cleaning_staff_invitation.py",
@@ -223,7 +223,7 @@
     },
     {
       "path": "tests/generated/test_cleaning_staff_inspect_invitation.py",
-      "sha256": "f93d7b0a5134f777f1d3a08d12403f84eb0270859d6c8038b0a5f2e4ca016d7f"
+      "sha256": "9217c7a11f0ef1b674105a7c4177011226dcb6933bb7c1044c09b763ac87bbe4"
     },
     {
       "path": "tests/generated/test_cleaning_staff_invariants.py",
@@ -231,11 +231,11 @@
     },
     {
       "path": "tests/generated/test_cleaning_staff_issue_invitation.py",
-      "sha256": "fd51518ff45e21acf12af5aed528d11946408fe7e9562d36aefa93c36af9f546"
+      "sha256": "3efa1cc856f167eff61c5d4c7bc72fb3afad7f38349e5651d232dc65b8c32817"
     },
     {
       "path": "tests/generated/test_cleaning_staff_persistence.py",
-      "sha256": "a1164443bd15287cb0172edcc25d84c06f7824f6dede7ad0e54087d41146e342"
+      "sha256": "b1d983997a95de176f7834d717bfb86af3acecf1d88efe30dec1ee24d0676a75"
     },
     {
       "path": "tests/generated/test_cleaning_staff_properties.py",
@@ -243,19 +243,19 @@
     },
     {
       "path": "tests/generated/test_cleaning_staff_revoke_invitation.py",
-      "sha256": "70d2bd9f16b71fe4361eb9a88595163a8eb48b23f06cf0a93ab6d26ec0fe8468"
+      "sha256": "951546984eda34706557d324261c1fa212400fd603f6b70b9a5b0db63ee0e95d"
     },
     {
       "path": "tests/generated/test_cleaning_staff_search_invitations.py",
-      "sha256": "15d0649e99ea6be239fac1443fe1d33c416b6a3331ea93dd2c32c45833287f9b"
+      "sha256": "5b922a25dec90d2ffdc4c66f641166f9d024065c2bfc19f49eebc08ab3a9d2cc"
     },
     {
       "path": "tests/generated/test_connect.py",
-      "sha256": "285c7415878eaca1b7eba3838de2fbb41ba746a94c9a0eb8e8ae93f602bea8ec"
+      "sha256": "44233f458da179cbebd313a6d222465721c2f1b230a07946d6fcb81ad52a3db6"
     },
     {
       "path": "tests/generated/test_security.py",
-      "sha256": "c25a74a0e6c27ceff18d3df707a511b0a6cb17ed2a445d3f86cb689904f6a931"
+      "sha256": "0b569e8df08b435e08b44581f192cc4043e4c0801f40141ee2a8edb84ec924e9"
     },
     {
       "path": "tests/generated/test_staffing_policies.py",
@@ -267,7 +267,7 @@
     },
     {
       "path": "tests/generated/test_staffing_register_staff.py",
-      "sha256": "a99521eea70f2220a243caf4028cb0e74eab9a3a0890181131d413d495460a9d"
+      "sha256": "ee82e870ddbee866a84e5549b91fb1d4071f32fe4842e7dd0eaaf720055a7c12"
     }
   ],
   "scaffold": [

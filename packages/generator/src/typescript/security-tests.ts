@@ -4,27 +4,17 @@
  * signed with the public key), the token bucket with a fake clock, the RateLimit headers, the client's typed errors
  * and the recommended retry policy.
  */
-import { claimType, DEFAULT_TENANT_IDS, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
+import { roleNames, tenantIdType, DEFAULT_TENANT_IDS, generationFeatures, roleIncludes, rolePermissions, servedOverHttp, usesPermissions, type UseCaseIR } from "@ddd/core";
 import { contextKey } from "./api.ts";
 import { Code, TsImports, tsString } from "./code.ts";
 import type { TsFile } from "./domain.ts";
-import { usesJwt } from "./security.ts";
 import type { TsLayout } from "./layout.ts";
 import { prop } from "./names.ts";
 import { principalLiteral, testFile } from "./tests.ts";
 import { record } from "./values.ts";
+import { sampleClaim } from "../shared.ts";
 
 const ORIGIN = "http://localhost";
-
-/** A sample claim value of a declared claim type (what the test token carries). */
-function sampleClaim(type: string): unknown {
-  const t = claimType(type);
-  if (t?.k === "list") return ["sample"];
-  if (t?.k === "primitive" && t.name === "UUID") return "00000000-0000-4000-8000-0000000000c1";
-  if (t?.k === "primitive" && t.name === "Integer") return 7;
-  if (t?.k === "primitive" && t.name === "Boolean") return true;
-  return "sample";
-}
 
 /** An object key as Prettier prints it (quotes only where needed). */
 function key(name: string): string {
@@ -37,11 +27,12 @@ function literal(v: unknown): string {
 
 export function securityTestFile(Ls: TsLayout[]): TsFile | undefined {
   const L = Ls[0];
-  if (!L?.model.security || !L.model.generation.typescript.api) return undefined;
+  const features = L && generationFeatures(L.model, "typescript");
+  if (!L?.model.security || !features?.httpApi) return undefined;
   const module = [L.model.generation.testsDir, "generated", "security.test"].filter((p) => p && p !== ".").join("/");
   const imp = new TsImports(module);
   const c = new Code();
-  if (usesJwt(L.model)) jwtTests(L, c, imp);
+  if (features.jwt) jwtTests(L, c, imp);
   rateLimitTests(L, c, imp);
   clientTests(Ls, c, imp);
   return testFile(L, module, "Security of the HTTP API: bearer JWT authentication, token-bucket rate limiting, the client's typed errors and retry policy.", imp, c.toString());
@@ -65,7 +56,7 @@ export function rbacTestFile(Ls: TsLayout[]): TsFile | undefined {
   else imp.value(L.security, "NotAuthorized", "Unauthenticated");
   imp.value(L.contextTesting, "expectThrows");
   const tenancy = sec.tenancy;
-  const tenant = tenancy ? DEFAULT_TENANT_IDS[tenancy.type] : undefined;
+  const tenant = tenancy ? DEFAULT_TENANT_IDS[tenantIdType(sec)] : undefined;
   const as = (roles: string[], extra: Record<string, unknown> = {}) =>
     principalLiteral(L, { anonymous: false, id: sec.principal.idType === "UUID" ? "00000000-0000-4000-8000-000000000001" : "user-1", roles, claims: {}, ...(tenancy ? { tenant: tenant!, platformRoles: [] } : {}), ...extra }, imp);
   c.line();
@@ -130,7 +121,7 @@ export function rbacTestFile(Ls: TsLayout[]): TsFile | undefined {
         imp.value(L.security, "authorizeAcrossTenants");
         const [prole, pps] = pr;
         const p = pps[0]!;
-        const tenantRoles = sec.roles;
+        const tenantRoles = roleNames(sec);
         c.line();
         c.doc(`Across tenants only platform roles count: ${prole} may act with ${p}; every tenant role together may not; in a tenant, the platform role does not count.`);
         c.block('test("platform roles act across tenants only", () =>', () => {
@@ -166,7 +157,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
   const auth = sec.authentication!;
   const alg = auth.algorithms[0]!;
   const hmac = alg.startsWith("HS");
-  imp.value("jose", "SignJWT");
+  imp.value("jose", "errors", "SignJWT");
   imp.type("jose", "JWTPayload");
   imp.value(L.apiModule("authentication"), "createBearerJwtAuthenticator");
   imp.value(L.security, "Unauthenticated");
@@ -225,7 +216,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
   c.block("function base64url(value: unknown): string", () => {
     c.line('return btoa(JSON.stringify(value)).replace(/=+$/, "").replace(/\\+/g, "-").replace(/\\//g, "_");');
   });
-  const roles = sec.roles.slice(0, 2);
+  const roles = roleNames(sec).slice(0, 2);
   const claims = sec.principal.claims.map((cl) => ({ cl, v: sampleClaim(cl.type) }));
   c.line();
   c.block('describe("bearer JWT authentication (RFC 6750, RFC 7519, RFC 8725)", () =>', () => {
@@ -234,7 +225,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
     const platform = sec.platformRoles.map((d) => d.name).slice(0, 1);
     c.block('test("a valid token becomes the principal", async () =>', () => {
       const payload = [
-        ...(tenancy ? [`${key(tenancy.claim)}: ${tsString(DEFAULT_TENANT_IDS[tenancy.type])}`] : []),
+        ...(tenancy ? [`${key(tenancy.claim)}: ${tsString(DEFAULT_TENANT_IDS[tenantIdType(sec)])}`] : []),
         `${key(auth.rolesClaim)}: [${[...roles, "not_a_declared_role"].map(tsString).join(", ")}]`,
         ...(platform.length ? [`${key(tenancy!.platformRolesClaim)}: [${platform.map(tsString).join(", ")}]`] : []),
         ...claims.map(({ cl, v }) => `${key(cl.claim ?? cl.name)}: ${literal(v)}`),
@@ -242,7 +233,7 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
       const one = `const valid = await token({ ${payload.join(", ")} });`;
       if (one.length + 4 <= 100) c.line(one);
       else c.open("const valid = await token({", () => payload.forEach((p) => c.line(`${p},`)), "});");
-      const expected = principalLiteral(L, { anonymous: false, id: sub, roles, claims: Object.fromEntries(claims.map(({ cl, v }) => [cl.name, v])), ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenancy.type], platformRoles: platform } : {}) }, imp);
+      const expected = principalLiteral(L, { anonymous: false, id: sub, roles, claims: Object.fromEntries(claims.map(({ cl, v }) => [cl.name, v])), ...(tenancy ? { tenant: DEFAULT_TENANT_IDS[tenantIdType(sec)], platformRoles: platform } : {}) }, imp);
       c.line(`expect(await authenticate(request(valid))).toEqual(${expected});`);
     }, ");");
     if (tenancy) {
@@ -262,6 +253,18 @@ function jwtTests(L: TsLayout, c: Code, imp: TsImports): void {
     c.doc("Without credentials there is no principal: the handler answers 401 with `WWW-Authenticate: Bearer`.");
     c.block('test("no Authorization header: no principal", async () =>', () => {
       c.line("expect(await authenticate(request())).toBeNull();");
+    }, ");");
+    c.line();
+    c.doc("A key source that fails (here a JWKS answering 503) is the server's problem: the error propagates (500, `onError`); the token is not called invalid.");
+    c.block('test("a JWKS that cannot be fetched is not an invalid token", async () =>', () => {
+      c.line('const outage = new errors.JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response");');
+      c.block("const unreachable = createBearerJwtAuthenticator(", () => {
+        c.line("getKey: () => Promise.reject(outage),");
+        c.line("issuer: ISSUER,");
+        c.line("audience: AUDIENCE,");
+      }, ");");
+      c.line("const valid = await token();");
+      c.line("expect(await expectRejects(() => unreachable(request(valid)), errors.JOSEError)).toBe(outage);");
     }, ");");
     c.line();
     c.doc('Every rejected token is Unauthenticated with `error: "invalid_token"` (401 with that challenge).');
@@ -340,6 +343,18 @@ function rateLimitTests(L: TsLayout, c: Code, imp: TsImports): void {
       c.line('expect((await limiter.consume(policy, "bob")).allowed).toBe(true);');
       c.line("now += 5_000;");
       c.line('expect((await limiter.consume(policy, "alice")).allowed).toBe(true);');
+    }, ");");
+    c.line();
+    c.doc("The in-memory store keeps at most `maxKeys` buckets: past that the least recently used one is dropped (that caller starts again with a full bucket), so many distinct callers cannot grow memory without bound.");
+    c.block('test("the in-memory store is bounded by maxKeys (least recently used out)", () =>', () => {
+      c.line("const store = new InMemoryRateLimitStore({ maxKeys: 10 });");
+      c.line('store.consume("alice", policy, 0);');
+      c.line('expect(store.consume("alice", policy, 0).remaining).toBe(0);');
+      c.line('for (let i = 0; i < 9; i++) store.consume("caller-" + String(i), policy, 0);');
+      c.line('expect(store.consume("alice", policy, 0).allowed).toBe(false);');
+      c.line('for (let i = 0; i < 100; i++) store.consume("other-" + String(i), policy, 0);');
+      c.line("expect(store.size).toBe(10);");
+      c.line('expect(store.consume("alice", policy, 0).allowed).toBe(true);');
     }, ");");
     c.line();
     c.doc("draft-ietf-httpapi-ratelimit-headers: `RateLimit-Policy` (quota q, window w) and `RateLimit` (remaining r, seconds t); Retry-After on refusal.");

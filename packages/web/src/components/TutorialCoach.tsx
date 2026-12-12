@@ -1,7 +1,8 @@
-import type { Board, ModelIR } from "@ddd/core";
+import type { ModelIR } from "@ddd/core";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api.ts";
 import { href } from "../App.tsx";
+import type { BoardSync } from "../lib/projectSession.ts";
+import { useSync } from "../lib/useSync.ts";
 import { TOURS } from "../lib/tour.ts";
 import { nextStep, TUTORIAL_STEPS, tutorialProgress, tutorialStore, type TutorialTab } from "../lib/tutorial.ts";
 import { Spotlight } from "./Spotlight.tsx";
@@ -9,7 +10,6 @@ import { Spotlight } from "./Spotlight.tsx";
 const TAB_LABEL: Record<TutorialTab, string> = {
   discovery: "ディスカバリー",
   model: "モデル (YAML)",
-  diagram: "図",
   rules: "ルール",
   scenarios: "シナリオ",
   preview: "生成プレビュー",
@@ -17,7 +17,7 @@ const TAB_LABEL: Record<TutorialTab, string> = {
 };
 
 export function TutorialCoach({
-  projectId,
+  boardSync,
   currentTab,
   draft,
   saved,
@@ -26,7 +26,8 @@ export function TutorialCoach({
   onOpenTab,
   onClose,
 }: {
-  projectId: string;
+  /** The board the learner works on (the one open on the discovery tab). */
+  boardSync: BoardSync;
   currentTab: string;
   draft?: ModelIR;
   saved?: ModelIR;
@@ -35,27 +36,11 @@ export function TutorialCoach({
   onOpenTab: (tab: TutorialTab) => void;
   onClose: () => void;
 }) {
-  const [board, setBoard] = useState<Board>();
+  const board = useSync(boardSync).local;
   const [store, setStore] = useState(() => tutorialStore.get());
   const [openId, setOpenId] = useState<string>();
   const [copied, setCopied] = useState<string>();
   const [tour, setTour] = useState<{ stepId: string; index: number }>();
-
-  // The board lives in its own view; poll it so progress follows what the learner does there.
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api.board(projectId).then(
-        (r) => alive && setBoard(r.board),
-        () => undefined,
-      );
-    void load();
-    const t = setInterval(() => document.visibilityState === "visible" && void load(), 3000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [projectId]);
 
   useEffect(() => {
     tutorialStore.visit(currentTab);

@@ -92,10 +92,10 @@ describe("generation and security settings", () => {
     const ts = valid(setTarget(PY, model(PY), "typescript"));
     expect(model(ts).generation.target).toBe("typescript");
     const api = valid(setHttpApi(ts, model(ts), true));
-    expect(model(api).generation.typescript.api).toEqual({ basePath: "/api", client: "tanstack-query" });
+    expect(model(api).generation.typescript?.api).toEqual({ basePath: "/api", client: "tanstack-query" });
     expect(deriveArchitecture(model(api)).containers.elements.some((e) => e.id === "ctr:http-api")).toBe(true);
     const off = valid(setHttpApi(TS, model(TS), false));
-    expect(model(off).generation.typescript.api).toBeUndefined();
+    expect(model(off).generation.typescript?.api).toBeUndefined();
     expect(off).not.toContain("api: {");
   });
 
@@ -122,7 +122,7 @@ describe("generation and security settings", () => {
     for (const text of [CONTEXT_MAP, QUERIES]) {
       const next = valid(addSecurity(text, model(text), { role: "member", issuer: "https://id.example.com/" }));
       const m = model(next);
-      expect(m.security!.roles).toEqual(["member"]);
+      expect(m.security!.tenantRoles.map((d) => d.name)).toEqual(["member"]);
       expect(m.security!.authentication!.scheme).toBe("bearer_jwt");
       for (const c of m.contexts) {
         for (const u of c.useCases) expect(u.authorize?.kind).toBe(c.policies.some((p) => p.run === u.name) ? "internal" : "principal");
