@@ -433,7 +433,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | Integer の範囲 | **決めた（2026-12-11 に持ち主が確認）**: 両ターゲットとも安全な整数 ±(2^53−1)（`SEMANTICS.integer`）。TS は Zod の `int()`、Python はランタイムの `Integer` 型で範囲外を断る。Z3 と Lean も同じ範囲を仮定する（生成器 0.3.2、`@ddd/verify` 0.1.3） | TS で `bigint` を使い、上限をなくす（Python の `int` はもともと上限がない。証明から範囲の仮定を外す） |
 | 認証に失敗した要求と IP のバケット | **決めた（2026-12-11 に持ち主が確認）**: Python も TS と同じく、認証の失敗を IP のバケットに数えない。IP と全体の rate limit は認証の前に、principal とテナントの rate limit は認証のあとに数える（生成器 0.3.3） | 認証の失敗を IP のバケットに数える盾を両ターゲットに足す |
 | `@ddd/core` の非推奨の再 export | **決めた（2026-12-11 に持ち主が確認）**: `@ddd/board`・`@ddd/review` に移した名前を、`@ddd/core` から非推奨の再 export として 1 リリース残す | すぐ消す／もっと長く残す |
-| Web のバンドルの大きさ | **決めた（2026-12-11 に持ち主が確認）**: パッケージの分割で、全体は 1.5 kB 増え、遅延読み込みのページはそれぞれ 66〜254 kB 減った。この交換を受け入れる | `@ddd/*` を 1 つのチャンクにまとめる（全体は戻るが、各ページが要らないコードも読む） |
+| Web のバンドルの大きさ | **決めた（2026-12-11 に持ち主が確認）**: パッケージの分割で、JS の合計は 1.5 kB（gzip 後 7.3 kB）増え、遅延読み込みのページはそれぞれ 66〜254 kB 減った。この交換を受け入れる。いつも一緒に読まれるチャンクをまとめる設定も試したが、取り戻せたのは 0.3 kB だけだった（増えた分はチャンクの間の import と export） | `@ddd/*` を 1 つのチャンクにまとめる（全体は戻るが、各ページが要らないコードも読む） |
 | `max_digits` と `decimal_places` が等しいときの 0 | **決めた（2026-12-11 に持ち主が確認）**: TS と証明はどの 0 も断る（整数部に 1 桁も使えないため）。Pydantic は `0.0` を受ける。この 1 点だけ両ターゲットが食い違う | Python のランタイムでも 0 を断る／TS と証明で 0 を受ける |
 
 ## 5. 移行計画
@@ -463,7 +463,7 @@ docs/adr/NNNN-*.md   1 ファイル 1 決定（背景、決定、退けた案、
 | 19 | wave 3 済 | 回復する構文解析器（SPLIT-12。2cb539f、7ea4f5e、ddd1640、f219b2e） | 1 つの `.flow` の構文エラーで、ほかのファイルの意味の診断が消えない | M |
 | 20 | wave 3 済 | `OperationPlan` と `SEMANTICS` を core に置き、両生成・両 `properties.ts`・`encode.ts`・`lean.ts` を移す（ARCH-5、VER-18。66f7c9f、d4ea97a）。差分テスト（VER-17。8ed4ae7）。Z3 と Lean が `max_digits` と `pattern` を符号化する（2c0108f、7ef18a6、2421e98）。Integer の範囲を両生成と証明で同じに（9f023bd、1f38b22、7f9f7a5） | golden が同じ。反例のシナリオと soundness の fixtures が通る。証明済みごとの fast-check の差分テスト。`cross-target.test.ts` で両生成が同じ値を受け、同じ値を断る | M〜L |
 | 21 | wave 3 済 | IR の判別共用体と、検査をパスに分ける（CORE-18、26）。`AuthorizeIR`・シナリオの principal と `then`（7840eba、c372040）。`steps.ts`・`scenarios.ts`・`access.ts`（cfa2c8b、4482de7）。テナンシーの型・`roles`・`generation.typescript`・`check_on` が 1 つの意味を持つ（09a9b26） | 型検査。診断のコーパス（1072 モデル）と golden（796 ファイル）が変わらない | M |
-| 22 | wave 3 済 | core を利用者で分ける（ARCH-4）: `@ddd/board`、`@ddd/review`、`planQuery` を generator へ（376bc2f）。`scripts/consumers.ts` を `check` で回す（ef519d7、db77554）。`@ddd/core` は移した名前を非推奨の再 export で 1 リリース残す（§4.6） | 型検査、全テスト、`vite build` の大きさの差、`consumers.ts` で各モジュールの利用者が 1 群 | M |
+| 22 | wave 3 済 | core を利用者で分ける（ARCH-4）: `@ddd/board`、`@ddd/review`、`planQuery` を generator へ（376bc2f）。`scripts/consumers.ts` を `check` で回す（ef519d7、db77554）。`@ddd/core` は移した名前を非推奨の再 export で 1 リリース残す（§4.6） | 型検査、全テスト、`vite build` の大きさの差（各ページは減り、合計の増えは §4 の交換の範囲）、`consumers.ts` で各モジュールの利用者が 1 群 | M |
 | 23 | wave 3 済 | `jobs.ts` と `version_artifacts`。証明の結果をモデルのハッシュで引き保存する（3d2b3ee、9aefa3c） | 同じ内容の版が同じ証明の結果を使う。プレビューとレビューが保存した結果を読む | M |
 | 24 | wave 3 済 | ボードを項目単位の操作に（`BoardOp[]`。279f2d7、0404603、6eb978c） | 2 人が同時に投票しても 409 にならない。マージのダイアログが消える | M/L |
 | 25 | wave 3 済 | `planFromBoard`/`planToEdits`（DISC-15。5d025ea、0788fa2） | discovery のテストがそのまま通る。計画のテストを足す | M |
